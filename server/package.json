@@ -8,7 +8,7 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
-    "test": "npm run build && node --test tests/env.test.ts"
+    "test": "npm run build && vitest run --root .. server/tests"
   },
   "dependencies": {
     "@draw-battle/shared": "*",

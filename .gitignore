@@ -11,6 +11,8 @@ dist/
 build/
 coverage/
 server/src/generated/
+playwright-report/
+test-results/
 
 # Logs
 *.log

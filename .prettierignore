@@ -1,0 +1,12 @@
+dist/
+node_modules/
+server/src/generated/
+package-lock.json
+coverage/
+playwright-report/
+test-results/
+docs/
+skills/
+AGENTS.md
+DESIGN.md
+SKILLS.md

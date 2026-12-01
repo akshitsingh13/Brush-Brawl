@@ -1,16 +1,30 @@
 {
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.65.2",
+    "@typescript/native": "npm:typescript@^7.0.2",
+    "eslint": "^10.16.0",
+    "eslint-config-prettier": "^10.1.9",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "eslint-plugin-react-refresh": "^0.5.8",
+    "prettier": "^3.10.1",
     "prisma": "^7.10.1",
-    "typescript": "^7.0.2"
+    "typescript": "npm:@typescript/typescript6@^6.0.2",
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^5.1.2"
   },
   "name": "draw-battle",
   "private": true,
   "scripts": {
     "build": "npm run db:generate && npm run -w @draw-battle/shared build && npm run -w @draw-battle/client build && npm run -w @draw-battle/server build",
     "typecheck": "npm run db:generate && npm run -w @draw-battle/shared typecheck && npm run -w @draw-battle/shared build && npm run -w @draw-battle/client typecheck && npm run -w @draw-battle/server typecheck",
-    "test": "npm run -w @draw-battle/shared test && npm run -w @draw-battle/server test",
+    "test": "npm run db:generate && npm run -w @draw-battle/shared build && npm run -w @draw-battle/server build && vitest run",
+    "test:e2e": "playwright test",
     "db:validate": "prisma validate",
-    "db:generate": "prisma generate"
+    "db:generate": "prisma generate",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
   },
   "workspaces": [
     "client",

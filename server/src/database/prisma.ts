@@ -17,9 +17,7 @@ export function getPrismaClient(
   }
 
   if (!databaseUrl) {
-    throw new Error(
-      'DATABASE_URL is required before accessing the database.',
-    );
+    throw new Error('DATABASE_URL is required before accessing the database.');
   }
 
   poolInstance = new Pool({ connectionString: databaseUrl });

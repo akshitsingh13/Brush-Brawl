@@ -46,7 +46,9 @@ export const playerConnectionStatusSchema = z.enum([
   'disconnected',
 ]);
 
-export type PlayerConnectionStatus = z.infer<typeof playerConnectionStatusSchema>;
+export type PlayerConnectionStatus = z.infer<
+  typeof playerConnectionStatusSchema
+>;
 
 export const playerStateSchema = z.object({
   guestId: z.string().min(1),
@@ -109,7 +111,8 @@ export const roomStateSchema = z
         ctx.addIssue({
           code: 'custom',
           path: ['players', index, 'isHost'],
-          message: 'Only the player matching hostId may have isHost set to true',
+          message:
+            'Only the player matching hostId may have isHost set to true',
         });
       }
     }
@@ -118,7 +121,8 @@ export const roomStateSchema = z
       ctx.addIssue({
         code: 'custom',
         path: ['hostId'],
-        message: 'hostId must match a player in the room with isHost set to true',
+        message:
+          'hostId must match a player in the room with isHost set to true',
       });
     }
   });

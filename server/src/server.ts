@@ -11,7 +11,9 @@ try {
   env = loadServerEnv();
 } catch (error) {
   const message =
-    error instanceof Error ? error.message : 'Invalid environment configuration';
+    error instanceof Error
+      ? error.message
+      : 'Invalid environment configuration';
   console.error(`[server] ${message}`);
   process.exit(1);
 }

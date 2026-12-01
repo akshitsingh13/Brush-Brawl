@@ -14,7 +14,7 @@
   "scripts": {
     "build": "tsc",
     "typecheck": "tsc --noEmit",
-    "test": "npm run build && node --test tests/validation.test.ts"
+    "test": "npm run build && vitest run --root .. shared/tests"
   },
   "dependencies": {
     "zod": "^4.6.7"

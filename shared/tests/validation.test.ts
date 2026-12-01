@@ -1,5 +1,4 @@
-import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import { describe, expect, it } from 'vitest';
 import {
   MATCH_STATUSES,
   createValidationErrorResponse,
@@ -15,15 +14,22 @@ describe('usernameSchema', () => {
   it('accepts valid 3-16 character alphanumeric and underscore usernames', () => {
     for (const valid of ['abc', 'Player_1', 'A_2_c_4567890123']) {
       const result = usernameSchema.safeParse(valid);
-      assert.equal(result.success, true, `Expected "${valid}" to be valid`);
-      assert.equal(result.data, valid);
+      expect(result.success, `Expected "${valid}" to be valid`).toBe(true);
+      expect(result.data).toBe(valid);
     }
   });
 
   it('rejects usernames that are too short, too long, or contain invalid characters', () => {
-    for (const invalid of ['', 'ab', 'a'.repeat(17), 'user name', 'user-1', 'user!']) {
+    for (const invalid of [
+      '',
+      'ab',
+      'a'.repeat(17),
+      'user name',
+      'user-1',
+      'user!',
+    ]) {
       const result = usernameSchema.safeParse(invalid);
-      assert.equal(result.success, false, `Expected "${invalid}" to be invalid`);
+      expect(result.success, `Expected "${invalid}" to be invalid`).toBe(false);
     }
   });
 });
@@ -31,18 +37,26 @@ describe('usernameSchema', () => {
 describe('roomCodeSchema', () => {
   it('accepts valid 6-character codes and normalizes lowercase input', () => {
     const upper = roomCodeSchema.safeParse('ABCD23');
-    assert.equal(upper.success, true);
-    assert.equal(upper.data, 'ABCD23');
+    expect(upper.success).toBe(true);
+    expect(upper.data).toBe('ABCD23');
 
     const lower = roomCodeSchema.safeParse(' abcd23 ');
-    assert.equal(lower.success, true);
-    assert.equal(lower.data, 'ABCD23');
+    expect(lower.success).toBe(true);
+    expect(lower.data).toBe('ABCD23');
   });
 
   it('rejects ambiguous characters (O, 0, I, 1) and invalid lengths', () => {
-    for (const invalid of ['ABCDO2', 'ABCD02', 'ABCDI2', 'ABCD12', 'ABC23', 'ABCD234', 'ABCD2$']) {
+    for (const invalid of [
+      'ABCDO2',
+      'ABCD02',
+      'ABCDI2',
+      'ABCD12',
+      'ABC23',
+      'ABCD234',
+      'ABCD2$',
+    ]) {
       const result = roomCodeSchema.safeParse(invalid);
-      assert.equal(result.success, false, `Expected "${invalid}" to be invalid`);
+      expect(result.success, `Expected "${invalid}" to be invalid`).toBe(false);
     }
   });
 });
@@ -55,7 +69,7 @@ describe('roomSettingsSchema', () => {
       { difficulty: 'hard', rounds: 3, roundDurationSeconds: 300 },
     ]) {
       const result = roomSettingsSchema.safeParse(valid);
-      assert.equal(result.success, true);
+      expect(result.success).toBe(true);
     }
   });
 
@@ -68,7 +82,7 @@ describe('roomSettingsSchema', () => {
       { difficulty: 'hard', rounds: 5, roundDurationSeconds: 60.5 },
     ]) {
       const result = roomSettingsSchema.safeParse(invalid);
-      assert.equal(result.success, false);
+      expect(result.success).toBe(false);
     }
   });
 });
@@ -76,12 +90,15 @@ describe('roomSettingsSchema', () => {
 describe('Zod error conversion helpers', () => {
   it('formats flat and nested validation paths into ValidationIssue[] and ApiErrorResponse', () => {
     const flatResult = usernameSchema.safeParse('a');
-    assert.equal(flatResult.success, false);
+    expect(flatResult.success).toBe(false);
+    if (flatResult.success) {
+      return;
+    }
     const flatIssues = formatZodIssues(flatResult.error);
-    assert.equal(flatIssues.length, 1);
-    assert.equal(flatIssues[0]?.path, '');
-    assert.equal(typeof flatIssues[0]?.message, 'string');
-    assert.equal(typeof flatIssues[0]?.code, 'string');
+    expect(flatIssues.length).toBe(1);
+    expect(flatIssues[0]?.path).toBe('');
+    expect(typeof flatIssues[0]?.message).toBe('string');
+    expect(typeof flatIssues[0]?.code).toBe('string');
 
     const nestedResult = roomStateSchema.safeParse({
       id: 'room-1',
@@ -104,13 +121,19 @@ describe('Zod error conversion helpers', () => {
       createdAt: '2026-12-01T19:00:00.000Z',
     });
 
-    assert.equal(nestedResult.success, false);
-    const response = createValidationErrorResponse(nestedResult.error, 'Invalid room payload');
-    assert.equal(response.error.code, 'VALIDATION_ERROR');
-    assert.equal(response.error.message, 'Invalid room payload');
+    expect(nestedResult.success).toBe(false);
+    if (nestedResult.success) {
+      return;
+    }
+    const response = createValidationErrorResponse(
+      nestedResult.error,
+      'Invalid room payload',
+    );
+    expect(response.error.code).toBe('VALIDATION_ERROR');
+    expect(response.error.message).toBe('Invalid room payload');
     const paths = response.error.details?.map((issue) => issue.path) ?? [];
-    assert.ok(paths.includes('settings.roundDurationSeconds'));
-    assert.ok(paths.includes('players.0.username'));
+    expect(paths.includes('settings.roundDurationSeconds')).toBe(true);
+    expect(paths.includes('players.0.username')).toBe(true);
   });
 });
 
@@ -119,7 +142,11 @@ describe('roomStateSchema invariants', () => {
     id: 'room-1',
     code: 'ABCD23',
     status: 'LOBBY' as const,
-    settings: { difficulty: 'medium' as const, rounds: 3 as const, roundDurationSeconds: 60 },
+    settings: {
+      difficulty: 'medium' as const,
+      rounds: 3 as const,
+      roundDurationSeconds: 60,
+    },
     players: [
       {
         guestId: 'guest-1',
@@ -147,7 +174,7 @@ describe('roomStateSchema invariants', () => {
 
   it('accepts a valid room state with unique guestIds and a single matching host', () => {
     const result = roomStateSchema.safeParse(baseRoom);
-    assert.equal(result.success, true);
+    expect(result.success).toBe(true);
   });
 
   it('rejects duplicate guestIds in players', () => {
@@ -158,9 +185,10 @@ describe('roomStateSchema invariants', () => {
         { ...baseRoom.players[1], guestId: 'guest-1', isHost: false },
       ],
     });
-    assert.equal(result.success, false);
-    const paths = result.error?.issues.map((issue) => issue.path.join('.')) ?? [];
-    assert.ok(paths.includes('players.1.guestId'));
+    expect(result.success).toBe(false);
+    const paths =
+      result.error?.issues.map((issue) => issue.path.join('.')) ?? [];
+    expect(paths.includes('players.1.guestId')).toBe(true);
   });
 
   it('rejects when hostId does not match a player with isHost true', () => {
@@ -168,43 +196,49 @@ describe('roomStateSchema invariants', () => {
       ...baseRoom,
       hostId: 'guest-99',
     });
-    assert.equal(missingHost.success, false);
-    assert.ok(
-      missingHost.error.issues.some((issue) => issue.path.join('.') === 'hostId'),
-    );
+    expect(missingHost.success).toBe(false);
+    if (!missingHost.success) {
+      expect(
+        missingHost.error.issues.some(
+          (issue) => issue.path.join('.') === 'hostId',
+        ),
+      ).toBe(true);
+    }
 
     const hostFlagFalse = roomStateSchema.safeParse({
       ...baseRoom,
-      players: [
-        { ...baseRoom.players[0], isHost: false },
-        baseRoom.players[1],
-      ],
+      players: [{ ...baseRoom.players[0], isHost: false }, baseRoom.players[1]],
     });
-    assert.equal(hostFlagFalse.success, false);
-    assert.ok(
-      hostFlagFalse.error.issues.some((issue) => issue.path.join('.') === 'players.0.isHost'),
-    );
+    expect(hostFlagFalse.success).toBe(false);
+    if (!hostFlagFalse.success) {
+      expect(
+        hostFlagFalse.error.issues.some(
+          (issue) => issue.path.join('.') === 'players.0.isHost',
+        ),
+      ).toBe(true);
+    }
   });
 
   it('rejects when another player is also marked as host', () => {
     const twoHosts = roomStateSchema.safeParse({
       ...baseRoom,
-      players: [
-        baseRoom.players[0],
-        { ...baseRoom.players[1], isHost: true },
-      ],
+      players: [baseRoom.players[0], { ...baseRoom.players[1], isHost: true }],
     });
-    assert.equal(twoHosts.success, false);
-    assert.ok(
-      twoHosts.error.issues.some((issue) => issue.path.join('.') === 'players.1.isHost'),
-    );
+    expect(twoHosts.success).toBe(false);
+    if (!twoHosts.success) {
+      expect(
+        twoHosts.error.issues.some(
+          (issue) => issue.path.join('.') === 'players.1.isHost',
+        ),
+      ).toBe(true);
+    }
   });
 
   it('accepts all documented match statuses including INTERRUPTED', () => {
-    assert.ok(MATCH_STATUSES.includes('INTERRUPTED'));
+    expect(MATCH_STATUSES.includes('INTERRUPTED')).toBe(true);
     for (const status of MATCH_STATUSES) {
-      assert.equal(matchStatusSchema.safeParse(status).success, true);
+      expect(matchStatusSchema.safeParse(status).success).toBe(true);
     }
-    assert.equal(matchStatusSchema.safeParse('UNKNOWN_STATUS').success, false);
+    expect(matchStatusSchema.safeParse('UNKNOWN_STATUS').success).toBe(false);
   });
 });

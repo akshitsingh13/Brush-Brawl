@@ -51,9 +51,7 @@ export interface ClientToServerEvents {
     payload: RoomJoinPayload,
     ack?: (response: SocketAck<RoomUpdatedPayload>) => void,
   ) => void;
-  [SOCKET_EVENTS.ROOM_LEAVE]: (
-    ack?: (response: SocketAck) => void,
-  ) => void;
+  [SOCKET_EVENTS.ROOM_LEAVE]: (ack?: (response: SocketAck) => void) => void;
   [SOCKET_EVENTS.PLAYER_READY]: (
     payload: PlayerReadyPayload,
     ack?: (response: SocketAck<PlayerUpdatedPayload>) => void,
