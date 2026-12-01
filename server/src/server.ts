@@ -1,24 +1,21 @@
 import { createServer } from 'node:http';
 import { createApp } from './app.js';
+import { loadServerEnv, type EnvConfig } from './config/env.js';
 import { createSocketServer } from './sockets/index.js';
 
-const DEFAULT_PORT = 3001;
 const SHUTDOWN_TIMEOUT_MS = 10_000;
 
-function resolvePort(rawPort: string | undefined): number {
-  if (!rawPort) {
-    return DEFAULT_PORT;
-  }
-
-  const parsed = Number(rawPort);
-  if (!Number.isInteger(parsed) || parsed <= 0 || parsed > 65535) {
-    return DEFAULT_PORT;
-  }
-
-  return parsed;
+let env: EnvConfig;
+try {
+  env = loadServerEnv();
+} catch (error) {
+  const message =
+    error instanceof Error ? error.message : 'Invalid environment configuration';
+  console.error(`[server] ${message}`);
+  process.exit(1);
 }
 
-const port = resolvePort(process.env.PORT);
+const port = env.PORT;
 const app = createApp();
 const httpServer = createServer(app);
 const io = createSocketServer(httpServer);
