@@ -1,0 +1,66 @@
+:root {
+  --color-background: #17152b;
+  --color-surface: #f7f3e8;
+  --color-ink: #242238;
+  --color-muted: #a7a3b8;
+  --color-primary: #ff5c7a;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  background-color: var(--color-background);
+  color: var(--color-surface);
+  -webkit-font-smoothing: antialiased;
+}
+
+.shell {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 1.5rem;
+}
+
+.shell-card {
+  width: 100%;
+  max-width: 32rem;
+  padding: 2rem;
+  border-radius: 1.25rem;
+  background-color: var(--color-surface);
+  color: var(--color-ink);
+  border: 3px solid var(--color-primary);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+}
+
+.shell-badge {
+  display: inline-block;
+  margin: 0 0 0.75rem;
+  padding: 0.25rem 0.75rem;
+  border-radius: 999px;
+  background-color: var(--color-primary);
+  color: var(--color-surface);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.shell-title {
+  margin: 0 0 0.5rem;
+  font-size: 2rem;
+  line-height: 1.15;
+}
+
+.shell-subtitle {
+  margin: 0;
+  color: var(--color-ink);
+  opacity: 0.85;
+  line-height: 1.5;
+}

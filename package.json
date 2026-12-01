@@ -1,5 +1,12 @@
 {
   "devDependencies": {
     "typescript": "^7.0.2"
-  }
+  },
+  "name": "draw-battle",
+  "private": true,
+  "workspaces": [
+    "client",
+    "server",
+    "shared"
+  ]
 }
