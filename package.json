@@ -4,6 +4,11 @@
   },
   "name": "draw-battle",
   "private": true,
+  "scripts": {
+    "build": "npm run -w @draw-battle/shared build && npm run -w @draw-battle/client build && npm run -w @draw-battle/server build",
+    "typecheck": "npm run -w @draw-battle/shared typecheck && npm run -w @draw-battle/shared build && npm run -w @draw-battle/client typecheck && npm run -w @draw-battle/server typecheck",
+    "test": "npm run -w @draw-battle/shared test"
+  },
   "workspaces": [
     "client",
     "server",

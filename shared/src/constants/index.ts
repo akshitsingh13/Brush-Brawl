@@ -1,0 +1,36 @@
+export const USERNAME_MIN_LENGTH = 3;
+export const USERNAME_MAX_LENGTH = 16;
+export const USERNAME_REGEX = /^[a-zA-Z0-9_]{3,16}$/;
+
+export const ROOM_CODE_LENGTH = 6;
+export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+export const ROOM_CODE_REGEX = /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$/;
+
+export const MAX_PLAYERS_PER_ROOM = 2;
+
+export const DIFFICULTIES = ['easy', 'medium', 'hard'] as const;
+export const ROUND_COUNTS = [3, 5] as const;
+export const ROUND_DURATION_MIN_SECONDS = 30;
+export const ROUND_DURATION_MAX_SECONDS = 300;
+
+export const MATCH_STATUSES = [
+  'LOBBY',
+  'COUNTDOWN',
+  'ROUND_ACTIVE',
+  'EVALUATING',
+  'ROUND_RESULT',
+  'SUDDEN_DEATH',
+  'MATCH_COMPLETED',
+] as const;
+
+export const SOCKET_EVENTS = {
+  ROOM_CREATE: 'room:create',
+  ROOM_JOIN: 'room:join',
+  ROOM_LEAVE: 'room:leave',
+  ROOM_CREATED: 'room:created',
+  ROOM_JOINED: 'room:joined',
+  ROOM_UPDATED: 'room:updated',
+  PLAYER_READY: 'player:ready',
+  PLAYER_UPDATED: 'player:updated',
+  ERROR: 'error',
+} as const;
