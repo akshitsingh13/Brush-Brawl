@@ -1,0 +1,553 @@
+# Draw Battle — V1 Architecture
+
+**Status:** Proposed V1 architecture baseline  
+**Product:** Draw Battle — private 1v1 multiplayer drawing game
+
+---
+
+## 1. Architecture goals
+
+Version 1 should deliver a complete, reliable 1v1 drawing game without introducing infrastructure that is not yet needed.
+
+Guiding principles:
+
+- One frontend application.
+- One backend application.
+- One persistent database.
+- One initial AI provider.
+- Server-authoritative gameplay.
+- Modular code boundaries without microservices.
+- Keep paid services optional and stay within the project's very limited budget.
+
+This document describes the V1 design, not a guarantee of production reliability. Reliability depends on implementation, testing, deployment constraints and provider availability.
+
+## 2. V1 technology stack
+
+| Layer | Technology | Responsibility |
+|---|---|---|
+| Frontend | React + Vite + TypeScript | Browser application |
+| Styling | Tailwind CSS | Responsive UI |
+| Drawing | HTML Canvas API | Drawing surface and tools |
+| Client networking | Socket.IO Client | Real-time communication |
+| Backend | Node.js + Express + TypeScript | HTTP API and application logic |
+| Multiplayer | Socket.IO | Rooms, game events and drawing synchronization |
+| Database | Supabase PostgreSQL | Persistent application data |
+| ORM | Prisma | Database access and migrations |
+| Image storage | Supabase Storage | Temporary storage of drawing images when needed |
+| AI judging | Gemini API | Initial candidate for drawing evaluation |
+| Validation | Zod | Validate API, socket and AI payloads |
+| Testing | Vitest + Playwright | Unit, integration and browser E2E tests |
+| Source control | Git + GitHub | Version control and collaboration |
+| Repository | Monorepo | Client, server and shared code in one repository |
+
+The initial AI provider is Gemini, subject to free-tier quota checks and evaluation-quality testing. Do not assume unlimited free usage.
+
+## 3. High-level system design
+
+```text
+                    ┌──────────────────────────────┐
+                    │       React Frontend         │
+                    │ Landing · Guest · Lobby      │
+                    │ Canvas · Gameplay · Results  │
+                    └──────────────┬───────────────┘
+                                   │
+                   ┌───────────────┴────────────────┐
+                   │                                │
+              REST / HTTP                       Socket.IO
+         Guest session, rooms             Lobby, drawing, game,
+          and basic operations             presence and results
+                   │                                │
+                   └───────────────┬────────────────┘
+                                   │
+                    ┌──────────────▼───────────────┐
+                    │       Node.js Backend        │
+                    │ Express + Socket.IO          │
+                    │ Guest · Rooms · Game         │
+                    │ Drawing · AI Judge · Results │
+                    └───────────┬───────────┬──────┘
+                                │           │
+                   ┌────────────▼───┐   ┌───▼────────────┐
+                   │ Supabase       │   │ Gemini API     │
+                   │ PostgreSQL     │   │ Vision judging │
+                   │ Storage        │   └────────────────┘
+                   └────────────────┘
+```
+
+### Communication responsibilities
+
+- **REST API:** guest session creation/recovery and room creation/joining operations where request-response semantics are appropriate.
+- **Socket.IO:** lobby updates, player presence, countdowns, gameplay, drawing operations, chat, reactions and results.
+- **Backend:** validates requests and owns all authoritative game decisions.
+- **Supabase:** stores persistent data and drawing files that need temporary retention.
+- **Gemini:** evaluates submitted drawings through a backend-only API integration.
+
+The frontend must never call the AI provider directly or contain provider API keys.
+
+## 4. Architecture style
+
+Use a **modular monolith**.
+
+The application is deployed as one backend service, but its code is separated into modules with clear responsibilities. Modules communicate through service functions rather than duplicating business logic.
+
+Do not introduce microservices, Redis, Kafka, Kubernetes or a separate AI server in V1.
+
+## 5. Frontend architecture
+
+Organize the frontend by product feature. Keep the drawing engine independent of React UI components.
+
+```text
+client/
+└── src/
+    ├── app/
+    │   ├── App.tsx
+    │   └── routes.tsx
+    ├── components/
+    │   ├── ui/
+    │   └── layout/
+    ├── features/
+    │   ├── landing/
+    │   ├── guest/
+    │   ├── lobby/
+    │   ├── drawing/
+    │   │   ├── components/
+    │   │   ├── tools/
+    │   │   ├── hooks/
+    │   │   └── canvas/
+    │   ├── gameplay/
+    │   ├── results/
+    │   └── demo/
+    ├── services/
+    │   └── api.ts
+    ├── socket/
+    │   ├── socket.ts
+    │   └── events.ts
+    ├── hooks/
+    ├── store/
+    └── main.tsx
+```
+
+### Frontend rules
+
+- Canvas drawing logic belongs in a dedicated drawing engine, not inside large React components.
+- Render local drawing input immediately for responsive feedback.
+- Synchronize drawing operations with the backend separately from local rendering.
+- Keep authoritative match state separate from temporary UI state.
+- Reuse the same drawing engine for live matches and demo mode.
+- Start with React state. Add a shared state library only if cross-component state becomes difficult to manage.
+
+## 6. Backend architecture
+
+Use one Node.js application with Express and Socket.IO.
+
+```text
+server/
+└── src/
+    ├── config/
+    ├── modules/
+    │   ├── guest/
+    │   ├── rooms/
+    │   ├── lobby/
+    │   ├── game/
+    │   ├── drawing/
+    │   ├── ai-judge/
+    │   ├── results/
+    │   └── reports/
+    ├── sockets/
+    │   ├── index.ts
+    │   ├── middleware.ts
+    │   └── handlers/
+    ├── database/
+    │   └── prisma.ts
+    ├── middleware/
+    ├── utils/
+    ├── app.ts
+    └── server.ts
+```
+
+### Module responsibilities
+
+| Module | Responsibility |
+|---|---|
+| `guest` | Create and validate guest sessions |
+| `rooms` | Create, join, leave rooms; host controls and room lifecycle |
+| `lobby` | Ready status and lobby chat |
+| `game` | State machine, round lifecycle, timers and scoring |
+| `drawing` | Validate drawing operations, synchronize and create snapshots |
+| `ai-judge` | Prepare evaluation requests, call Gemini and validate responses |
+| `results` | Match results, drawing downloads and rematches |
+| `reports` | Store user reports |
+| `sockets` | Socket connection setup, authentication and event handlers |
+| `database` | Prisma client and database access configuration |
+
+Socket handlers should validate the incoming event, authorize the player and call the appropriate module service. They should not contain the core game rules or directly calculate scores.
+
+## 7. Server-authoritative game lifecycle
+
+The backend is the single source of truth for:
+
+- Room membership and host permissions.
+- Player ready status.
+- Current match and round state.
+- Round start and end times.
+- Accepted drawing submissions.
+- AI evaluation status.
+- Official scores and match winner.
+
+Implement the game as a state machine with explicit transitions.
+
+```text
+LOBBY
+  │ both players ready; host starts
+  ▼
+COUNTDOWN
+  │ countdown completes
+  ▼
+ROUND_ACTIVE
+  │ timer ends or both submit
+  ▼
+EVALUATING
+  │ required evaluations complete
+  ▼
+ROUND_RESULT
+  │ more rounds remain
+  ├──────────────────────► COUNTDOWN
+  │
+  │ final round is tied
+  ▼
+SUDDEN_DEATH
+  │ start another round
+  └──────────────────────► COUNTDOWN
+
+ROUND_RESULT
+  │ final winner determined
+  ▼
+MATCH_COMPLETED
+```
+
+### State transition rules
+
+- Only valid transitions are accepted.
+- Only the two authorized players may perform gameplay actions.
+- A player can submit at most once per round.
+- A submission after the round has ended is rejected.
+- The server owns the timer; client clocks are display-only.
+- Official scores are calculated by the server.
+- Duplicate submissions and duplicate evaluations must be prevented.
+- A tied final score triggers Sudden Death according to the game rules.
+
+## 8. Socket.IO communication
+
+Use Socket.IO for live events. Event names below are proposed V1 names and should be finalized in a shared event contract.
+
+| Event group | Client-to-server examples | Server-to-client examples |
+|---|---|---|
+| Room | `room:create`, `room:join`, `room:leave` | `room:created`, `room:joined`, `room:updated` |
+| Lobby | `player:ready` | `player:updated` |
+| Game | `game:start` | `game:countdown`, `game:started`, `round:ended` |
+| Drawing | `drawing:operation`, `drawing:sync` | `drawing:operation`, `drawing:snapshot` |
+| Submission | `round:submit` | `round:submitted` |
+| Results | — | `round:result`, `match:result` |
+| Social | `chat:send`, `reaction:send` | `chat:message`, `reaction:received` |
+| Rematch | `rematch:request` | `rematch:updated` |
+
+Every event must be authenticated, schema-validated, rate-limited where appropriate and checked against room membership and game state.
+
+## 9. Drawing synchronization
+
+### V1 approach
+
+1. Render drawing input locally immediately.
+2. Batch drawing operations before sending them through Socket.IO.
+3. Server validates player identity, room, round, payload size and operation.
+4. Server relays accepted operations to the opponent.
+5. Maintain operation sequence numbers and snapshot versions.
+6. Create periodic snapshots for recovery.
+7. At submission, flush pending operations for up to the configured limit, then submit the latest available local drawing as specified by the game rules.
+
+Use normalized coordinates between `0` and `1` so drawing operations can be replayed at different canvas sizes.
+
+Example operation:
+
+```ts
+type DrawingOperation = {
+  type: "stroke";
+  sequence: number;
+  points: Array<{ x: number; y: number }>;
+  color: string;
+  size: number;
+};
+```
+
+The full operation schema must also cover the supported tools (eraser, line, rectangle, circle, clear, etc.) and enforce limits on point count, brush size and payload size.
+
+Do not send a complete canvas image for every pointer movement.
+
+### Reconnection and recovery
+
+- Client retains its local drawing while connected and during transient network failures.
+- Server maintains current drawing state and periodic snapshots.
+- Reconnecting clients are authenticated and re-authorized for the room.
+- Server sends the latest snapshot and any operations after that snapshot, where available.
+- Operation sequence numbers help detect gaps and duplicates.
+- The game timer continues during the 30-second disconnect grace period, as specified by the game rules.
+
+## 10. Database architecture
+
+Use Supabase PostgreSQL with Prisma.
+
+### Initial V1 entities
+
+| Entity | Purpose | Example fields |
+|---|---|---|
+| `Guest` | Guest identity | `id`, `username`, `avatar`, session metadata |
+| `Room` | Private room | `id`, `code`, `hostId`, `status`, settings |
+| `RoomMembership` | Room-player relationship | `roomId`, `guestId`, `joinedAt` |
+| `Match` | Match record | `id`, `roomId`, `status`, final scores, winner |
+| `Round` | Match round | `id`, `matchId`, `roundNumber`, `targetWord`, `status` |
+| `DrawingSubmission` | Final drawing submission | `id`, `roundId`, `guestId`, image reference, submitted time |
+| `Evaluation` | AI evaluation | `submissionId`, model ID, rubric version, scores, status |
+| `Report` | User report | reporter, reported guest, reason, context |
+
+`Match` can hold the final result fields in V1; a separate `MatchResult` table is not necessary initially.
+
+### Persistence responsibilities
+
+| Data | Location |
+|---|---|
+| Guest identity and session-token hash | PostgreSQL |
+| Room, match and round records | PostgreSQL |
+| Official scores and evaluations | PostgreSQL |
+| Reports | PostgreSQL |
+| Drawing image files retained for results | Supabase Storage |
+| Active socket connections | Backend memory |
+| Active timer handles | Backend memory |
+| Live drawing state | Backend memory, with periodic durable snapshots/checkpoints |
+
+Store image references in PostgreSQL, not image binaries. Apply a cleanup policy to temporary images and expired room/match data.
+
+Use database constraints and transactions for operations that must not be duplicated or partially applied. For example, submission acceptance and evaluation-job creation must be idempotent.
+
+### Restart recovery
+
+A single backend instance is assumed for V1. In-memory state disappears on restart, so persist important state transitions, accepted submissions, scores and drawing checkpoints.
+
+On restart, recover from the latest valid persisted state where possible. If a match cannot safely resume, mark it interrupted rather than inventing a result.
+
+## 11. AI judging
+
+Use Gemini as the initial provider, subject to testing its free-tier quota and judging quality.
+
+```text
+server/src/modules/ai-judge/
+├── judge.service.ts
+├── judge.prompt.ts
+├── judge.schema.ts
+└── gemini.provider.ts
+```
+
+### Evaluation flow
+
+1. Both players submit drawings.
+2. Backend validates submissions and prevents duplicates.
+3. Blank drawings receive zero without an AI request.
+4. Non-blank drawings are placed in a small in-process evaluation queue with limited concurrency.
+5. Judge service sends the image, target word, difficulty and fixed rubric to Gemini.
+6. Validate the response using Zod.
+7. Backend calculates and validates the official score.
+8. Persist the evaluation and update match state.
+9. Broadcast results through Socket.IO.
+
+### Scoring rubric
+
+| Criterion | Weight |
+|---|---:|
+| Recognizability | 40 |
+| Key visual features | 30 |
+| Relevance | 15 |
+| Completeness | 15 |
+| **Total** | **100** |
+
+### AI reliability rules
+
+- Both players in a match use the same model and rubric version.
+- Store model ID and rubric version with each evaluation.
+- Limit output tokens and response length.
+- Apply request timeouts and a limited retry policy.
+- Ensure a submission is evaluated at most once successfully.
+- Do not silently switch to a paid provider.
+- If the free quota is exhausted or the provider is unavailable, preserve submissions and pause evaluation with a clear failure state.
+- Keep API keys on the backend only.
+
+No separate AI server or external job-queue infrastructure is required in V1.
+
+## 12. Guest sessions and security
+
+V1 does not have conventional user accounts, but it still needs secure guest identity.
+
+- Generate guest identities server-side.
+- Issue a cryptographically secure session token.
+- Store the token in an HttpOnly, Secure cookie.
+- Store only a hash of the session token in PostgreSQL.
+- Authenticate Socket.IO connections using the guest session.
+- Check room membership and player identity for every gameplay event.
+- Enforce host permissions on the server.
+- Validate request and event payloads using Zod.
+- Apply rate limits to room creation, joining and chat.
+- Restrict drawing payload sizes, point counts and image dimensions.
+- Keep provider API keys in server-side environment variables.
+
+Do not trust client-provided scores, winner declarations, timer values or player roles.
+
+## 13. Deployment architecture
+
+| Component | V1 deployment requirement |
+|---|---|
+| Frontend | Static hosting |
+| Backend | One persistent Node.js instance with WebSocket support |
+| Database | Supabase PostgreSQL |
+| Image storage | Supabase Storage |
+| AI | Gemini API |
+| Source control | GitHub |
+
+The backend must support long-lived Socket.IO connections. A serverless-only HTTP deployment is not suitable unless it provides a compatible persistent realtime setup.
+
+Because the project budget is approximately ₹100–₹200, verify current free-tier limits, inactivity behavior, storage limits, database retention and AI quotas before choosing providers. Do not assume free hosting guarantees uninterrupted service.
+
+## 14. Testing strategy
+
+### Vitest
+
+Use for:
+
+- Game state transitions.
+- Scoring calculations.
+- Room and host permissions.
+- Submission validation.
+- Drawing-operation validation.
+- AI response schema validation.
+- Reconnection and recovery logic.
+
+### Playwright
+
+Use for:
+
+- Guest creates and joins a room.
+- Two players complete a match.
+- Drawing synchronization between two browser contexts.
+- Timer and round transitions.
+- Disconnect and reconnect.
+- Results and rematch.
+- Demo mode.
+
+Test two-player flows using two independent browser contexts, not only one browser session.
+
+## 15. V1 project structure
+
+```text
+draw-battle/
+│
+├── client/
+│   └── src/
+│       ├── app/
+│       ├── components/
+│       ├── features/
+│       │   ├── landing/
+│       │   ├── guest/
+│       │   ├── lobby/
+│       │   ├── drawing/
+│       │   ├── gameplay/
+│       │   ├── results/
+│       │   └── demo/
+│       ├── services/
+│       ├── socket/
+│       └── main.tsx
+│
+├── server/
+│   └── src/
+│       ├── modules/
+│       │   ├── guest/
+│       │   ├── rooms/
+│       │   ├── lobby/
+│       │   ├── game/
+│       │   ├── drawing/
+│       │   ├── ai-judge/
+│       │   ├── results/
+│       │   └── reports/
+│       ├── sockets/
+│       ├── database/
+│       ├── middleware/
+│       ├── config/
+│       ├── app.ts
+│       └── server.ts
+│
+├── shared/
+│   └── src/
+│       ├── types/
+│       ├── schemas/
+│       ├── events/
+│       └── constants/
+│
+├── prisma/
+│   ├── schema.prisma
+│   └── migrations/
+│
+├── docs/
+│   ├── PRD.md
+│   ├── GAME_RULES.md
+│   ├── ARCHITECTURE.md
+│   └── IMPLEMENTATION_PLAN.md
+│
+├── AGENTS.md
+├── README.md
+├── package.json
+└── .gitignore
+```
+
+## 16. Explicitly out of scope for V1
+
+Do not implement these unless a validated requirement makes them necessary:
+
+- Redis or distributed Socket.IO adapters.
+- Kafka or external message brokers.
+- Microservices.
+- Kubernetes.
+- Multiple AI providers or automatic paid fallback.
+- Separate AI service.
+- Public matchmaking.
+- User accounts and social login.
+- Leaderboards and match history.
+- Spectator mode.
+- Multi-instance backend scaling.
+
+## 17. V1 implementation sequence
+
+1. **Foundation:** Monorepo, TypeScript setup, shared types, Express, Prisma and Supabase connection.
+2. **Guest and rooms:** Guest sessions, room creation/joining, lobby and host controls.
+3. **Drawing engine:** Canvas tools, shapes, undo/redo, touch, snapshots and local rendering.
+4. **Multiplayer:** Socket.IO authentication, room events and drawing synchronization.
+5. **Game engine:** Countdown, timers, round transitions, submissions, scoring and Sudden Death.
+6. **AI judging:** Gemini integration, rubric, response validation, quota handling and retries.
+7. **Results and social features:** Results, downloads, reactions, rematch and reporting.
+8. **Demo and launch:** Simulated opponent, E2E testing, security review, deployment and external user testing.
+
+---
+
+## 18. V1 architecture decisions summary
+
+| Decision | V1 choice |
+|---|---|
+| Architecture style | Modular monolith |
+| Repository | Monorepo |
+| Frontend | React + Vite + TypeScript |
+| Backend | Node.js + Express + TypeScript |
+| Realtime | Socket.IO |
+| Database | Supabase PostgreSQL |
+| ORM | Prisma |
+| Validation | Zod |
+| Drawing | HTML Canvas API |
+| AI provider | Gemini API, subject to evaluation |
+| Testing | Vitest + Playwright |
+| Backend deployment | Single persistent instance |
+| Scaling infrastructure | Deferred until needed |
+
+**Architecture principle:** Build the smallest system that can deliver the complete V1 experience reliably. Keep module boundaries clean, make game decisions server-authoritative, persist critical state, and avoid infrastructure that the first release does not need.
