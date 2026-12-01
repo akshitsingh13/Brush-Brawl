@@ -19,9 +19,11 @@ try {
 }
 
 const port = env.PORT;
-const app = createApp();
+const app = createApp({ clientOrigin: env.CLIENT_ORIGIN });
 const httpServer = createServer(app);
-const io = createSocketServer(httpServer);
+const io = createSocketServer(httpServer, {
+  clientOrigin: env.CLIENT_ORIGIN,
+});
 
 let isShuttingDown = false;
 

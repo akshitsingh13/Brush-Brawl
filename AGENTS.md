@@ -16,11 +16,11 @@ The project is intended to be a polished, publicly accessible portfolio project.
 
 Before implementing or changing a feature, consult the relevant project documents:
 
-1. `PRD.md` — product vision, requirements, priorities, launch constraints and success criteria.
-2. `GAME_RULES.md` — authoritative gameplay, room, drawing, scoring, disconnect and social behaviour.
-3. `ARCHITECTURE.md` — V1 system boundaries, stack, data flow, persistence and technical decisions.
+1. `docs/PRD.md` — product vision, requirements, priorities, launch constraints and success criteria.
+2. `docs/GAME_RULES.md` — authoritative gameplay, room, drawing, scoring, disconnect and social behaviour.
+3. `docs/ARCHITECTURE.md` — V1 system boundaries, stack, data flow, persistence and technical decisions.
 4. `DESIGN.md` — visual identity, design tokens, screen-level direction, interaction states and accessibility.
-5. `IMPLEMENTATION_PLAN.md` — milestone order, tasks and acceptance criteria.
+5. `docs/IMPLEMENTATION_PLAN.md` — milestone order, tasks and acceptance criteria.
 6. `SKILLS.md` — index of specialised project workflows and guidance.
 7. The relevant detailed skill file under `skills/<skill-name>/SKILL.md`, when the task matches one.
 
@@ -28,14 +28,14 @@ Do not read every detailed skill for every task. Use `SKILLS.md` to select only 
 
 ### Source-of-truth rules
 
-- `PRD.md` is authoritative for product scope and priorities.
-- `GAME_RULES.md` is authoritative for game behaviour and detailed rules.
-- `ARCHITECTURE.md` is authoritative for the agreed V1 technical design.
+- `docs/PRD.md` is authoritative for product scope and priorities.
+- `docs/GAME_RULES.md` is authoritative for game behaviour and detailed rules.
+- `docs/ARCHITECTURE.md` is authoritative for the agreed V1 technical design.
 - `DESIGN.md` is authoritative for visual direction and UI behaviour.
-- `IMPLEMENTATION_PLAN.md` is the delivery checklist derived from the above documents.
+- `docs/IMPLEMENTATION_PLAN.md` is the delivery checklist derived from the above documents.
 - `SKILLS.md` is the skill index; detailed `skills/*/SKILL.md` files provide specialised implementation workflows. Skills do not override the source-of-truth documents.
 - If documents or skill instructions conflict, do not silently choose one. Follow the source-of-truth hierarchy above, identify the conflict and ask for clarification or propose a documented resolution.
-- If a skill recommends behaviour that conflicts with `PRD.md`, `GAME_RULES.md`, `ARCHITECTURE.md` or `DESIGN.md`, follow the relevant source-of-truth document and flag the skill guidance for correction.
+- If a skill recommends behaviour that conflicts with `docs/PRD.md`, `docs/GAME_RULES.md`, `docs/ARCHITECTURE.md` or `DESIGN.md`, follow the relevant source-of-truth document and flag the skill guidance for correction.
 - Do not invent missing product decisions. Mark them as open and ask before making a consequential choice.
 - When a confirmed decision changes, update the relevant documentation in the same task.
 
@@ -136,7 +136,7 @@ A task that changes UI should consult both `DESIGN.md` and the `ui-implementatio
 - Do not reveal the opponent's drawing during an active round.
 - Reveal both drawings together after both submissions are secured.
 - Do not declare a winner until both required evaluations have completed.
-- Follow the disconnect grace period, refresh/reconnect, Sudden Death and rematch behaviour in `GAME_RULES.md`.
+- Follow the disconnect grace period, refresh/reconnect, Sudden Death and rematch behaviour in `docs/GAME_RULES.md`.
 - Do not trust client-provided scores, host status, timer values or winner declarations.
 
 ## 8. Drawing-engine rules
@@ -318,4 +318,4 @@ A task is done only when:
 - Documentation is updated where necessary.
 - Known limitations and deferred work are stated honestly.
 
-A milestone is complete only when its acceptance criteria in `IMPLEMENTATION_PLAN.md` have been verified.
+A milestone is complete only when its acceptance criteria in `docs/IMPLEMENTATION_PLAN.md` have been verified.

@@ -16,9 +16,20 @@ export default defineConfig({
       use: { ...devices['Desktop Chrome'] },
     },
   ],
-  webServer: {
-    command: 'npm run -w @draw-battle/client dev -- --port 5173 --strictPort',
-    url: 'http://localhost:5173',
-    reuseExistingServer: !process.env.CI,
-  },
+  webServer: [
+    {
+      command: 'npm run -w @draw-battle/server start',
+      url: 'http://localhost:3001/health',
+      env: {
+        PORT: '3001',
+        CLIENT_ORIGIN: 'http://localhost:5173',
+      },
+      reuseExistingServer: !process.env.CI,
+    },
+    {
+      command: 'npm run -w @draw-battle/client dev -- --port 5173 --strictPort',
+      url: 'http://localhost:5173',
+      reuseExistingServer: !process.env.CI,
+    },
+  ],
 });

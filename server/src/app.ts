@@ -1,19 +1,59 @@
-import express, { type Express, type Request, type Response } from 'express';
+import { healthResponseSchema, type HealthResponse } from '@draw-battle/shared';
+import express, {
+  type Express,
+  type NextFunction,
+  type Request,
+  type Response,
+} from 'express';
+
+const DEFAULT_CLIENT_ORIGIN = 'http://localhost:5173';
+
+export interface CreateAppOptions {
+  clientOrigin?: string;
+}
 
 /**
  * Creates and configures the Express application.
  */
-export function createApp(): Express {
+export function createApp(options: CreateAppOptions = {}): Express {
+  const clientOrigin = options.clientOrigin ?? DEFAULT_CLIENT_ORIGIN;
   const app = express();
+
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Vary', 'Origin');
+
+    const requestOrigin = req.headers.origin;
+    if (requestOrigin === clientOrigin) {
+      res.setHeader('Access-Control-Allow-Origin', clientOrigin);
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader(
+        'Access-Control-Allow-Methods',
+        'GET,POST,PUT,PATCH,DELETE,OPTIONS',
+      );
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type,Authorization',
+      );
+    }
+
+    if (req.method === 'OPTIONS') {
+      res.sendStatus(204);
+      return;
+    }
+
+    next();
+  });
 
   app.use(express.json());
 
   app.get('/health', (_req: Request, res: Response) => {
-    res.status(200).json({
+    const payload: HealthResponse = healthResponseSchema.parse({
       status: 'ok',
       service: 'draw-battle-server',
       timestamp: new Date().toISOString(),
     });
+
+    res.status(200).json(payload);
   });
 
   return app;

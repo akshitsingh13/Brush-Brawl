@@ -140,18 +140,18 @@ The task checklists in the milestone sections below remain the detailed scope. U
 
 ### M0 — Foundation sub-phases
 
-| Sub-phase | Focus | Expected checkpoint |
-|---|---|---|
-| M0.1 | Repository, Git and monorepo skeleton | Clean repository with agreed workspace layout |
-| M0.2 | Package manager, scripts and TypeScript configuration | Client/server/shared workspaces type-check |
-| M0.3 | React + Vite client shell | Client starts and renders a basic page |
-| M0.4 | Express + Socket.IO server shell | Server starts and exposes health endpoint |
-| M0.5 | Shared contracts and validation | Client and server import shared types/schemas |
-| M0.6 | Environment configuration and secrets hygiene | Validated environment setup and `.env.example` |
-| M0.7 | Prisma + Supabase PostgreSQL | Development database connection and first migration |
-| M0.8 | Test/lint/build baseline and README | Baseline checks run and setup is documented |
+| Sub-phase | Focus | Expected checkpoint | Status |
+|---|---|---|---|
+| M0.1 | Repository, Git and monorepo skeleton | Clean repository with agreed workspace layout | Complete |
+| M0.2 | Package manager, scripts and TypeScript configuration | Client/server/shared workspaces type-check | Complete |
+| M0.3 | React + Vite client shell | Client starts and renders a basic page | Complete |
+| M0.4 | Express + Socket.IO server shell | Server starts and exposes health endpoint | Complete |
+| M0.5 | Shared contracts and validation | Client and server import shared types/schemas | Complete |
+| M0.6 | Environment configuration and secrets hygiene | Validated environment setup and `.env.example` | Complete |
+| M0.7 | Prisma + Supabase PostgreSQL | Development database connection and first migration | Partial (offline schema/client/tests complete; live Supabase migration deferred to M1.1) |
+| M0.8 | Test/lint/build baseline and README | Baseline checks run and setup is documented | Complete |
 
-**M0 integration review:** Start client and server together, call the health endpoint, connect a Socket.IO client, run a database migration and execute the baseline checks.
+**M0 integration review:** Stages A (backend HTTP/CORS/Socket.IO), B (client API/Socket.IO helpers & unit tests), C (Playwright browser-to-backend `/health` & Socket.IO handshake via Vite proxy), and D1 (offline Prisma unit tests & server `SIGTERM` lifecycle test) are complete. Live PostgreSQL migration (`prisma migrate dev`) and `SELECT 1` verification are deferred to M1.1 before database-backed guest/room functionality.
 
 ### M1 — Guest identity, rooms and lobby sub-phases
 
@@ -300,30 +300,40 @@ Milestones can overlap where dependencies permit, but do not skip their exit con
 
 ### Tasks
 
-- [ ] Create the Git repository and monorepo directory structure from `ARCHITECTURE.md`.
-- [ ] Set up TypeScript for client, server and shared code.
-- [ ] Configure package management and workspace scripts.
-- [ ] Create the Vite React client.
-- [ ] Create the Express server and attach the Socket.IO server to the same HTTP server.
-- [ ] Create the shared package for types, Zod schemas, event names and constants.
-- [ ] Configure formatting, linting and type checking.
-- [ ] Configure Vitest for unit tests and Playwright for browser tests.
-- [ ] Add environment-variable loading and validation.
-- [ ] Connect Prisma to a Supabase PostgreSQL development database.
-- [ ] Create the initial Prisma schema and migration workflow.
-- [ ] Add `.env.example`; ensure secrets and real `.env` files are ignored by Git.
-- [ ] Add basic health/status endpoints for deployment diagnostics.
-- [ ] Document local setup in `README.md`.
+- [x] Create the Git repository and monorepo directory structure from `ARCHITECTURE.md`.
+- [x] Set up TypeScript for client, server and shared code.
+- [x] Configure package management and workspace scripts.
+- [x] Create the Vite React client.
+- [x] Create the Express server and attach the Socket.IO server to the same HTTP server.
+- [x] Create the shared package for types, Zod schemas, event names and constants.
+- [x] Configure formatting, linting and type checking.
+- [x] Configure Vitest for unit tests and Playwright for browser tests.
+- [x] Add environment-variable loading and validation.
+- [ ] Connect Prisma to a Supabase PostgreSQL development database *(deferred to M1.1; lazy `getPrismaClient()` and offline mocked unit tests are complete)*.
+- [ ] Create the initial Prisma schema and migration workflow *(schema, `prisma.config.ts`, `db:validate`, and `db:generate` are complete; running the first live `prisma migrate dev` migration against Supabase is deferred to M1.1)*.
+- [x] Add `.env.example`; ensure secrets and real `.env` files are ignored by Git.
+- [x] Add basic health/status endpoints for deployment diagnostics.
+- [x] Document local setup in `README.md`.
 
 ### Acceptance criteria
 
-- Client and server start locally.
-- Client can reach the backend health endpoint.
-- Socket.IO client can connect to the backend.
-- Prisma can connect to the development database and apply a migration.
-- Shared types and schemas can be imported by both client and server.
-- Type checking and baseline tests run successfully.
-- No secrets are committed.
+- [x] Client and server start locally.
+- [x] Client can reach the backend health endpoint (verified via Vitest + Playwright through Vite proxy).
+- [x] Socket.IO client can connect to the backend (verified via Playwright Chromium handshake through Vite proxy).
+- [ ] Prisma can connect to the development database and apply a migration *(deferred to M1.1 before database-backed guest/room functionality; offline `prisma validate`, `prisma generate`, and mocked `prisma.test.ts` pass)*.
+- [x] Shared types and schemas can be imported by both client and server.
+- [x] Type checking and baseline tests run successfully.
+- [x] No secrets are committed.
+
+### Verification status (M0 Integration Review)
+
+- **Completed offline verification (Stages A, B, C, D1):**
+  - Stage A: Express `CLIENT_ORIGIN` CORS, `Vary: Origin`, `healthResponseSchema` validation, typed Socket.IO server, and `server/tests/health.test.ts`.
+  - Stage B: Client `fetchHealth()`, `createClientSocket()`, Vite `/health` and `/socket.io` proxies, and `client/tests/api.test.ts` + `client/tests/socket.test.ts`.
+  - Stage C: Playwright Chromium browser-to-backend `/health` and Socket.IO connect/disconnect handshake (`tests/e2e/connectivity.spec.ts`).
+  - Stage D1: Offline mocked `getPrismaClient()` / `disconnectPrisma()` tests (`server/tests/prisma.test.ts`) and built server startup + `/health` + `SIGTERM` exit-0 test without DB credentials (`server/tests/lifecycle.test.ts`).
+- **Deferred to M1.1 (requires Supabase dev credentials):**
+  - Live PostgreSQL connection, initial `prisma migrate dev` migration, and live `SELECT 1` verification.
 
 ---
 
