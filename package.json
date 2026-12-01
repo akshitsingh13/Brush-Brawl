@@ -1,13 +1,16 @@
 {
   "devDependencies": {
+    "prisma": "^7.10.1",
     "typescript": "^7.0.2"
   },
   "name": "draw-battle",
   "private": true,
   "scripts": {
-    "build": "npm run -w @draw-battle/shared build && npm run -w @draw-battle/client build && npm run -w @draw-battle/server build",
-    "typecheck": "npm run -w @draw-battle/shared typecheck && npm run -w @draw-battle/shared build && npm run -w @draw-battle/client typecheck && npm run -w @draw-battle/server typecheck",
-    "test": "npm run -w @draw-battle/shared test && npm run -w @draw-battle/server test"
+    "build": "npm run db:generate && npm run -w @draw-battle/shared build && npm run -w @draw-battle/client build && npm run -w @draw-battle/server build",
+    "typecheck": "npm run db:generate && npm run -w @draw-battle/shared typecheck && npm run -w @draw-battle/shared build && npm run -w @draw-battle/client typecheck && npm run -w @draw-battle/server typecheck",
+    "test": "npm run -w @draw-battle/shared test && npm run -w @draw-battle/server test",
+    "db:validate": "prisma validate",
+    "db:generate": "prisma generate"
   },
   "workspaces": [
     "client",

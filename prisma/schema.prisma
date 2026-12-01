@@ -1,0 +1,202 @@
+generator client {
+  provider        = "prisma-client"
+  output          = "../server/src/generated/prisma"
+  previewFeatures = ["partialIndexes"]
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum MatchStatus {
+  LOBBY
+  COUNTDOWN
+  ROUND_ACTIVE
+  EVALUATING
+  ROUND_RESULT
+  SUDDEN_DEATH
+  MATCH_COMPLETED
+  INTERRUPTED
+}
+
+enum Difficulty {
+  easy
+  medium
+  hard
+}
+
+enum RoundStatus {
+  PENDING
+  ACTIVE
+  ENDED
+}
+
+enum EvaluationStatus {
+  PENDING
+  PROCESSING
+  SUCCEEDED
+  FAILED
+}
+
+enum ReportReason {
+  harassment
+  inappropriate_content
+  spam
+  other
+}
+
+model Guest {
+  id               String   @id @default(cuid())
+  username         String   @db.VarChar(16)
+  avatar           String   @db.VarChar(64)
+  sessionTokenHash String   @unique @map("session_token_hash")
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+  lastSeenAt       DateTime @default(now()) @map("last_seen_at")
+
+  hostedRooms        Room[]              @relation("RoomHost")
+  memberships        RoomMembership[]
+  matchesAsPlayerOne Match[]             @relation("MatchPlayerOne")
+  matchesAsPlayerTwo Match[]             @relation("MatchPlayerTwo")
+  wonMatches         Match[]             @relation("MatchWinner")
+  submissions        DrawingSubmission[]
+  reportsFiled       Report[]            @relation("ReportReporter")
+  reportsReceived    Report[]            @relation("ReportReported")
+}
+
+model Room {
+  id                   String      @id @default(cuid())
+  code                 String      @db.VarChar(6)
+  hostId               String      @map("host_id")
+  status               MatchStatus @default(LOBBY)
+  joinOpen             Boolean     @default(true) @map("join_open")
+  difficulty           Difficulty  @default(medium)
+  rounds               Int         @default(3)
+  roundDurationSeconds Int         @default(60) @map("round_duration_seconds")
+  lastActivityAt       DateTime    @default(now()) @map("last_activity_at")
+  closedAt             DateTime?   @map("closed_at")
+  createdAt            DateTime    @default(now()) @map("created_at")
+  updatedAt            DateTime    @updatedAt @map("updated_at")
+
+  host        Guest            @relation("RoomHost", fields: [hostId], references: [id])
+  memberships RoomMembership[]
+  matches     Match[]
+  reports     Report[]
+
+  @@unique([code], where: raw("closed_at IS NULL"), map: "Room_active_code_key")
+  @@index([code])
+  @@index([lastActivityAt])
+}
+
+/// Reused on rejoin via (roomId, guestId) upsert: leftAt is cleared and isReady reset to false.
+model RoomMembership {
+  id       String    @id @default(cuid())
+  roomId   String    @map("room_id")
+  guestId  String    @map("guest_id")
+  isReady  Boolean   @default(false) @map("is_ready")
+  joinedAt DateTime  @default(now()) @map("joined_at")
+  leftAt   DateTime? @map("left_at")
+
+  room  Room  @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  guest Guest @relation(fields: [guestId], references: [id])
+
+  @@unique([roomId, guestId])
+  @@index([roomId])
+}
+
+model Match {
+  id                 String      @id @default(cuid())
+  roomId             String      @map("room_id")
+  status             MatchStatus @default(LOBBY)
+  currentRoundNumber Int         @default(0) @map("current_round_number")
+  playerOneGuestId   String      @map("player_one_guest_id")
+  playerTwoGuestId   String      @map("player_two_guest_id")
+  playerOneScore     Int         @default(0) @map("player_one_score")
+  playerTwoScore     Int         @default(0) @map("player_two_score")
+  winnerGuestId      String?     @map("winner_guest_id")
+  startedAt          DateTime?   @map("started_at")
+  completedAt        DateTime?   @map("completed_at")
+  createdAt          DateTime    @default(now()) @map("created_at")
+  updatedAt          DateTime    @updatedAt @map("updated_at")
+
+  room      Room    @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  playerOne Guest   @relation("MatchPlayerOne", fields: [playerOneGuestId], references: [id])
+  playerTwo Guest   @relation("MatchPlayerTwo", fields: [playerTwoGuestId], references: [id])
+  winner    Guest?  @relation("MatchWinner", fields: [winnerGuestId], references: [id])
+  rounds    Round[]
+
+  @@index([roomId, createdAt])
+}
+
+model Round {
+  id            String      @id @default(cuid())
+  matchId       String      @map("match_id")
+  roundNumber   Int         @map("round_number")
+  isSuddenDeath Boolean     @default(false) @map("is_sudden_death")
+  targetWord    String      @map("target_word")
+  status        RoundStatus @default(PENDING)
+  startedAt     DateTime?   @map("started_at")
+  endsAt        DateTime?   @map("ends_at")
+  endedAt       DateTime?   @map("ended_at")
+  createdAt     DateTime    @default(now()) @map("created_at")
+
+  match       Match               @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  submissions DrawingSubmission[]
+
+  @@unique([matchId, roundNumber])
+}
+
+model DrawingSubmission {
+  id          String   @id @default(cuid())
+  roundId     String   @map("round_id")
+  guestId     String   @map("guest_id")
+  imagePath   String?  @map("image_path")
+  isBlank     Boolean  @default(false) @map("is_blank")
+  submittedAt DateTime @default(now()) @map("submitted_at")
+
+  round      Round       @relation(fields: [roundId], references: [id], onDelete: Cascade)
+  guest      Guest       @relation(fields: [guestId], references: [id])
+  evaluation Evaluation?
+
+  @@unique([roundId, guestId])
+}
+
+model Evaluation {
+  id                   String           @id @default(cuid())
+  submissionId         String           @unique @map("submission_id")
+  modelId              String           @map("model_id")
+  rubricVersion        String           @map("rubric_version")
+  status               EvaluationStatus @default(PENDING)
+  attempts             Int              @default(0)
+  recognizabilityScore Int?             @map("recognizability_score")
+  keyFeaturesScore     Int?             @map("key_features_score")
+  relevanceScore       Int?             @map("relevance_score")
+  completenessScore    Int?             @map("completeness_score")
+  totalScore           Int?             @map("total_score")
+  errorMessage         String?          @map("error_message")
+  evaluatedAt          DateTime?        @map("evaluated_at")
+  createdAt            DateTime         @default(now()) @map("created_at")
+  updatedAt            DateTime         @updatedAt @map("updated_at")
+
+  submission DrawingSubmission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+}
+
+model Report {
+  id                  String       @id @default(cuid())
+  roomId              String       @map("room_id")
+  reporterGuestId     String       @map("reporter_guest_id")
+  reportedGuestId     String       @map("reported_guest_id")
+  messageId           String       @map("message_id")
+  reason              ReportReason
+  reportedMessageText String       @map("reported_message_text") @db.VarChar(200)
+  contextJson         Json         @map("context_json")
+  expiresAt           DateTime     @map("expires_at")
+  createdAt           DateTime     @default(now()) @map("created_at")
+
+  room     Room  @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  reporter Guest @relation("ReportReporter", fields: [reporterGuestId], references: [id])
+  reported Guest @relation("ReportReported", fields: [reportedGuestId], references: [id])
+
+  @@unique([reporterGuestId, messageId])
+  @@index([expiresAt])
+}

@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  MATCH_STATUSES,
   createValidationErrorResponse,
   formatZodIssues,
+  matchStatusSchema,
   roomCodeSchema,
   roomSettingsSchema,
   roomStateSchema,
@@ -196,5 +198,13 @@ describe('roomStateSchema invariants', () => {
     assert.ok(
       twoHosts.error.issues.some((issue) => issue.path.join('.') === 'players.1.isHost'),
     );
+  });
+
+  it('accepts all documented match statuses including INTERRUPTED', () => {
+    assert.ok(MATCH_STATUSES.includes('INTERRUPTED'));
+    for (const status of MATCH_STATUSES) {
+      assert.equal(matchStatusSchema.safeParse(status).success, true);
+    }
+    assert.equal(matchStatusSchema.safeParse('UNKNOWN_STATUS').success, false);
   });
 });

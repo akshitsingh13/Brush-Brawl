@@ -11,6 +11,20 @@ export const ROOT_ENV_PATH = fileURLToPath(
 const emptyToUndefined = (value: unknown): unknown =>
   typeof value === 'string' && value.trim() === '' ? undefined : value;
 
+const postgresUrlSchema = (name: string) =>
+  z.preprocess(
+    emptyToUndefined,
+    z
+      .string()
+      .url(`${name} must be a valid URL`)
+      .refine(
+        (value) =>
+          value.startsWith('postgres://') || value.startsWith('postgresql://'),
+        `${name} must use postgres:// or postgresql://`,
+      )
+      .optional(),
+  );
+
 export const envSchema = z.object({
   NODE_ENV: z.preprocess(
     emptyToUndefined,
@@ -36,6 +50,8 @@ export const envSchema = z.object({
       )
       .default(DEFAULT_CLIENT_ORIGIN),
   ),
+  DATABASE_URL: postgresUrlSchema('DATABASE_URL'),
+  DIRECT_URL: postgresUrlSchema('DIRECT_URL'),
 });
 
 export type EnvConfig = z.infer<typeof envSchema>;

@@ -21,6 +21,7 @@ export const MATCH_STATUSES = [
   'ROUND_RESULT',
   'SUDDEN_DEATH',
   'MATCH_COMPLETED',
+  'INTERRUPTED',
 ] as const;
 
 export const SOCKET_EVENTS = {

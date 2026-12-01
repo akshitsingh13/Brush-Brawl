@@ -58,13 +58,42 @@ describe('parseEnv', () => {
       NODE_ENV: 'production',
       PORT: '8080',
       CLIENT_ORIGIN: 'https://draw-battle.example.com',
+      DATABASE_URL: 'postgresql://user:pass@localhost:6543/postgres',
+      DIRECT_URL: 'postgres://user:pass@localhost:5432/postgres',
     });
 
     assert.deepEqual(result, {
       NODE_ENV: 'production',
       PORT: 8080,
       CLIENT_ORIGIN: 'https://draw-battle.example.com',
+      DATABASE_URL: 'postgresql://user:pass@localhost:6543/postgres',
+      DIRECT_URL: 'postgres://user:pass@localhost:5432/postgres',
     });
+  });
+
+  it('rejects invalid DATABASE_URL and DIRECT_URL without echoing credentials', () => {
+    const secretDbUrl = 'mysql://admin:super-secret-password@db.internal:3306/app';
+    assert.throws(
+      () => parseEnv({ DATABASE_URL: secretDbUrl }),
+      (err: unknown) => {
+        assert.ok(err instanceof Error);
+        assert.match(err.message, /DATABASE_URL/);
+        assert.equal(err.message.includes('super-secret-password'), false);
+        assert.equal(err.message.includes(secretDbUrl), false);
+        return true;
+      },
+    );
+
+    const badDirectUrl = 'not-a-url-secret-token';
+    assert.throws(
+      () => parseEnv({ DIRECT_URL: badDirectUrl }),
+      (err: unknown) => {
+        assert.ok(err instanceof Error);
+        assert.match(err.message, /DIRECT_URL/);
+        assert.equal(err.message.includes(badDirectUrl), false);
+        return true;
+      },
+    );
   });
 
   it('rejects invalid PORT values without echoing raw input', () => {
