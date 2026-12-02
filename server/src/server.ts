@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { createApp } from './app.js';
 import { loadServerEnv, type EnvConfig } from './config/env.js';
 import { disconnectPrisma } from './database/prisma.js';
+import { defaultHostTransferStore } from './modules/rooms/hostTransfer.store.js';
 import { defaultJoinRequestStore } from './modules/rooms/joinRequests.store.js';
 import { createSocketServer, type TypedSocketServer } from './sockets/index.js';
 
@@ -52,6 +53,7 @@ function shutdown(signal: NodeJS.Signals): void {
   io.close(() => {
     const finishShutdown = () => {
       defaultJoinRequestStore.clearAll();
+      defaultHostTransferStore.clearAll();
       void disconnectPrisma()
         .catch((err) => {
           console.error('[server] error disconnecting Prisma:', err);

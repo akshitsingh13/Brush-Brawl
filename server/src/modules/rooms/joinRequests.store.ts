@@ -278,6 +278,19 @@ export class JoinRequestStore {
     return cancelledIds;
   }
 
+  cancelRequestsByRoom(roomId: string): string[] {
+    const cancelledIds: string[] = [];
+    for (const [requestId, entry] of this.requestsById.entries()) {
+      if (entry.request.roomId !== roomId) {
+        continue;
+      }
+      if (this.cancelRequest(requestId)) {
+        cancelledIds.push(requestId);
+      }
+    }
+    return cancelledIds;
+  }
+
   getPendingCount(): number {
     return this.requestsById.size;
   }

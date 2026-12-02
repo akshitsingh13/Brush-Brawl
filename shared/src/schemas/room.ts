@@ -158,3 +158,37 @@ export const joinRequestResolutionSchema = z.object({
 });
 
 export type JoinRequestResolution = z.infer<typeof joinRequestResolutionSchema>;
+
+export const hostTransferStatusSchema = z.enum([
+  'PENDING',
+  'ACCEPTED',
+  'DECLINED',
+  'CANCELLED',
+  'EXPIRED',
+]);
+
+export type HostTransferStatus = z.infer<typeof hostTransferStatusSchema>;
+
+export const pendingHostTransferSchema = z.object({
+  transferId: z.string().min(1),
+  roomId: z.string().min(1),
+  fromHostGuestId: z.string().min(1),
+  toGuestId: z.string().min(1),
+  status: z.literal('PENDING'),
+  createdAt: z.iso.datetime(),
+  expiresAt: z.iso.datetime(),
+});
+
+export type PendingHostTransfer = z.infer<typeof pendingHostTransferSchema>;
+
+export const hostTransferResolutionSchema = z.object({
+  transferId: z.string().min(1),
+  roomId: z.string().min(1),
+  fromHostGuestId: z.string().min(1),
+  toGuestId: z.string().min(1),
+  status: z.enum(['ACCEPTED', 'DECLINED', 'CANCELLED', 'EXPIRED']),
+});
+
+export type HostTransferResolution = z.infer<
+  typeof hostTransferResolutionSchema
+>;

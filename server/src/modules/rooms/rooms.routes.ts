@@ -1,11 +1,21 @@
 import {
+  acceptHostTransferResponseSchema,
   approveJoinRequestResponseSchema,
   createRoomRequestSchema,
+  declineHostTransferResponseSchema,
+  hostTransferParamsSchema,
+  hostTransferResponseSchema,
   joinRequestParamsSchema,
   joinRequestResponseSchema,
   joinRoomRequestSchema,
+  kickPlayerRequestSchema,
+  kickPlayerResponseSchema,
+  leaveRoomResponseSchema,
   rejectJoinRequestResponseSchema,
+  requestHostTransferBodySchema,
+  roomIdParamsSchema,
   roomResponseSchema,
+  setRoomJoinOpenRequestSchema,
 } from '@draw-battle/shared';
 import { Router, type Request, type Response } from 'express';
 import {
@@ -14,12 +24,20 @@ import {
 } from '../../middleware/requireGuestAuth.js';
 import type { TypedSocketServer } from '../../sockets/channels.js';
 import type { GuestPrismaClient } from '../guest/guest.service.js';
+import type { HostTransferStore } from './hostTransfer.store.js';
 import type { JoinRequestStore } from './joinRequests.store.js';
 import {
+  acceptHostTransfer,
   approveJoinRequest,
   createRoom,
+  declineHostTransfer,
+  kickPlayer,
+  leaveRoom,
+  regenerateRoomCode,
   rejectJoinRequest,
+  requestHostTransfer,
   requestJoinRoom,
+  setRoomJoinOpen,
   type RoomsCreatePrismaClient,
   type RoomsPrismaClient,
 } from './rooms.service.js';
@@ -30,6 +48,7 @@ export interface RoomsRouterOptions {
     Partial<RoomsCreatePrismaClient> &
     Partial<RoomsPrismaClient>;
   joinRequestStore?: JoinRequestStore;
+  hostTransferStore?: HostTransferStore;
   getSocketServer?: () => TypedSocketServer | undefined;
 }
 
@@ -117,6 +136,133 @@ export function createRoomsRouter(options: RoomsRouterOptions): Router {
       });
 
       res.status(200).json(rejectJoinRequestResponseSchema.parse(result));
+    },
+  );
+
+  router.post(
+    '/:roomId/leave',
+    requireGuestAuth,
+    async (req: Request, res: Response) => {
+      const guest = getAuthenticatedGuest(req);
+      const { roomId } = roomIdParamsSchema.parse(req.params);
+
+      const result = await leaveRoom(guest, roomId, {
+        prisma: roomsPrisma,
+        joinRequestStore: options.joinRequestStore,
+        hostTransferStore: options.hostTransferStore,
+        io: options.getSocketServer?.(),
+      });
+
+      res.status(200).json(leaveRoomResponseSchema.parse(result));
+    },
+  );
+
+  router.post(
+    '/:roomId/kick',
+    requireGuestAuth,
+    async (req: Request, res: Response) => {
+      const guest = getAuthenticatedGuest(req);
+      const { roomId } = roomIdParamsSchema.parse(req.params);
+      const body = kickPlayerRequestSchema.parse(req.body ?? {});
+
+      const result = await kickPlayer(guest, roomId, body.guestId, {
+        prisma: roomsPrisma,
+        hostTransferStore: options.hostTransferStore,
+        io: options.getSocketServer?.(),
+      });
+
+      res.status(200).json(kickPlayerResponseSchema.parse(result));
+    },
+  );
+
+  router.post(
+    '/:roomId/regenerate-code',
+    requireGuestAuth,
+    async (req: Request, res: Response) => {
+      const guest = getAuthenticatedGuest(req);
+      const { roomId } = roomIdParamsSchema.parse(req.params);
+
+      const room = await regenerateRoomCode(guest, roomId, {
+        prisma: roomsPrisma,
+        joinRequestStore: options.joinRequestStore,
+        io: options.getSocketServer?.(),
+      });
+
+      res.status(200).json(roomResponseSchema.parse({ room }));
+    },
+  );
+
+  router.post(
+    '/:roomId/join-open',
+    requireGuestAuth,
+    async (req: Request, res: Response) => {
+      const guest = getAuthenticatedGuest(req);
+      const { roomId } = roomIdParamsSchema.parse(req.params);
+      const body = setRoomJoinOpenRequestSchema.parse(req.body ?? {});
+
+      const room = await setRoomJoinOpen(guest, roomId, body.joinOpen, {
+        prisma: roomsPrisma,
+        io: options.getSocketServer?.(),
+      });
+
+      res.status(200).json(roomResponseSchema.parse({ room }));
+    },
+  );
+
+  router.post(
+    '/:roomId/host-transfer',
+    requireGuestAuth,
+    async (req: Request, res: Response) => {
+      const guest = getAuthenticatedGuest(req);
+      const { roomId } = roomIdParamsSchema.parse(req.params);
+      const body = requestHostTransferBodySchema.parse(req.body ?? {});
+
+      const hostTransfer = await requestHostTransfer(
+        guest,
+        roomId,
+        body.targetGuestId,
+        {
+          prisma: roomsPrisma,
+          hostTransferStore: options.hostTransferStore,
+          io: options.getSocketServer?.(),
+        },
+      );
+
+      res.status(201).json(hostTransferResponseSchema.parse({ hostTransfer }));
+    },
+  );
+
+  router.post(
+    '/:roomId/host-transfer/:transferId/accept',
+    requireGuestAuth,
+    async (req: Request, res: Response) => {
+      const guest = getAuthenticatedGuest(req);
+      const params = hostTransferParamsSchema.parse(req.params);
+
+      const result = await acceptHostTransfer(guest, params, {
+        prisma: roomsPrisma,
+        hostTransferStore: options.hostTransferStore,
+        io: options.getSocketServer?.(),
+      });
+
+      res.status(200).json(acceptHostTransferResponseSchema.parse(result));
+    },
+  );
+
+  router.post(
+    '/:roomId/host-transfer/:transferId/decline',
+    requireGuestAuth,
+    async (req: Request, res: Response) => {
+      const guest = getAuthenticatedGuest(req);
+      const params = hostTransferParamsSchema.parse(req.params);
+
+      const result = await declineHostTransfer(guest, params, {
+        prisma: roomsPrisma,
+        hostTransferStore: options.hostTransferStore,
+        io: options.getSocketServer?.(),
+      });
+
+      res.status(200).json(declineHostTransferResponseSchema.parse(result));
     },
   );
 

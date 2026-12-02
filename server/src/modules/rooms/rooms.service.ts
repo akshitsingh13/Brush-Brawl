@@ -1,22 +1,46 @@
 import {
+  acceptHostTransferResponseSchema,
   approveJoinRequestResponseSchema,
+  declineHostTransferResponseSchema,
+  hostTransferParamsSchema,
+  hostTransferResolutionSchema,
+  hostTransferResponseSchema,
   joinRequestParamsSchema,
   joinRequestResolutionSchema,
+  kickPlayerRequestSchema,
+  kickPlayerResponseSchema,
+  leaveRoomResponseSchema,
   MAX_PLAYERS_PER_ROOM,
   rejectJoinRequestResponseSchema,
+  requestHostTransferBodySchema,
+  roomClosedPayloadSchema,
   roomCodeSchema,
+  roomHostTransferAcceptedPayloadSchema,
+  roomHostTransferCancelledPayloadSchema,
+  roomHostTransferDeclinedPayloadSchema,
+  roomHostTransferExpiredPayloadSchema,
+  roomHostTransferRequestedPayloadSchema,
+  roomIdParamsSchema,
   roomJoinApprovedPayloadSchema,
   roomJoinExpiredPayloadSchema,
   roomJoinRejectedPayloadSchema,
   roomJoinRequestedPayloadSchema,
+  roomKickedPayloadSchema,
   roomResponseSchema,
   roomSettingsSchema,
   roomStateSchema,
   roomUpdatedPayloadSchema,
+  setRoomJoinOpenRequestSchema,
   SOCKET_EVENTS,
+  type AcceptHostTransferResponse,
   type ApproveJoinRequestResponse,
+  type DeclineHostTransferResponse,
   type GuestIdentity,
+  type HostTransferParams,
   type JoinRequestParams,
+  type KickPlayerResponse,
+  type LeaveRoomResponse,
+  type PendingHostTransfer,
   type PendingJoinRequest,
   type RejectJoinRequestResponse,
   type RoomCode,
@@ -31,6 +55,10 @@ import {
   roomChannel,
   type TypedSocketServer,
 } from '../../sockets/channels.js';
+import {
+  defaultHostTransferStore,
+  type HostTransferStore,
+} from './hostTransfer.store.js';
 import {
   defaultJoinRequestStore,
   LOBBY_INACTIVITY_TTL_MS,
@@ -71,6 +99,48 @@ export interface ResolveJoinRequestDeps {
   joinRequestStore?: JoinRequestStore;
   now?: () => Date;
   io?: TypedSocketServer;
+}
+
+export interface RoomMutationDeps {
+  prisma?: RoomsPrismaClient;
+  joinRequestStore?: JoinRequestStore;
+  hostTransferStore?: HostTransferStore;
+  now?: () => Date;
+  io?: TypedSocketServer;
+}
+
+export interface HostTransferDeps {
+  prisma?: RoomsPrismaClient;
+  hostTransferStore?: HostTransferStore;
+  now?: () => Date;
+  io?: TypedSocketServer;
+}
+
+export interface RegenerateRoomCodeDeps extends RoomMutationDeps {
+  generateCode?: () => string;
+}
+
+const ACTIVE_MEMBERSHIPS_INCLUDE = {
+  memberships: {
+    where: { leftAt: null },
+    include: {
+      guest: {
+        select: {
+          id: true,
+          username: true,
+          avatar: true,
+        },
+      },
+    },
+    orderBy: { joinedAt: 'asc' as const },
+  },
+};
+
+async function lockRoomForUpdate(tx: unknown, roomId: string): Promise<void> {
+  const rawTx = tx as { $queryRaw?: PrismaClient['$queryRaw'] };
+  if (typeof rawTx.$queryRaw === 'function') {
+    await rawTx.$queryRaw`SELECT id FROM "Room" WHERE id = ${roomId} FOR UPDATE`;
+  }
 }
 
 function isRoomCodeUniqueViolation(error: unknown): boolean {
@@ -629,6 +699,790 @@ export async function rejectJoinRequest(
       .emit(
         SOCKET_EVENTS.ROOM_JOIN_REJECTED,
         roomJoinRejectedPayloadSchema.parse(response),
+      );
+  }
+
+  return response;
+}
+
+/**
+ * Leaves a room idempotently. Transfers host ownership if the host leaves with
+ * one remaining member, or closes the room if no active members remain.
+ */
+export async function leaveRoom(
+  guest: GuestIdentity,
+  rawRoomId: string,
+  deps: RoomMutationDeps = {},
+): Promise<LeaveRoomResponse> {
+  const prisma = deps.prisma ?? getPrismaClient();
+  const joinRequestStore = deps.joinRequestStore ?? defaultJoinRequestStore;
+  const hostTransferStore = deps.hostTransferStore ?? defaultHostTransferStore;
+  const now = deps.now ? deps.now() : new Date();
+  const { roomId } = roomIdParamsSchema.parse({ roomId: rawRoomId });
+
+  const txResult = await prisma.$transaction(async (tx) => {
+    await lockRoomForUpdate(tx, roomId);
+
+    const txRoom = await tx.room.findUnique({
+      where: { id: roomId },
+      include: ACTIVE_MEMBERSHIPS_INCLUDE,
+    });
+
+    if (!txRoom) {
+      throw new AppError(404, 'NOT_FOUND', 'Room not found.');
+    }
+
+    if (txRoom.closedAt !== null) {
+      return { closed: true, room: null, wasActiveMember: false };
+    }
+
+    const activeMembership = txRoom.memberships.find(
+      (m) => m.guestId === guest.guestId,
+    );
+    if (!activeMembership) {
+      const priorMembership = await tx.roomMembership.findUnique({
+        where: {
+          roomId_guestId: {
+            roomId,
+            guestId: guest.guestId,
+          },
+        },
+      });
+      if (!priorMembership) {
+        throw new AppError(
+          403,
+          'FORBIDDEN',
+          'You are not a member of this room.',
+        );
+      }
+      return {
+        closed: false,
+        room: mapRoomToState(txRoom),
+        wasActiveMember: false,
+      };
+    }
+
+    await tx.roomMembership.update({
+      where: {
+        roomId_guestId: {
+          roomId,
+          guestId: guest.guestId,
+        },
+      },
+      data: {
+        leftAt: now,
+        isReady: false,
+      },
+    });
+
+    const remainingMembers = txRoom.memberships.filter(
+      (m) => m.guestId !== guest.guestId,
+    );
+
+    if (remainingMembers.length === 0) {
+      await tx.room.update({
+        where: { id: roomId },
+        data: {
+          closedAt: now,
+          lastActivityAt: now,
+        },
+      });
+      return { closed: true, room: null, wasActiveMember: true };
+    }
+
+    const nextHostId =
+      txRoom.hostId === guest.guestId
+        ? remainingMembers[0]!.guestId
+        : txRoom.hostId;
+
+    const updatedRoom = await tx.room.update({
+      where: { id: roomId },
+      data: {
+        hostId: nextHostId,
+        lastActivityAt: now,
+      },
+      include: ACTIVE_MEMBERSHIPS_INCLUDE,
+    });
+
+    return {
+      closed: false,
+      room: mapRoomToState(updatedRoom),
+      wasActiveMember: true,
+    };
+  });
+
+  if (txResult.wasActiveMember) {
+    const cancelledTransfer = hostTransferStore.cancelTransferByRoom(roomId);
+    if (cancelledTransfer && deps.io) {
+      deps.io.to(roomChannel(roomId)).emit(
+        SOCKET_EVENTS.ROOM_HOST_TRANSFER_CANCELLED,
+        roomHostTransferCancelledPayloadSchema.parse({
+          hostTransfer: cancelledTransfer,
+        }),
+      );
+    }
+  }
+
+  if (txResult.wasActiveMember) {
+    const cancelledTransfer = hostTransferStore.cancelTransferByRoom(roomId);
+    if (cancelledTransfer && deps.io) {
+      deps.io.to(roomChannel(roomId)).emit(
+        SOCKET_EVENTS.ROOM_HOST_TRANSFER_CANCELLED,
+        roomHostTransferCancelledPayloadSchema.parse({
+          hostTransfer: cancelledTransfer,
+        }),
+      );
+    }
+  }
+
+  if (txResult.closed) {
+    joinRequestStore.cancelRequestsByRoom(roomId);
+    if (deps.io && txResult.wasActiveMember) {
+      deps.io
+        .to(roomChannel(roomId))
+        .emit(
+          SOCKET_EVENTS.ROOM_CLOSED,
+          roomClosedPayloadSchema.parse({ roomId, reason: 'empty' }),
+        );
+      await deps.io.in(roomChannel(roomId)).socketsLeave(roomChannel(roomId));
+    }
+  } else if (txResult.room && txResult.wasActiveMember && deps.io) {
+    await deps.io
+      .in(guestChannel(guest.guestId))
+      .socketsLeave(roomChannel(roomId));
+    deps.io
+      .to(roomChannel(roomId))
+      .emit(
+        SOCKET_EVENTS.ROOM_UPDATED,
+        roomUpdatedPayloadSchema.parse({ room: txResult.room }),
+      );
+  }
+
+  return leaveRoomResponseSchema.parse({
+    roomId,
+    closed: txResult.closed,
+    room: txResult.room,
+  });
+}
+
+/**
+ * Allows the room host to kick another active member while in LOBBY.
+ * Resets remaining player's readiness if the kicked player was ready.
+ */
+export async function kickPlayer(
+  host: GuestIdentity,
+  rawRoomId: string,
+  rawTargetGuestId: string,
+  deps: RoomMutationDeps = {},
+): Promise<KickPlayerResponse> {
+  const prisma = deps.prisma ?? getPrismaClient();
+  const hostTransferStore = deps.hostTransferStore ?? defaultHostTransferStore;
+  const now = deps.now ? deps.now() : new Date();
+  const { roomId } = roomIdParamsSchema.parse({ roomId: rawRoomId });
+  const { guestId: targetGuestId } = kickPlayerRequestSchema.parse({
+    guestId: rawTargetGuestId,
+  });
+
+  if (targetGuestId === host.guestId) {
+    throw new AppError(
+      400,
+      'VALIDATION_ERROR',
+      'You cannot kick yourself from the room.',
+    );
+  }
+
+  const roomState = await prisma.$transaction(async (tx) => {
+    await lockRoomForUpdate(tx, roomId);
+
+    const txRoom = await tx.room.findUnique({
+      where: { id: roomId },
+      include: ACTIVE_MEMBERSHIPS_INCLUDE,
+    });
+
+    if (!txRoom || txRoom.closedAt !== null) {
+      throw new AppError(404, 'NOT_FOUND', 'Room not found.');
+    }
+
+    if (txRoom.hostId !== host.guestId) {
+      throw new AppError(
+        403,
+        'FORBIDDEN',
+        'Only the room host can kick players.',
+      );
+    }
+
+    if (txRoom.status !== 'LOBBY') {
+      throw new AppError(
+        409,
+        'CONFLICT',
+        'Players can only be kicked while in the lobby.',
+      );
+    }
+
+    const targetMembership = txRoom.memberships.find(
+      (m) => m.guestId === targetGuestId,
+    );
+    if (!targetMembership) {
+      throw new AppError(
+        404,
+        'NOT_FOUND',
+        'Player is not an active member of this room.',
+      );
+    }
+
+    await tx.roomMembership.update({
+      where: {
+        roomId_guestId: {
+          roomId,
+          guestId: targetGuestId,
+        },
+      },
+      data: {
+        leftAt: now,
+        isReady: false,
+      },
+    });
+
+    if (targetMembership.isReady) {
+      const remainingMembers = txRoom.memberships.filter(
+        (m) => m.guestId !== targetGuestId,
+      );
+      for (const member of remainingMembers) {
+        if (member.isReady) {
+          await tx.roomMembership.update({
+            where: {
+              roomId_guestId: {
+                roomId,
+                guestId: member.guestId,
+              },
+            },
+            data: {
+              isReady: false,
+            },
+          });
+        }
+      }
+    }
+
+    const updatedRoom = await tx.room.update({
+      where: { id: roomId },
+      data: {
+        lastActivityAt: now,
+      },
+      include: ACTIVE_MEMBERSHIPS_INCLUDE,
+    });
+
+    return mapRoomToState(updatedRoom);
+  });
+
+  const cancelledTransfer = hostTransferStore.cancelTransferByRoom(roomId);
+
+  if (deps.io) {
+    if (cancelledTransfer) {
+      deps.io.to(roomChannel(roomId)).emit(
+        SOCKET_EVENTS.ROOM_HOST_TRANSFER_CANCELLED,
+        roomHostTransferCancelledPayloadSchema.parse({
+          hostTransfer: cancelledTransfer,
+        }),
+      );
+    }
+
+    if (cancelledTransfer) {
+      deps.io.to(roomChannel(roomId)).emit(
+        SOCKET_EVENTS.ROOM_HOST_TRANSFER_CANCELLED,
+        roomHostTransferCancelledPayloadSchema.parse({
+          hostTransfer: cancelledTransfer,
+        }),
+      );
+    }
+
+    await deps.io
+      .in(guestChannel(targetGuestId))
+      .socketsLeave(roomChannel(roomId));
+    deps.io
+      .to(guestChannel(targetGuestId))
+      .emit(
+        SOCKET_EVENTS.ROOM_KICKED,
+        roomKickedPayloadSchema.parse({ roomId }),
+      );
+    deps.io
+      .to(roomChannel(roomId))
+      .emit(
+        SOCKET_EVENTS.ROOM_UPDATED,
+        roomUpdatedPayloadSchema.parse({ room: roomState }),
+      );
+  }
+
+  return kickPlayerResponseSchema.parse({
+    kickedGuestId: targetGuestId,
+    room: roomState,
+  });
+}
+
+/**
+ * Allows the room host to regenerate the room code in LOBBY,
+ * invalidating the old code and cancelling pending join requests for the room.
+ */
+export async function regenerateRoomCode(
+  host: GuestIdentity,
+  rawRoomId: string,
+  deps: RegenerateRoomCodeDeps = {},
+): Promise<RoomState> {
+  const prisma = deps.prisma ?? getPrismaClient();
+  const joinRequestStore = deps.joinRequestStore ?? defaultJoinRequestStore;
+  const generateCode = deps.generateCode ?? generateRoomCode;
+  const now = deps.now ? deps.now() : new Date();
+  const { roomId } = roomIdParamsSchema.parse({ roomId: rawRoomId });
+
+  let roomState: RoomState | null = null;
+
+  for (let attempt = 1; attempt <= MAX_ROOM_CODE_ATTEMPTS; attempt++) {
+    const code = generateCode();
+
+    try {
+      roomState = await prisma.$transaction(async (tx) => {
+        await lockRoomForUpdate(tx, roomId);
+
+        const txRoom = await tx.room.findUnique({
+          where: { id: roomId },
+          include: ACTIVE_MEMBERSHIPS_INCLUDE,
+        });
+
+        if (!txRoom || txRoom.closedAt !== null) {
+          throw new AppError(404, 'NOT_FOUND', 'Room not found.');
+        }
+
+        if (txRoom.hostId !== host.guestId) {
+          throw new AppError(
+            403,
+            'FORBIDDEN',
+            'Only the room host can regenerate the room code.',
+          );
+        }
+
+        if (txRoom.status !== 'LOBBY') {
+          throw new AppError(
+            409,
+            'CONFLICT',
+            'Room code can only be regenerated while in the lobby.',
+          );
+        }
+
+        const updatedRoom = await tx.room.update({
+          where: { id: roomId },
+          data: {
+            code,
+            lastActivityAt: now,
+          },
+          include: ACTIVE_MEMBERSHIPS_INCLUDE,
+        });
+
+        return mapRoomToState(updatedRoom);
+      });
+      break;
+    } catch (error) {
+      if (isRoomCodeUniqueViolation(error)) {
+        if (attempt < MAX_ROOM_CODE_ATTEMPTS) {
+          continue;
+        }
+        throw new AppError(
+          503,
+          'INTERNAL_ERROR',
+          'Unable to allocate a unique room code. Please try again.',
+        );
+      }
+      throw error;
+    }
+  }
+
+  if (!roomState) {
+    throw new AppError(
+      503,
+      'INTERNAL_ERROR',
+      'Unable to allocate a unique room code. Please try again.',
+    );
+  }
+
+  joinRequestStore.cancelRequestsByRoom(roomId);
+
+  if (deps.io) {
+    deps.io
+      .to(roomChannel(roomId))
+      .emit(
+        SOCKET_EVENTS.ROOM_UPDATED,
+        roomUpdatedPayloadSchema.parse({ room: roomState }),
+      );
+  }
+
+  return roomState;
+}
+
+/**
+ * Allows the room host to enable or disable joining while in LOBBY.
+ */
+export async function setRoomJoinOpen(
+  host: GuestIdentity,
+  rawRoomId: string,
+  rawJoinOpen: boolean,
+  deps: RoomMutationDeps = {},
+): Promise<RoomState> {
+  const prisma = deps.prisma ?? getPrismaClient();
+  const now = deps.now ? deps.now() : new Date();
+  const { roomId } = roomIdParamsSchema.parse({ roomId: rawRoomId });
+  const { joinOpen } = setRoomJoinOpenRequestSchema.parse({
+    joinOpen: rawJoinOpen,
+  });
+
+  const roomState = await prisma.$transaction(async (tx) => {
+    await lockRoomForUpdate(tx, roomId);
+
+    const txRoom = await tx.room.findUnique({
+      where: { id: roomId },
+      include: ACTIVE_MEMBERSHIPS_INCLUDE,
+    });
+
+    if (!txRoom || txRoom.closedAt !== null) {
+      throw new AppError(404, 'NOT_FOUND', 'Room not found.');
+    }
+
+    if (txRoom.hostId !== host.guestId) {
+      throw new AppError(
+        403,
+        'FORBIDDEN',
+        'Only the room host can update room access.',
+      );
+    }
+
+    if (txRoom.status !== 'LOBBY') {
+      throw new AppError(
+        409,
+        'CONFLICT',
+        'Room access can only be changed while in the lobby.',
+      );
+    }
+
+    const updatedRoom = await tx.room.update({
+      where: { id: roomId },
+      data: {
+        joinOpen,
+        lastActivityAt: now,
+      },
+      include: ACTIVE_MEMBERSHIPS_INCLUDE,
+    });
+
+    return mapRoomToState(updatedRoom);
+  });
+
+  if (deps.io) {
+    deps.io
+      .to(roomChannel(roomId))
+      .emit(
+        SOCKET_EVENTS.ROOM_UPDATED,
+        roomUpdatedPayloadSchema.parse({ room: roomState }),
+      );
+  }
+
+  return roomState;
+}
+
+/**
+ * Initiates a confirmed manual host transfer in LOBBY to the other active room member.
+ * Only one pending transfer may exist per room.
+ */
+export async function requestHostTransfer(
+  host: GuestIdentity,
+  rawRoomId: string,
+  rawTargetGuestId: string,
+  deps: HostTransferDeps = {},
+): Promise<PendingHostTransfer> {
+  const prisma = deps.prisma ?? getPrismaClient();
+  const hostTransferStore = deps.hostTransferStore ?? defaultHostTransferStore;
+  const now = deps.now ? deps.now() : new Date();
+  const nowMs = now.getTime();
+  const { roomId } = roomIdParamsSchema.parse({ roomId: rawRoomId });
+  const { targetGuestId } = requestHostTransferBodySchema.parse({
+    targetGuestId: rawTargetGuestId,
+  });
+
+  if (targetGuestId === host.guestId) {
+    throw new AppError(
+      400,
+      'VALIDATION_ERROR',
+      'You cannot transfer host ownership to yourself.',
+    );
+  }
+
+  const room = await prisma.room.findUnique({
+    where: { id: roomId },
+    include: ACTIVE_MEMBERSHIPS_INCLUDE,
+  });
+
+  if (!room || room.closedAt !== null) {
+    throw new AppError(404, 'NOT_FOUND', 'Room not found.');
+  }
+
+  if (room.hostId !== host.guestId) {
+    throw new AppError(
+      403,
+      'FORBIDDEN',
+      'Only the room host can initiate a host transfer.',
+    );
+  }
+
+  if (room.status !== 'LOBBY') {
+    throw new AppError(
+      409,
+      'CONFLICT',
+      'Host transfer is only permitted while in the lobby.',
+    );
+  }
+
+  const targetActive = room.memberships.some(
+    (m) => m.guestId === targetGuestId,
+  );
+  if (!targetActive) {
+    throw new AppError(
+      404,
+      'NOT_FOUND',
+      'Target player is not an active member of this room.',
+    );
+  }
+
+  const pending = hostTransferStore.createTransfer(
+    {
+      roomId,
+      fromHostGuestId: host.guestId,
+      toGuestId: targetGuestId,
+      onExpire: deps.io
+        ? (resolution) => {
+            deps.io?.to(roomChannel(roomId)).emit(
+              SOCKET_EVENTS.ROOM_HOST_TRANSFER_EXPIRED,
+              roomHostTransferExpiredPayloadSchema.parse({
+                hostTransfer: resolution,
+              }),
+            );
+          }
+        : undefined,
+    },
+    nowMs,
+  );
+
+  if (deps.io) {
+    deps.io.to(guestChannel(targetGuestId)).emit(
+      SOCKET_EVENTS.ROOM_HOST_TRANSFER_REQUESTED,
+      roomHostTransferRequestedPayloadSchema.parse({
+        hostTransfer: pending,
+      }),
+    );
+  }
+
+  return hostTransferResponseSchema.parse({ hostTransfer: pending })
+    .hostTransfer;
+}
+
+/**
+ * Allows the intended target member to accept a pending host transfer,
+ * atomically updating Room.hostId inside a locked transaction.
+ */
+export async function acceptHostTransfer(
+  guest: GuestIdentity,
+  params: HostTransferParams,
+  deps: HostTransferDeps = {},
+): Promise<AcceptHostTransferResponse> {
+  const prisma = deps.prisma ?? getPrismaClient();
+  const hostTransferStore = deps.hostTransferStore ?? defaultHostTransferStore;
+  const now = deps.now ? deps.now() : new Date();
+  const nowMs = now.getTime();
+  const { roomId, transferId } = hostTransferParamsSchema.parse(params);
+
+  const pending = hostTransferStore.getPendingTransfer(transferId, nowMs);
+  if (!pending || pending.roomId !== roomId) {
+    throw new AppError(
+      404,
+      'NOT_FOUND',
+      'Host transfer request not found or has expired.',
+    );
+  }
+
+  if (pending.toGuestId !== guest.guestId) {
+    throw new AppError(
+      403,
+      'FORBIDDEN',
+      'Only the invited player can respond to this host transfer.',
+    );
+  }
+
+  const handle = hostTransferStore.beginResolution(transferId, nowMs);
+  if (!handle) {
+    throw new AppError(
+      404,
+      'NOT_FOUND',
+      'Host transfer request not found or has expired.',
+    );
+  }
+
+  if (handle.transfer.roomId !== roomId) {
+    handle.rollback(deps.now ? deps.now().getTime() : Date.now());
+    throw new AppError(
+      404,
+      'NOT_FOUND',
+      'Host transfer request not found for this room.',
+    );
+  }
+
+  try {
+    const updatedRoom = await prisma.$transaction(async (tx) => {
+      await lockRoomForUpdate(tx, roomId);
+
+      const txRoom = await tx.room.findUnique({
+        where: { id: roomId },
+        include: ACTIVE_MEMBERSHIPS_INCLUDE,
+      });
+
+      if (!txRoom || txRoom.closedAt !== null) {
+        throw new AppError(404, 'NOT_FOUND', 'Room not found.');
+      }
+
+      if (txRoom.status !== 'LOBBY') {
+        throw new AppError(
+          409,
+          'CONFLICT',
+          'Host transfer is only permitted while in the lobby.',
+        );
+      }
+
+      if (txRoom.hostId !== handle.transfer.fromHostGuestId) {
+        throw new AppError(409, 'CONFLICT', 'Room host has already changed.');
+      }
+
+      const targetStillActive = txRoom.memberships.some(
+        (m) => m.guestId === guest.guestId,
+      );
+      if (!targetStillActive) {
+        throw new AppError(
+          403,
+          'FORBIDDEN',
+          'You are no longer an active member of this room.',
+        );
+      }
+
+      const hostStillActive = txRoom.memberships.some(
+        (m) => m.guestId === handle.transfer.fromHostGuestId,
+      );
+      if (!hostStillActive) {
+        throw new AppError(
+          409,
+          'CONFLICT',
+          'Original host is no longer in this room.',
+        );
+      }
+
+      return tx.room.update({
+        where: { id: roomId },
+        data: {
+          hostId: guest.guestId,
+          lastActivityAt: now,
+        },
+        include: ACTIVE_MEMBERSHIPS_INCLUDE,
+      });
+    });
+
+    handle.commit();
+
+    const resolution = hostTransferResolutionSchema.parse({
+      transferId: handle.transfer.transferId,
+      roomId: handle.transfer.roomId,
+      fromHostGuestId: handle.transfer.fromHostGuestId,
+      toGuestId: handle.transfer.toGuestId,
+      status: 'ACCEPTED',
+    });
+
+    const response = acceptHostTransferResponseSchema.parse({
+      hostTransfer: resolution,
+      room: mapRoomToState(updatedRoom),
+    });
+
+    if (deps.io) {
+      deps.io
+        .to(roomChannel(roomId))
+        .emit(
+          SOCKET_EVENTS.ROOM_HOST_TRANSFER_ACCEPTED,
+          roomHostTransferAcceptedPayloadSchema.parse(response),
+        );
+      deps.io
+        .to(roomChannel(roomId))
+        .emit(
+          SOCKET_EVENTS.ROOM_UPDATED,
+          roomUpdatedPayloadSchema.parse({ room: response.room }),
+        );
+    }
+
+    return response;
+  } catch (error) {
+    handle.rollback(deps.now ? deps.now().getTime() : Date.now());
+    throw error;
+  }
+}
+
+/**
+ * Allows the intended target member to decline a pending host transfer,
+ * leaving the current host unchanged.
+ */
+export async function declineHostTransfer(
+  guest: GuestIdentity,
+  params: HostTransferParams,
+  deps: HostTransferDeps = {},
+): Promise<DeclineHostTransferResponse> {
+  const prisma = deps.prisma ?? getPrismaClient();
+  const hostTransferStore = deps.hostTransferStore ?? defaultHostTransferStore;
+  const now = deps.now ? deps.now() : new Date();
+  const nowMs = now.getTime();
+  const { roomId, transferId } = hostTransferParamsSchema.parse(params);
+
+  const pending = hostTransferStore.getPendingTransfer(transferId, nowMs);
+  if (!pending || pending.roomId !== roomId) {
+    throw new AppError(
+      404,
+      'NOT_FOUND',
+      'Host transfer request not found or has expired.',
+    );
+  }
+
+  if (pending.toGuestId !== guest.guestId) {
+    throw new AppError(
+      403,
+      'FORBIDDEN',
+      'Only the invited player can respond to this host transfer.',
+    );
+  }
+
+  const room = await prisma.room.findUnique({
+    where: { id: roomId },
+    select: { id: true, closedAt: true },
+  });
+  if (!room || room.closedAt !== null) {
+    throw new AppError(404, 'NOT_FOUND', 'Room not found.');
+  }
+
+  const declined = hostTransferStore.declineTransfer(transferId, nowMs);
+  if (!declined) {
+    throw new AppError(
+      404,
+      'NOT_FOUND',
+      'Host transfer request not found or has expired.',
+    );
+  }
+
+  const response = declineHostTransferResponseSchema.parse({
+    hostTransfer: declined,
+  });
+
+  if (deps.io) {
+    deps.io
+      .to(roomChannel(roomId))
+      .emit(
+        SOCKET_EVENTS.ROOM_HOST_TRANSFER_DECLINED,
+        roomHostTransferDeclinedPayloadSchema.parse(response),
       );
   }
 

@@ -2,7 +2,9 @@ import { z } from 'zod';
 import { SOCKET_EVENTS } from '../constants/index.js';
 import type { ApiErrorResponse } from './error.js';
 import {
+  hostTransferResolutionSchema,
   joinRequestResolutionSchema,
+  pendingHostTransferSchema,
   pendingJoinRequestSchema,
   playerStateSchema,
   roomCodeSchema,
@@ -74,6 +76,60 @@ export type RoomJoinExpiredPayload = z.infer<
   typeof roomJoinExpiredPayloadSchema
 >;
 
+export const roomClosedPayloadSchema = z.object({
+  roomId: z.string().min(1),
+  reason: z.enum(['empty', 'inactive']),
+});
+
+export type RoomClosedPayload = z.infer<typeof roomClosedPayloadSchema>;
+
+export const roomKickedPayloadSchema = z.object({
+  roomId: z.string().min(1),
+});
+
+export type RoomKickedPayload = z.infer<typeof roomKickedPayloadSchema>;
+
+export const roomHostTransferRequestedPayloadSchema = z.object({
+  hostTransfer: pendingHostTransferSchema,
+});
+
+export type RoomHostTransferRequestedPayload = z.infer<
+  typeof roomHostTransferRequestedPayloadSchema
+>;
+
+export const roomHostTransferAcceptedPayloadSchema = z.object({
+  hostTransfer: hostTransferResolutionSchema,
+  room: roomStateSchema,
+});
+
+export type RoomHostTransferAcceptedPayload = z.infer<
+  typeof roomHostTransferAcceptedPayloadSchema
+>;
+
+export const roomHostTransferDeclinedPayloadSchema = z.object({
+  hostTransfer: hostTransferResolutionSchema,
+});
+
+export type RoomHostTransferDeclinedPayload = z.infer<
+  typeof roomHostTransferDeclinedPayloadSchema
+>;
+
+export const roomHostTransferCancelledPayloadSchema = z.object({
+  hostTransfer: hostTransferResolutionSchema,
+});
+
+export type RoomHostTransferCancelledPayload = z.infer<
+  typeof roomHostTransferCancelledPayloadSchema
+>;
+
+export const roomHostTransferExpiredPayloadSchema = z.object({
+  hostTransfer: hostTransferResolutionSchema,
+});
+
+export type RoomHostTransferExpiredPayload = z.infer<
+  typeof roomHostTransferExpiredPayloadSchema
+>;
+
 export type SocketAck<T = void> =
   | (T extends void ? { ok: true } : { ok: true; data: T })
   | ({ ok: false } & ApiErrorResponse);
@@ -108,6 +164,23 @@ export interface ServerToClientEvents {
     payload: RoomJoinRejectedPayload,
   ) => void;
   [SOCKET_EVENTS.ROOM_JOIN_EXPIRED]: (payload: RoomJoinExpiredPayload) => void;
+  [SOCKET_EVENTS.ROOM_CLOSED]: (payload: RoomClosedPayload) => void;
+  [SOCKET_EVENTS.ROOM_KICKED]: (payload: RoomKickedPayload) => void;
+  [SOCKET_EVENTS.ROOM_HOST_TRANSFER_REQUESTED]: (
+    payload: RoomHostTransferRequestedPayload,
+  ) => void;
+  [SOCKET_EVENTS.ROOM_HOST_TRANSFER_ACCEPTED]: (
+    payload: RoomHostTransferAcceptedPayload,
+  ) => void;
+  [SOCKET_EVENTS.ROOM_HOST_TRANSFER_DECLINED]: (
+    payload: RoomHostTransferDeclinedPayload,
+  ) => void;
+  [SOCKET_EVENTS.ROOM_HOST_TRANSFER_CANCELLED]: (
+    payload: RoomHostTransferCancelledPayload,
+  ) => void;
+  [SOCKET_EVENTS.ROOM_HOST_TRANSFER_EXPIRED]: (
+    payload: RoomHostTransferExpiredPayload,
+  ) => void;
   [SOCKET_EVENTS.PLAYER_UPDATED]: (payload: PlayerUpdatedPayload) => void;
   [SOCKET_EVENTS.ERROR]: (payload: ApiErrorResponse) => void;
 }
