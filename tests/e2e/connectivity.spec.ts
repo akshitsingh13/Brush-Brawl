@@ -18,7 +18,7 @@ async function evaluateWithReloadRetry<T>(
   }
 }
 
-test('verifies browser HTTP /health and Socket.IO handshake through Vite proxy', async ({
+test('verifies browser HTTP /health, unauthenticated Socket.IO rejection, and authenticated handshake through Vite proxy', async ({
   page,
 }) => {
   const consoleErrors: string[] = [];
@@ -36,6 +36,7 @@ test('verifies browser HTTP /health and Socket.IO handshake through Vite proxy',
 
   await page.goto('/');
 
+  // 1. Public /health check
   const health = await evaluateWithReloadRetry(page, async () => {
     const { fetchHealth } = await import('/src/services/api.ts');
     return fetchHealth();
@@ -46,8 +47,46 @@ test('verifies browser HTTP /health and Socket.IO handshake through Vite proxy',
   expect(typeof health.timestamp).toBe('string');
   expect(health.timestamp.length).toBeGreaterThan(0);
 
-  const socketResult = await evaluateWithReloadRetry(page, async () => {
+  // 2. Unauthenticated Socket.IO handshake must be rejected
+  const unauthError = await evaluateWithReloadRetry(page, async () => {
     const { createClientSocket } = await import('/src/socket/socket.ts');
+    const socket = createClientSocket();
+
+    try {
+      return await new Promise<string>((resolve, reject) => {
+        const timer = window.setTimeout(() => {
+          reject(new Error('Timed out waiting for connect_error'));
+        }, 5000);
+
+        socket.once('connect', () => {
+          window.clearTimeout(timer);
+          reject(new Error('Expected unauthenticated socket to be rejected'));
+        });
+
+        socket.once('connect_error', (err) => {
+          window.clearTimeout(timer);
+          resolve(err.message);
+        });
+
+        socket.connect();
+      });
+    } finally {
+      socket.disconnect();
+    }
+  });
+
+  expect(unauthError).toBe('UNAUTHORIZED');
+
+  // 3. Create a guest session, then verify authenticated Socket.IO handshake
+  const socketResult = await evaluateWithReloadRetry(page, async () => {
+    const { createGuestSession } = await import('/src/services/api.ts');
+    const { createClientSocket } = await import('/src/socket/socket.ts');
+
+    await createGuestSession({
+      username: `Conn_${Date.now().toString().slice(-5)}`,
+      avatar: 'brush',
+    });
+
     const socket = createClientSocket();
 
     const waitForEvent = (eventName: 'connect' | 'disconnect') =>
