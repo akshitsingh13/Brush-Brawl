@@ -8,7 +8,7 @@ import {
   ROUND_DURATION_MAX_SECONDS,
   ROUND_DURATION_MIN_SECONDS,
 } from '../constants/index.js';
-import { avatarSchema, usernameSchema } from './guest.js';
+import { avatarSchema, guestIdentitySchema, usernameSchema } from './guest.js';
 
 export const roomCodeSchema = z
   .string()
@@ -128,3 +128,33 @@ export const roomStateSchema = z
   });
 
 export type RoomState = z.infer<typeof roomStateSchema>;
+
+export const joinRequestStatusSchema = z.enum([
+  'PENDING',
+  'APPROVED',
+  'REJECTED',
+  'EXPIRED',
+]);
+
+export type JoinRequestStatus = z.infer<typeof joinRequestStatusSchema>;
+
+export const pendingJoinRequestSchema = z.object({
+  requestId: z.string().min(1),
+  roomId: z.string().min(1),
+  roomCode: roomCodeSchema,
+  requester: guestIdentitySchema,
+  status: z.literal('PENDING'),
+  createdAt: z.iso.datetime(),
+  expiresAt: z.iso.datetime(),
+});
+
+export type PendingJoinRequest = z.infer<typeof pendingJoinRequestSchema>;
+
+export const joinRequestResolutionSchema = z.object({
+  requestId: z.string().min(1),
+  roomId: z.string().min(1),
+  requesterGuestId: z.string().min(1),
+  status: z.enum(['APPROVED', 'REJECTED', 'EXPIRED']),
+});
+
+export type JoinRequestResolution = z.infer<typeof joinRequestResolutionSchema>;

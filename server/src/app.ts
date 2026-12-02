@@ -8,8 +8,10 @@ import express, {
 import { errorHandler } from './middleware/errorHandler.js';
 import { createGuestRouter } from './modules/guest/guest.routes.js';
 import type { GuestPrismaClient } from './modules/guest/guest.service.js';
+import type { JoinRequestStore } from './modules/rooms/joinRequests.store.js';
 import { createRoomsRouter } from './modules/rooms/rooms.routes.js';
 import type { RoomsPrismaClient } from './modules/rooms/rooms.service.js';
+import type { TypedSocketServer } from './sockets/channels.js';
 
 const DEFAULT_CLIENT_ORIGIN = 'http://localhost:5173';
 
@@ -17,6 +19,8 @@ export interface CreateAppOptions {
   clientOrigin?: string;
   isProduction?: boolean;
   prisma?: GuestPrismaClient & Partial<RoomsPrismaClient>;
+  joinRequestStore?: JoinRequestStore;
+  getSocketServer?: () => TypedSocketServer | undefined;
 }
 
 /**
@@ -77,6 +81,8 @@ export function createApp(options: CreateAppOptions = {}): Express {
     createRoomsRouter({
       isProduction,
       prisma: options.prisma,
+      joinRequestStore: options.joinRequestStore,
+      getSocketServer: options.getSocketServer,
     }),
   );
 

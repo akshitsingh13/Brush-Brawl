@@ -1,6 +1,12 @@
 import { z } from 'zod';
 import { avatarSchema, guestIdentitySchema, usernameSchema } from './guest.js';
-import { roomCodeSchema, roomSettingsSchema, roomStateSchema } from './room.js';
+import {
+  joinRequestResolutionSchema,
+  pendingJoinRequestSchema,
+  roomCodeSchema,
+  roomSettingsSchema,
+  roomStateSchema,
+} from './room.js';
 
 export const healthResponseSchema = z.object({
   status: z.literal('ok'),
@@ -46,3 +52,34 @@ export const roomResponseSchema = z.object({
 });
 
 export type RoomResponse = z.infer<typeof roomResponseSchema>;
+
+export const joinRequestParamsSchema = z.object({
+  roomId: z.string().min(1),
+  requestId: z.string().min(1),
+});
+
+export type JoinRequestParams = z.infer<typeof joinRequestParamsSchema>;
+
+export const joinRequestResponseSchema = z.object({
+  joinRequest: pendingJoinRequestSchema,
+});
+
+export type JoinRequestResponse = z.infer<typeof joinRequestResponseSchema>;
+
+export const approveJoinRequestResponseSchema = z.object({
+  joinRequest: joinRequestResolutionSchema,
+  room: roomStateSchema,
+});
+
+export type ApproveJoinRequestResponse = z.infer<
+  typeof approveJoinRequestResponseSchema
+>;
+
+export const rejectJoinRequestResponseSchema = z.object({
+  joinRequest: joinRequestResolutionSchema,
+  cooldownUntil: z.iso.datetime(),
+});
+
+export type RejectJoinRequestResponse = z.infer<
+  typeof rejectJoinRequestResponseSchema
+>;

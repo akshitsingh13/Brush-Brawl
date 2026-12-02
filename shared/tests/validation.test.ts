@@ -6,6 +6,7 @@ import {
   createValidationErrorResponse,
   formatZodIssues,
   guestSessionResponseSchema,
+  joinRequestResponseSchema,
   matchStatusSchema,
   roomCodeSchema,
   roomSettingsSchema,
@@ -296,5 +297,26 @@ describe('guestSessionResponseSchema', () => {
     ]) {
       expect(guestSessionResponseSchema.safeParse(invalid).success).toBe(false);
     }
+  });
+});
+
+describe('joinRequestResponseSchema', () => {
+  it('accepts a valid pending join request response', () => {
+    const result = joinRequestResponseSchema.safeParse({
+      joinRequest: {
+        requestId: 'req_1',
+        roomId: 'room_1',
+        roomCode: 'ABCD23',
+        requester: {
+          guestId: 'guest_2',
+          username: 'Guest_2',
+          avatar: 'pencil',
+        },
+        status: 'PENDING',
+        createdAt: '2026-12-03T00:00:00.000Z',
+        expiresAt: '2026-12-03T00:00:30.000Z',
+      },
+    });
+    expect(result.success).toBe(true);
   });
 });
