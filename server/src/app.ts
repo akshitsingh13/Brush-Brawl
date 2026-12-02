@@ -8,13 +8,15 @@ import express, {
 import { errorHandler } from './middleware/errorHandler.js';
 import { createGuestRouter } from './modules/guest/guest.routes.js';
 import type { GuestPrismaClient } from './modules/guest/guest.service.js';
+import { createRoomsRouter } from './modules/rooms/rooms.routes.js';
+import type { RoomsPrismaClient } from './modules/rooms/rooms.service.js';
 
 const DEFAULT_CLIENT_ORIGIN = 'http://localhost:5173';
 
 export interface CreateAppOptions {
   clientOrigin?: string;
   isProduction?: boolean;
-  prisma?: GuestPrismaClient;
+  prisma?: GuestPrismaClient & Partial<RoomsPrismaClient>;
 }
 
 /**
@@ -65,6 +67,14 @@ export function createApp(options: CreateAppOptions = {}): Express {
   app.use(
     '/api/guest',
     createGuestRouter({
+      isProduction,
+      prisma: options.prisma,
+    }),
+  );
+
+  app.use(
+    '/api/rooms',
+    createRoomsRouter({
       isProduction,
       prisma: options.prisma,
     }),

@@ -3,6 +3,7 @@ import { ZodError } from 'zod';
 import {
   ApiClientError,
   createGuestSession,
+  createRoom,
   fetchGuestSession,
   fetchHealth,
 } from '../src/services/api.js';
@@ -219,5 +220,106 @@ describe('fetchGuestSession', () => {
     );
 
     await expect(fetchGuestSession()).rejects.toBeInstanceOf(ZodError);
+  });
+});
+
+describe('createRoom', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('posts to /api/rooms with credentials: include and returns validated RoomState', async () => {
+    const room = {
+      id: 'room_1',
+      code: 'ABCD23',
+      status: 'LOBBY' as const,
+      settings: {
+        difficulty: 'hard' as const,
+        rounds: 5 as const,
+        roundDurationSeconds: 90,
+      },
+      players: [
+        {
+          guestId: 'guest_1',
+          username: 'Host_1',
+          avatar: 'brush' as const,
+          isHost: true,
+          isReady: false,
+          connectionStatus: 'connected' as const,
+          score: 0,
+        },
+      ],
+      hostId: 'guest_1',
+      joinOpen: true,
+      createdAt: '2026-12-03T00:00:00.000Z',
+    };
+
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ room }), {
+        status: 201,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await createRoom({
+      settings: {
+        difficulty: 'hard',
+        rounds: 5,
+        roundDurationSeconds: 90,
+      },
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith('/api/rooms', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        settings: {
+          difficulty: 'hard',
+          rounds: 5,
+          roundDurationSeconds: 90,
+        },
+      }),
+    });
+    expect(result).toEqual(room);
+  });
+
+  it('throws typed ApiClientError on unauthorized or validation error responses', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            error: {
+              code: 'UNAUTHORIZED',
+              message: 'Authentication required',
+            },
+          }),
+          { status: 401, headers: { 'Content-Type': 'application/json' } },
+        ),
+      ),
+    );
+
+    await expect(createRoom()).rejects.toMatchObject({
+      name: 'ApiClientError',
+      status: 401,
+      code: 'UNAUTHORIZED',
+      message: 'Authentication required',
+    });
+  });
+
+  it('rejects malformed room response payloads with ZodError', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ room: { id: 'room_1' } }), {
+          status: 201,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      ),
+    );
+
+    await expect(createRoom()).rejects.toBeInstanceOf(ZodError);
   });
 });

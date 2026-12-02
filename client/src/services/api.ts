@@ -1,13 +1,17 @@
 import {
   apiErrorResponseSchema,
   createGuestRequestSchema,
+  createRoomRequestSchema,
   guestResponseSchema,
   guestSessionResponseSchema,
   healthResponseSchema,
+  roomResponseSchema,
   type ApiErrorCode,
   type CreateGuestRequest,
+  type CreateRoomRequest,
   type GuestIdentity,
   type HealthResponse,
+  type RoomState,
   type ValidationIssue,
 } from '@draw-battle/shared';
 
@@ -111,4 +115,31 @@ export async function fetchGuestSession(): Promise<GuestIdentity | null> {
 
   const data: unknown = await response.json();
   return guestSessionResponseSchema.parse(data).guest;
+}
+
+/**
+ * Creates a private room as the authenticated guest via POST /api/rooms.
+ */
+export async function createRoom(
+  input: CreateRoomRequest = {},
+): Promise<RoomState> {
+  const validatedInput = createRoomRequestSchema.parse(input);
+  const response = await fetch('/api/rooms', {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(validatedInput),
+  });
+
+  if (!response.ok) {
+    throw await parseErrorResponse(
+      response,
+      `Failed to create room (status ${response.status})`,
+    );
+  }
+
+  const data: unknown = await response.json();
+  return roomResponseSchema.parse(data).room;
 }
