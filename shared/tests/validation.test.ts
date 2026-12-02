@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   MATCH_STATUSES,
+  PRESET_AVATARS,
+  avatarSchema,
   createValidationErrorResponse,
   formatZodIssues,
+  guestSessionResponseSchema,
   matchStatusSchema,
   roomCodeSchema,
   roomSettingsSchema,
@@ -240,5 +243,58 @@ describe('roomStateSchema invariants', () => {
       expect(matchStatusSchema.safeParse(status).success).toBe(true);
     }
     expect(matchStatusSchema.safeParse('UNKNOWN_STATUS').success).toBe(false);
+  });
+});
+
+describe('avatarSchema', () => {
+  it('accepts all eight approved preset avatar IDs', () => {
+    expect(PRESET_AVATARS).toHaveLength(8);
+    for (const avatar of PRESET_AVATARS) {
+      const result = avatarSchema.safeParse(avatar);
+      expect(result.success, `Expected "${avatar}" to be valid`).toBe(true);
+      expect(result.data).toBe(avatar);
+    }
+  });
+
+  it('rejects unknown avatar IDs', () => {
+    for (const invalid of ['unknown', '', 'brush ', 'ROBOT']) {
+      const result = avatarSchema.safeParse(invalid);
+      expect(result.success, `Expected "${invalid}" to be invalid`).toBe(false);
+    }
+  });
+});
+
+describe('guestSessionResponseSchema', () => {
+  it('accepts a valid guest identity', () => {
+    const result = guestSessionResponseSchema.safeParse({
+      guest: {
+        guestId: 'guest_123',
+        username: 'Artist_1',
+        avatar: 'brush',
+      },
+    });
+    expect(result.success).toBe(true);
+  });
+
+  it('accepts guest: null when no active session exists', () => {
+    const result = guestSessionResponseSchema.safeParse({ guest: null });
+    expect(result.success).toBe(true);
+  });
+
+  it('rejects invalid session response structures', () => {
+    for (const invalid of [
+      {},
+      { guest: undefined },
+      { guest: { guestId: 'guest_123', username: 'ab', avatar: 'brush' } },
+      {
+        guest: {
+          guestId: 'guest_123',
+          username: 'Artist_1',
+          avatar: 'unknown',
+        },
+      },
+    ]) {
+      expect(guestSessionResponseSchema.safeParse(invalid).success).toBe(false);
+    }
   });
 });

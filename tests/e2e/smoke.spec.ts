@@ -23,7 +23,7 @@ test('renders Draw Battle client shell without browser errors', async ({
   await expect(
     page.getByRole('heading', { name: 'Draw Battle' }),
   ).toBeVisible();
-  await expect(page.getByText('Draw Battle · M0.3 Client Shell')).toBeVisible();
+  await expect(page.getByText('Draw Battle · Guest Entry')).toBeVisible();
 
   expect(consoleErrors).toEqual([]);
   expect(pageErrors).toEqual([]);

@@ -23,6 +23,12 @@ export const guestResponseSchema = z.object({
 
 export type GuestResponse = z.infer<typeof guestResponseSchema>;
 
+export const guestSessionResponseSchema = z.object({
+  guest: guestIdentitySchema.nullable(),
+});
+
+export type GuestSessionResponse = z.infer<typeof guestSessionResponseSchema>;
+
 export const createRoomRequestSchema = z.object({
   settings: roomSettingsSchema.optional(),
 });

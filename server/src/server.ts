@@ -19,7 +19,10 @@ try {
 }
 
 const port = env.PORT;
-const app = createApp({ clientOrigin: env.CLIENT_ORIGIN });
+const app = createApp({
+  clientOrigin: env.CLIENT_ORIGIN,
+  isProduction: env.NODE_ENV === 'production',
+});
 const httpServer = createServer(app);
 const io = createSocketServer(httpServer, {
   clientOrigin: env.CLIENT_ORIGIN,

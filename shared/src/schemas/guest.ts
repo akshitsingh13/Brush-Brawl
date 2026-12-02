@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  PRESET_AVATARS,
   USERNAME_MAX_LENGTH,
   USERNAME_MIN_LENGTH,
   USERNAME_REGEX,
@@ -14,7 +15,7 @@ export const usernameSchema = z
 
 export type Username = z.infer<typeof usernameSchema>;
 
-export const avatarSchema = z.string().trim().min(1).max(64);
+export const avatarSchema = z.enum(PRESET_AVATARS);
 
 export type Avatar = z.infer<typeof avatarSchema>;
 

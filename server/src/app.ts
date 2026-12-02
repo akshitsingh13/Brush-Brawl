@@ -5,11 +5,16 @@ import express, {
   type Request,
   type Response,
 } from 'express';
+import { errorHandler } from './middleware/errorHandler.js';
+import { createGuestRouter } from './modules/guest/guest.routes.js';
+import type { GuestPrismaClient } from './modules/guest/guest.service.js';
 
 const DEFAULT_CLIENT_ORIGIN = 'http://localhost:5173';
 
 export interface CreateAppOptions {
   clientOrigin?: string;
+  isProduction?: boolean;
+  prisma?: GuestPrismaClient;
 }
 
 /**
@@ -17,6 +22,7 @@ export interface CreateAppOptions {
  */
 export function createApp(options: CreateAppOptions = {}): Express {
   const clientOrigin = options.clientOrigin ?? DEFAULT_CLIENT_ORIGIN;
+  const isProduction = options.isProduction ?? false;
   const app = express();
 
   app.use((req: Request, res: Response, next: NextFunction) => {
@@ -55,6 +61,16 @@ export function createApp(options: CreateAppOptions = {}): Express {
 
     res.status(200).json(payload);
   });
+
+  app.use(
+    '/api/guest',
+    createGuestRouter({
+      isProduction,
+      prisma: options.prisma,
+    }),
+  );
+
+  app.use(errorHandler);
 
   return app;
 }

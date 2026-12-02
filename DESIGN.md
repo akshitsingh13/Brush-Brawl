@@ -131,6 +131,7 @@ Do not communicate an action only through an icon if its meaning may be unclear.
 
 - Keep guest entry short and frictionless.
 - Make username and avatar selection easy to understand.
+- V1 preset avatar IDs: `brush`, `pencil`, `palette`, `crayon`, `marker`, `easel`, `eraser`, `spark`.
 - Clearly distinguish creating a room from joining one.
 - Show room code and share action prominently after room creation.
 

@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ZodError } from 'zod';
-import { fetchHealth } from '../src/services/api.js';
+import {
+  ApiClientError,
+  createGuestSession,
+  fetchGuestSession,
+  fetchHealth,
+} from '../src/services/api.js';
 
 describe('fetchHealth', () => {
   afterEach(() => {
@@ -82,5 +87,137 @@ describe('fetchHealth', () => {
     );
 
     await expect(fetchHealth()).rejects.toThrow('Failed to fetch');
+  });
+});
+
+describe('createGuestSession', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('posts to /api/guest with credentials: include and returns validated GuestIdentity', async () => {
+    const guest = {
+      guestId: 'guest_123',
+      username: 'Artist_1',
+      avatar: 'brush' as const,
+    };
+
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ guest }), {
+        status: 201,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await createGuestSession({
+      username: 'Artist_1',
+      avatar: 'brush',
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith('/api/guest', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'Artist_1', avatar: 'brush' }),
+    });
+    expect(result).toEqual(guest);
+  });
+
+  it('throws typed ApiClientError when backend returns ApiErrorResponse', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            error: {
+              code: 'VALIDATION_ERROR',
+              message: 'Validation failed',
+              details: [
+                { path: 'username', message: 'Too short', code: 'custom' },
+              ],
+            },
+          }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } },
+        ),
+      ),
+    );
+
+    await expect(
+      createGuestSession({ username: 'Artist_1', avatar: 'brush' }),
+    ).rejects.toMatchObject({
+      name: 'ApiClientError',
+      status: 400,
+      code: 'VALIDATION_ERROR',
+      message: 'Validation failed',
+    });
+  });
+
+  it('throws ApiClientError with fallback message on non-JSON error responses', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(new Response('Server Error', { status: 500 })),
+    );
+
+    await expect(
+      createGuestSession({ username: 'Artist_1', avatar: 'brush' }),
+    ).rejects.toBeInstanceOf(ApiClientError);
+  });
+});
+
+describe('fetchGuestSession', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('fetches /api/guest/session with credentials: include and returns guest or null', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ guest: null }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            guest: {
+              guestId: 'guest_9',
+              username: 'Sketcher_9',
+              avatar: 'spark',
+            },
+          }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          },
+        ),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    expect(await fetchGuestSession()).toBeNull();
+    expect(await fetchGuestSession()).toEqual({
+      guestId: 'guest_9',
+      username: 'Sketcher_9',
+      avatar: 'spark',
+    });
+    expect(fetchMock).toHaveBeenCalledWith('/api/guest/session', {
+      credentials: 'include',
+    });
+  });
+
+  it('rejects malformed session payloads with ZodError', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ guest: { username: 'bad' } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      ),
+    );
+
+    await expect(fetchGuestSession()).rejects.toBeInstanceOf(ZodError);
   });
 });

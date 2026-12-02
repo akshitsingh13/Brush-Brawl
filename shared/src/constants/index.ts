@@ -2,6 +2,17 @@ export const USERNAME_MIN_LENGTH = 3;
 export const USERNAME_MAX_LENGTH = 16;
 export const USERNAME_REGEX = /^[a-zA-Z0-9_]{3,16}$/;
 
+export const PRESET_AVATARS = [
+  'brush',
+  'pencil',
+  'palette',
+  'crayon',
+  'marker',
+  'easel',
+  'eraser',
+  'spark',
+] as const;
+
 export const ROOM_CODE_LENGTH = 6;
 export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 export const ROOM_CODE_REGEX = /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$/;
