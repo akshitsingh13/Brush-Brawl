@@ -17,13 +17,13 @@ import {
 } from '@draw-battle/shared';
 import { io as connectSocketClient, type Socket } from 'socket.io-client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createApp } from '../dist/app.js';
-import type { GuestPrismaClient } from '../dist/modules/guest/guest.service.js';
+import { createApp } from '../src/app.js';
+import type { GuestPrismaClient } from '../src/modules/guest/guest.service.js';
 import {
   HOST_TRANSFER_TTL_MS,
   HostTransferStore,
-} from '../dist/modules/rooms/hostTransfer.store.js';
-import { JoinRequestStore } from '../dist/modules/rooms/joinRequests.store.js';
+} from '../src/modules/rooms/hostTransfer.store.js';
+import { JoinRequestStore } from '../src/modules/rooms/joinRequests.store.js';
 import {
   acceptHostTransfer,
   declineHostTransfer,
@@ -31,11 +31,11 @@ import {
   leaveRoom,
   requestHostTransfer,
   type RoomsPrismaClient,
-} from '../dist/modules/rooms/rooms.service.js';
+} from '../src/modules/rooms/rooms.service.js';
 import {
   createSocketServer,
   type TypedSocketServer,
-} from '../dist/sockets/index.js';
+} from '../src/sockets/index.js';
 
 interface StoredGuest {
   id: string;

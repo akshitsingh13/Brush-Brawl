@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  CHAT_MESSAGE_MAX_LENGTH,
   DIFFICULTIES,
   MATCH_STATUSES,
   MAX_PLAYERS_PER_ROOM,
@@ -192,3 +193,15 @@ export const hostTransferResolutionSchema = z.object({
 export type HostTransferResolution = z.infer<
   typeof hostTransferResolutionSchema
 >;
+
+export const lobbyChatMessageSchema = z.object({
+  id: z.string().min(1),
+  roomId: z.string().min(1),
+  senderGuestId: z.string().min(1),
+  senderUsername: usernameSchema,
+  senderAvatar: avatarSchema,
+  text: z.string().trim().min(1).max(CHAT_MESSAGE_MAX_LENGTH),
+  createdAt: z.iso.datetime(),
+});
+
+export type LobbyChatMessage = z.infer<typeof lobbyChatMessageSchema>;

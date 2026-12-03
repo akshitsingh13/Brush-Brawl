@@ -1,19 +1,56 @@
 import {
+  acceptHostTransferResponseSchema,
   apiErrorResponseSchema,
+  approveJoinRequestResponseSchema,
+  chatHistoryResponseSchema,
+  chatMessageResponseSchema,
   createGuestRequestSchema,
+  createReportRequestSchema,
+  createReportResponseSchema,
   createRoomRequestSchema,
+  currentRoomResponseSchema,
+  declineHostTransferResponseSchema,
   guestResponseSchema,
   guestSessionResponseSchema,
   healthResponseSchema,
+  hostTransferParamsSchema,
+  hostTransferResponseSchema,
+  joinRequestParamsSchema,
+  joinRequestResponseSchema,
+  joinRoomRequestSchema,
+  kickPlayerRequestSchema,
+  kickPlayerResponseSchema,
+  leaveRoomResponseSchema,
+  rejectJoinRequestResponseSchema,
+  requestHostTransferBodySchema,
+  roomIdParamsSchema,
   roomResponseSchema,
+  sendChatMessageRequestSchema,
+  setPlayerReadyRequestSchema,
+  setRoomJoinOpenRequestSchema,
+  updateRoomSettingsRequestSchema,
+  type AcceptHostTransferResponse,
   type ApiErrorCode,
+  type ApproveJoinRequestResponse,
+  type ChatMessageResponse,
   type CreateGuestRequest,
+  type CreateReportResponse,
   type CreateRoomRequest,
+  type DeclineHostTransferResponse,
   type GuestIdentity,
   type HealthResponse,
+  type KickPlayerResponse,
+  type LeaveRoomResponse,
+  type LobbyChatMessage,
+  type PendingHostTransfer,
+  type PendingJoinRequest,
+  type RejectJoinRequestResponse,
+  type ReportReason,
+  type RoomSettings,
   type RoomState,
   type ValidationIssue,
 } from '@draw-battle/shared';
+import type { z } from 'zod';
 
 export class ApiClientError extends Error {
   readonly status: number;
@@ -56,6 +93,41 @@ async function parseErrorResponse(
   return new ApiClientError(fallbackMessage, response.status);
 }
 
+interface RequestJsonOptions<TResponse> {
+  method?: 'GET' | 'POST' | 'PATCH';
+  body?: unknown;
+  schema: z.ZodType<TResponse>;
+  fallbackError: (status: number) => string;
+}
+
+async function requestJson<TResponse>(
+  path: string,
+  options: RequestJsonOptions<TResponse>,
+): Promise<TResponse> {
+  const init: RequestInit = {
+    credentials: 'include',
+  };
+  if (options.method && options.method !== 'GET') {
+    init.method = options.method;
+  }
+  if (options.body !== undefined) {
+    init.headers = { 'Content-Type': 'application/json' };
+    init.body = JSON.stringify(options.body);
+  }
+
+  const response = await fetch(path, init);
+
+  if (!response.ok) {
+    throw await parseErrorResponse(
+      response,
+      options.fallbackError(response.status),
+    );
+  }
+
+  const data: unknown = await response.json();
+  return options.schema.parse(data);
+}
+
 /**
  * Fetches backend health status via the relative /health endpoint
  * and validates the response against the shared Zod schema.
@@ -78,43 +150,38 @@ export async function createGuestSession(
   input: CreateGuestRequest,
 ): Promise<GuestIdentity> {
   const validatedInput = createGuestRequestSchema.parse(input);
-  const response = await fetch('/api/guest', {
+  const data = await requestJson('/api/guest', {
     method: 'POST',
-    credentials: 'include',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(validatedInput),
+    body: validatedInput,
+    schema: guestResponseSchema,
+    fallbackError: (status) =>
+      `Failed to create guest session (status ${status})`,
   });
-
-  if (!response.ok) {
-    throw await parseErrorResponse(
-      response,
-      `Failed to create guest session (status ${response.status})`,
-    );
-  }
-
-  const data: unknown = await response.json();
-  return guestResponseSchema.parse(data).guest;
+  return data.guest;
 }
 
 /**
  * Restores an active guest session from the HttpOnly cookie via GET /api/guest/session.
  */
 export async function fetchGuestSession(): Promise<GuestIdentity | null> {
-  const response = await fetch('/api/guest/session', {
-    credentials: 'include',
+  const data = await requestJson('/api/guest/session', {
+    schema: guestSessionResponseSchema,
+    fallbackError: (status) =>
+      `Failed to restore guest session (status ${status})`,
   });
+  return data.guest;
+}
 
-  if (!response.ok) {
-    throw await parseErrorResponse(
-      response,
-      `Failed to restore guest session (status ${response.status})`,
-    );
-  }
-
-  const data: unknown = await response.json();
-  return guestSessionResponseSchema.parse(data).guest;
+/**
+ * Fetches the authenticated guest's active room, or null if not in a room.
+ */
+export async function fetchCurrentRoom(): Promise<RoomState | null> {
+  const data = await requestJson('/api/rooms/current', {
+    schema: currentRoomResponseSchema,
+    fallbackError: (status) =>
+      `Failed to fetch current room (status ${status})`,
+  });
+  return data.room;
 }
 
 /**
@@ -124,22 +191,293 @@ export async function createRoom(
   input: CreateRoomRequest = {},
 ): Promise<RoomState> {
   const validatedInput = createRoomRequestSchema.parse(input);
-  const response = await fetch('/api/rooms', {
+  const data = await requestJson('/api/rooms', {
     method: 'POST',
-    credentials: 'include',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(validatedInput),
+    body: validatedInput,
+    schema: roomResponseSchema,
+    fallbackError: (status) => `Failed to create room (status ${status})`,
   });
+  return data.room;
+}
 
-  if (!response.ok) {
-    throw await parseErrorResponse(
-      response,
-      `Failed to create room (status ${response.status})`,
-    );
-  }
+/**
+ * Submits a join request for a room code via POST /api/rooms/join.
+ */
+export async function requestJoinRoom(
+  code: string,
+): Promise<PendingJoinRequest> {
+  const validatedInput = joinRoomRequestSchema.parse({ code });
+  const data = await requestJson('/api/rooms/join', {
+    method: 'POST',
+    body: validatedInput,
+    schema: joinRequestResponseSchema,
+    fallbackError: (status) => `Failed to request room join (status ${status})`,
+  });
+  return data.joinRequest;
+}
 
-  const data: unknown = await response.json();
-  return roomResponseSchema.parse(data).room;
+/**
+ * Approves a pending join request as the room host.
+ */
+export async function approveJoinRequest(
+  roomId: string,
+  requestId: string,
+): Promise<ApproveJoinRequestResponse> {
+  const params = joinRequestParamsSchema.parse({ roomId, requestId });
+  return requestJson(
+    `/api/rooms/${encodeURIComponent(params.roomId)}/join-requests/${encodeURIComponent(params.requestId)}/approve`,
+    {
+      method: 'POST',
+      schema: approveJoinRequestResponseSchema,
+      fallbackError: (status) =>
+        `Failed to approve join request (status ${status})`,
+    },
+  );
+}
+
+/**
+ * Rejects a pending join request as the room host.
+ */
+export async function rejectJoinRequest(
+  roomId: string,
+  requestId: string,
+): Promise<RejectJoinRequestResponse> {
+  const params = joinRequestParamsSchema.parse({ roomId, requestId });
+  return requestJson(
+    `/api/rooms/${encodeURIComponent(params.roomId)}/join-requests/${encodeURIComponent(params.requestId)}/reject`,
+    {
+      method: 'POST',
+      schema: rejectJoinRequestResponseSchema,
+      fallbackError: (status) =>
+        `Failed to reject join request (status ${status})`,
+    },
+  );
+}
+
+/**
+ * Leaves a room as the authenticated member.
+ */
+export async function leaveRoom(roomId: string): Promise<LeaveRoomResponse> {
+  const params = roomIdParamsSchema.parse({ roomId });
+  return requestJson(`/api/rooms/${encodeURIComponent(params.roomId)}/leave`, {
+    method: 'POST',
+    schema: leaveRoomResponseSchema,
+    fallbackError: (status) => `Failed to leave room (status ${status})`,
+  });
+}
+
+/**
+ * Kicks another active player from the lobby as the room host.
+ */
+export async function kickPlayer(
+  roomId: string,
+  guestId: string,
+): Promise<KickPlayerResponse> {
+  const params = roomIdParamsSchema.parse({ roomId });
+  const validatedBody = kickPlayerRequestSchema.parse({ guestId });
+  return requestJson(`/api/rooms/${encodeURIComponent(params.roomId)}/kick`, {
+    method: 'POST',
+    body: validatedBody,
+    schema: kickPlayerResponseSchema,
+    fallbackError: (status) => `Failed to kick player (status ${status})`,
+  });
+}
+
+/**
+ * Regenerates the room code as the room host.
+ */
+export async function regenerateRoomCode(roomId: string): Promise<RoomState> {
+  const params = roomIdParamsSchema.parse({ roomId });
+  const data = await requestJson(
+    `/api/rooms/${encodeURIComponent(params.roomId)}/regenerate-code`,
+    {
+      method: 'POST',
+      schema: roomResponseSchema,
+      fallbackError: (status) =>
+        `Failed to regenerate room code (status ${status})`,
+    },
+  );
+  return data.room;
+}
+
+/**
+ * Toggles whether new players can request to join the lobby as the room host.
+ */
+export async function setRoomJoinOpen(
+  roomId: string,
+  joinOpen: boolean,
+): Promise<RoomState> {
+  const params = roomIdParamsSchema.parse({ roomId });
+  const validatedBody = setRoomJoinOpenRequestSchema.parse({ joinOpen });
+  const data = await requestJson(
+    `/api/rooms/${encodeURIComponent(params.roomId)}/join-open`,
+    {
+      method: 'POST',
+      body: validatedBody,
+      schema: roomResponseSchema,
+      fallbackError: (status) =>
+        `Failed to update room access (status ${status})`,
+    },
+  );
+  return data.room;
+}
+
+/**
+ * Updates lobby room settings as the room host via PATCH /api/rooms/:roomId/settings.
+ */
+export async function updateRoomSettings(
+  roomId: string,
+  settings: RoomSettings,
+): Promise<RoomState> {
+  const params = roomIdParamsSchema.parse({ roomId });
+  const validatedBody = updateRoomSettingsRequestSchema.parse({ settings });
+  const data = await requestJson(
+    `/api/rooms/${encodeURIComponent(params.roomId)}/settings`,
+    {
+      method: 'PATCH',
+      body: validatedBody,
+      schema: roomResponseSchema,
+      fallbackError: (status) =>
+        `Failed to update room settings (status ${status})`,
+    },
+  );
+  return data.room;
+}
+
+/**
+ * Initiates a confirmed manual host transfer as the current host.
+ */
+export async function requestHostTransfer(
+  roomId: string,
+  targetGuestId: string,
+): Promise<PendingHostTransfer> {
+  const params = roomIdParamsSchema.parse({ roomId });
+  const validatedBody = requestHostTransferBodySchema.parse({ targetGuestId });
+  const data = await requestJson(
+    `/api/rooms/${encodeURIComponent(params.roomId)}/host-transfer`,
+    {
+      method: 'POST',
+      body: validatedBody,
+      schema: hostTransferResponseSchema,
+      fallbackError: (status) =>
+        `Failed to request host transfer (status ${status})`,
+    },
+  );
+  return data.hostTransfer;
+}
+
+/**
+ * Accepts a pending manual host transfer as the invited player.
+ */
+export async function acceptHostTransfer(
+  roomId: string,
+  transferId: string,
+): Promise<AcceptHostTransferResponse> {
+  const params = hostTransferParamsSchema.parse({ roomId, transferId });
+  return requestJson(
+    `/api/rooms/${encodeURIComponent(params.roomId)}/host-transfer/${encodeURIComponent(params.transferId)}/accept`,
+    {
+      method: 'POST',
+      schema: acceptHostTransferResponseSchema,
+      fallbackError: (status) =>
+        `Failed to accept host transfer (status ${status})`,
+    },
+  );
+}
+
+/**
+ * Declines a pending manual host transfer as the invited player.
+ */
+export async function declineHostTransfer(
+  roomId: string,
+  transferId: string,
+): Promise<DeclineHostTransferResponse> {
+  const params = hostTransferParamsSchema.parse({ roomId, transferId });
+  return requestJson(
+    `/api/rooms/${encodeURIComponent(params.roomId)}/host-transfer/${encodeURIComponent(params.transferId)}/decline`,
+    {
+      method: 'POST',
+      schema: declineHostTransferResponseSchema,
+      fallbackError: (status) =>
+        `Failed to decline host transfer (status ${status})`,
+    },
+  );
+}
+
+/**
+ * Sets the authenticated player's readiness in the lobby.
+ */
+export async function setPlayerReady(
+  roomId: string,
+  isReady: boolean,
+): Promise<RoomState> {
+  const params = roomIdParamsSchema.parse({ roomId });
+  const validatedBody = setPlayerReadyRequestSchema.parse({ isReady });
+  const data = await requestJson(
+    `/api/rooms/${encodeURIComponent(params.roomId)}/ready`,
+    {
+      method: 'POST',
+      body: validatedBody,
+      schema: roomResponseSchema,
+      fallbackError: (status) =>
+        `Failed to update readiness (status ${status})`,
+    },
+  );
+  return data.room;
+}
+
+/**
+ * Fetches ephemeral lobby chat history for the active room session.
+ */
+export async function fetchLobbyChat(
+  roomId: string,
+): Promise<LobbyChatMessage[]> {
+  const params = roomIdParamsSchema.parse({ roomId });
+  const data = await requestJson(
+    `/api/rooms/${encodeURIComponent(params.roomId)}/chat`,
+    {
+      schema: chatHistoryResponseSchema,
+      fallbackError: (status) =>
+        `Failed to fetch lobby chat (status ${status})`,
+    },
+  );
+  return data.messages;
+}
+
+/**
+ * Sends a lobby chat message as an active room member.
+ */
+export async function sendLobbyChat(
+  roomId: string,
+  text: string,
+): Promise<ChatMessageResponse> {
+  const params = roomIdParamsSchema.parse({ roomId });
+  const validatedBody = sendChatMessageRequestSchema.parse({ text });
+  return requestJson(`/api/rooms/${encodeURIComponent(params.roomId)}/chat`, {
+    method: 'POST',
+    body: validatedBody,
+    schema: chatMessageResponseSchema,
+    fallbackError: (status) => `Failed to send chat message (status ${status})`,
+  });
+}
+
+/**
+ * Submits a private report for a lobby chat message.
+ */
+export async function submitChatReport(
+  roomId: string,
+  messageId: string,
+  reason: ReportReason,
+): Promise<CreateReportResponse> {
+  const params = roomIdParamsSchema.parse({ roomId });
+  const validatedBody = createReportRequestSchema.parse({ messageId, reason });
+  return requestJson(
+    `/api/rooms/${encodeURIComponent(params.roomId)}/reports`,
+    {
+      method: 'POST',
+      body: validatedBody,
+      schema: createReportResponseSchema,
+      fallbackError: (status) => `Failed to submit report (status ${status})`,
+    },
+  );
 }

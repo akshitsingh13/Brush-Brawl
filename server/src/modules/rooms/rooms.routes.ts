@@ -1,7 +1,12 @@
 import {
   acceptHostTransferResponseSchema,
   approveJoinRequestResponseSchema,
+  chatHistoryResponseSchema,
+  chatMessageResponseSchema,
+  createReportRequestSchema,
+  createReportResponseSchema,
   createRoomRequestSchema,
+  currentRoomResponseSchema,
   declineHostTransferResponseSchema,
   hostTransferParamsSchema,
   hostTransferResponseSchema,
@@ -15,7 +20,10 @@ import {
   requestHostTransferBodySchema,
   roomIdParamsSchema,
   roomResponseSchema,
+  sendChatMessageRequestSchema,
+  setPlayerReadyRequestSchema,
   setRoomJoinOpenRequestSchema,
+  updateRoomSettingsRequestSchema,
 } from '@draw-battle/shared';
 import { Router, type Request, type Response } from 'express';
 import {
@@ -24,20 +32,31 @@ import {
 } from '../../middleware/requireGuestAuth.js';
 import type { TypedSocketServer } from '../../sockets/channels.js';
 import type { GuestPrismaClient } from '../guest/guest.service.js';
+import {
+  createReport,
+  type ReportsPrismaClient,
+} from '../reports/reports.service.js';
 import type { HostTransferStore } from './hostTransfer.store.js';
 import type { JoinRequestStore } from './joinRequests.store.js';
+import type { LobbyChatStore } from './lobbyChat.store.js';
+import type { RoomLifecycleManager } from './roomLifecycle.manager.js';
 import {
   acceptHostTransfer,
   approveJoinRequest,
   createRoom,
   declineHostTransfer,
+  getCurrentRoom,
+  getLobbyChatHistory,
   kickPlayer,
   leaveRoom,
   regenerateRoomCode,
   rejectJoinRequest,
   requestHostTransfer,
   requestJoinRoom,
+  sendLobbyChatMessage,
+  setPlayerReady,
   setRoomJoinOpen,
+  updateRoomSettings,
   type RoomsCreatePrismaClient,
   type RoomsPrismaClient,
 } from './rooms.service.js';
@@ -46,9 +65,12 @@ export interface RoomsRouterOptions {
   isProduction: boolean;
   prisma?: GuestPrismaClient &
     Partial<RoomsCreatePrismaClient> &
-    Partial<RoomsPrismaClient>;
+    Partial<RoomsPrismaClient> &
+    Partial<ReportsPrismaClient>;
   joinRequestStore?: JoinRequestStore;
   hostTransferStore?: HostTransferStore;
+  lobbyChatStore?: LobbyChatStore;
+  lifecycleManager?: RoomLifecycleManager;
   getSocketServer?: () => TypedSocketServer | undefined;
 }
 
@@ -75,6 +97,21 @@ export function createRoomsRouter(options: RoomsRouterOptions): Router {
     options.prisma.$transaction
       ? (options.prisma as RoomsPrismaClient)
       : undefined;
+
+  router.get(
+    '/current',
+    requireGuestAuth,
+    async (req: Request, res: Response) => {
+      const guest = getAuthenticatedGuest(req);
+
+      const room = await getCurrentRoom(guest, {
+        prisma: roomsPrisma,
+        lifecycleManager: options.lifecycleManager,
+      });
+
+      res.status(200).json(currentRoomResponseSchema.parse({ room }));
+    },
+  );
 
   router.post('/', requireGuestAuth, async (req: Request, res: Response) => {
     const guest = getAuthenticatedGuest(req);
@@ -115,6 +152,7 @@ export function createRoomsRouter(options: RoomsRouterOptions): Router {
       const result = await approveJoinRequest(guest, params, {
         prisma: roomsPrisma,
         joinRequestStore: options.joinRequestStore,
+        lifecycleManager: options.lifecycleManager,
         io: options.getSocketServer?.(),
       });
 
@@ -150,6 +188,8 @@ export function createRoomsRouter(options: RoomsRouterOptions): Router {
         prisma: roomsPrisma,
         joinRequestStore: options.joinRequestStore,
         hostTransferStore: options.hostTransferStore,
+        lobbyChatStore: options.lobbyChatStore,
+        lifecycleManager: options.lifecycleManager,
         io: options.getSocketServer?.(),
       });
 
@@ -168,6 +208,7 @@ export function createRoomsRouter(options: RoomsRouterOptions): Router {
       const result = await kickPlayer(guest, roomId, body.guestId, {
         prisma: roomsPrisma,
         hostTransferStore: options.hostTransferStore,
+        lifecycleManager: options.lifecycleManager,
         io: options.getSocketServer?.(),
       });
 
@@ -185,6 +226,7 @@ export function createRoomsRouter(options: RoomsRouterOptions): Router {
       const room = await regenerateRoomCode(guest, roomId, {
         prisma: roomsPrisma,
         joinRequestStore: options.joinRequestStore,
+        lifecycleManager: options.lifecycleManager,
         io: options.getSocketServer?.(),
       });
 
@@ -202,6 +244,7 @@ export function createRoomsRouter(options: RoomsRouterOptions): Router {
 
       const room = await setRoomJoinOpen(guest, roomId, body.joinOpen, {
         prisma: roomsPrisma,
+        lifecycleManager: options.lifecycleManager,
         io: options.getSocketServer?.(),
       });
 
@@ -242,6 +285,7 @@ export function createRoomsRouter(options: RoomsRouterOptions): Router {
       const result = await acceptHostTransfer(guest, params, {
         prisma: roomsPrisma,
         hostTransferStore: options.hostTransferStore,
+        lifecycleManager: options.lifecycleManager,
         io: options.getSocketServer?.(),
       });
 
@@ -263,6 +307,93 @@ export function createRoomsRouter(options: RoomsRouterOptions): Router {
       });
 
       res.status(200).json(declineHostTransferResponseSchema.parse(result));
+    },
+  );
+
+  router.patch(
+    '/:roomId/settings',
+    requireGuestAuth,
+    async (req: Request, res: Response) => {
+      const guest = getAuthenticatedGuest(req);
+      const { roomId } = roomIdParamsSchema.parse(req.params);
+      const body = updateRoomSettingsRequestSchema.parse(req.body ?? {});
+
+      const room = await updateRoomSettings(guest, roomId, body.settings, {
+        prisma: roomsPrisma,
+        lifecycleManager: options.lifecycleManager,
+        io: options.getSocketServer?.(),
+      });
+
+      res.status(200).json(roomResponseSchema.parse({ room }));
+    },
+  );
+
+  router.post(
+    '/:roomId/ready',
+    requireGuestAuth,
+    async (req: Request, res: Response) => {
+      const guest = getAuthenticatedGuest(req);
+      const { roomId } = roomIdParamsSchema.parse(req.params);
+      const body = setPlayerReadyRequestSchema.parse(req.body ?? {});
+
+      const room = await setPlayerReady(guest, roomId, body.isReady, {
+        prisma: roomsPrisma,
+        lifecycleManager: options.lifecycleManager,
+        io: options.getSocketServer?.(),
+      });
+
+      res.status(200).json(roomResponseSchema.parse({ room }));
+    },
+  );
+
+  router.get(
+    '/:roomId/chat',
+    requireGuestAuth,
+    async (req: Request, res: Response) => {
+      const guest = getAuthenticatedGuest(req);
+      const { roomId } = roomIdParamsSchema.parse(req.params);
+
+      const result = await getLobbyChatHistory(guest, roomId, {
+        prisma: roomsPrisma,
+        lobbyChatStore: options.lobbyChatStore,
+      });
+
+      res.status(200).json(chatHistoryResponseSchema.parse(result));
+    },
+  );
+
+  router.post(
+    '/:roomId/chat',
+    requireGuestAuth,
+    async (req: Request, res: Response) => {
+      const guest = getAuthenticatedGuest(req);
+      const { roomId } = roomIdParamsSchema.parse(req.params);
+      const body = sendChatMessageRequestSchema.parse(req.body ?? {});
+
+      const result = await sendLobbyChatMessage(guest, roomId, body.text, {
+        prisma: roomsPrisma,
+        lobbyChatStore: options.lobbyChatStore,
+        io: options.getSocketServer?.(),
+      });
+
+      res.status(201).json(chatMessageResponseSchema.parse(result));
+    },
+  );
+
+  router.post(
+    '/:roomId/reports',
+    requireGuestAuth,
+    async (req: Request, res: Response) => {
+      const guest = getAuthenticatedGuest(req);
+      const { roomId } = roomIdParamsSchema.parse(req.params);
+      const body = createReportRequestSchema.parse(req.body ?? {});
+
+      const result = await createReport(guest, roomId, body, {
+        prisma: options.prisma as ReportsPrismaClient | undefined,
+        lobbyChatStore: options.lobbyChatStore,
+      });
+
+      res.status(201).json(createReportResponseSchema.parse(result));
     },
   );
 

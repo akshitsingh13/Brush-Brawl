@@ -4,6 +4,8 @@ import { loadServerEnv, type EnvConfig } from './config/env.js';
 import { disconnectPrisma } from './database/prisma.js';
 import { defaultHostTransferStore } from './modules/rooms/hostTransfer.store.js';
 import { defaultJoinRequestStore } from './modules/rooms/joinRequests.store.js';
+import { defaultLobbyChatStore } from './modules/rooms/lobbyChat.store.js';
+import { defaultRoomLifecycleManager } from './modules/rooms/roomLifecycle.manager.js';
 import { createSocketServer, type TypedSocketServer } from './sockets/index.js';
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
@@ -31,8 +33,17 @@ const httpServer = createServer(app);
 const io = createSocketServer(httpServer, {
   clientOrigin: env.CLIENT_ORIGIN,
   joinRequestStore: defaultJoinRequestStore,
+  hostTransferStore: defaultHostTransferStore,
+  lobbyChatStore: defaultLobbyChatStore,
+  lifecycleManager: defaultRoomLifecycleManager,
 });
 ioRef.current = io;
+defaultRoomLifecycleManager.startInactivitySweep({
+  joinRequestStore: defaultJoinRequestStore,
+  hostTransferStore: defaultHostTransferStore,
+  lobbyChatStore: defaultLobbyChatStore,
+  io,
+});
 
 let isShuttingDown = false;
 
@@ -52,8 +63,10 @@ function shutdown(signal: NodeJS.Signals): void {
 
   io.close(() => {
     const finishShutdown = () => {
+      defaultRoomLifecycleManager.clearAll();
       defaultJoinRequestStore.clearAll();
       defaultHostTransferStore.clearAll();
+      defaultLobbyChatStore.clearAll();
       void disconnectPrisma()
         .catch((err) => {
           console.error('[server] error disconnecting Prisma:', err);

@@ -2,11 +2,11 @@ import { createServer, type Server as HttpServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { healthResponseSchema } from '@draw-battle/shared';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createApp } from '../dist/app.js';
+import { createApp } from '../src/app.js';
 import {
   createSocketServer,
   type TypedSocketServer,
-} from '../dist/sockets/index.js';
+} from '../src/sockets/index.js';
 
 const ALLOWED_ORIGIN = 'http://localhost:5173';
 

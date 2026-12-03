@@ -8,8 +8,11 @@ import express, {
 import { errorHandler } from './middleware/errorHandler.js';
 import { createGuestRouter } from './modules/guest/guest.routes.js';
 import type { GuestPrismaClient } from './modules/guest/guest.service.js';
+import type { ReportsPrismaClient } from './modules/reports/reports.service.js';
 import type { HostTransferStore } from './modules/rooms/hostTransfer.store.js';
 import type { JoinRequestStore } from './modules/rooms/joinRequests.store.js';
+import type { LobbyChatStore } from './modules/rooms/lobbyChat.store.js';
+import type { RoomLifecycleManager } from './modules/rooms/roomLifecycle.manager.js';
 import { createRoomsRouter } from './modules/rooms/rooms.routes.js';
 import type { RoomsPrismaClient } from './modules/rooms/rooms.service.js';
 import type { TypedSocketServer } from './sockets/channels.js';
@@ -19,9 +22,13 @@ const DEFAULT_CLIENT_ORIGIN = 'http://localhost:5173';
 export interface CreateAppOptions {
   clientOrigin?: string;
   isProduction?: boolean;
-  prisma?: GuestPrismaClient & Partial<RoomsPrismaClient>;
+  prisma?: GuestPrismaClient &
+    Partial<RoomsPrismaClient> &
+    Partial<ReportsPrismaClient>;
   joinRequestStore?: JoinRequestStore;
   hostTransferStore?: HostTransferStore;
+  lobbyChatStore?: LobbyChatStore;
+  lifecycleManager?: RoomLifecycleManager;
   getSocketServer?: () => TypedSocketServer | undefined;
 }
 
@@ -85,6 +92,8 @@ export function createApp(options: CreateAppOptions = {}): Express {
       prisma: options.prisma,
       joinRequestStore: options.joinRequestStore,
       hostTransferStore: options.hostTransferStore,
+      lobbyChatStore: options.lobbyChatStore,
+      lifecycleManager: options.lifecycleManager,
       getSocketServer: options.getSocketServer,
     }),
   );

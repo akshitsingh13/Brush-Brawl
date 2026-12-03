@@ -1,0 +1,549 @@
+import {
+  SOCKET_EVENTS,
+  chatMessagePayloadSchema,
+  roomClosedPayloadSchema,
+  roomHostTransferAcceptedPayloadSchema,
+  roomHostTransferCancelledPayloadSchema,
+  roomHostTransferDeclinedPayloadSchema,
+  roomHostTransferExpiredPayloadSchema,
+  roomHostTransferRequestedPayloadSchema,
+  roomJoinApprovedPayloadSchema,
+  roomJoinExpiredPayloadSchema,
+  roomJoinRejectedPayloadSchema,
+  roomJoinRequestedPayloadSchema,
+  roomKickedPayloadSchema,
+  roomUpdatedPayloadSchema,
+  type ClientToServerEvents,
+  type GuestIdentity,
+  type LobbyChatMessage,
+  type PendingHostTransfer,
+  type PendingJoinRequest,
+  type RoomState,
+  type ServerToClientEvents,
+} from '@draw-battle/shared';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { Socket } from 'socket.io-client';
+import { fetchCurrentRoom, fetchLobbyChat } from '../../services/api';
+import { createClientSocket } from '../../socket/socket';
+
+export type SocketConnectionState =
+  'disconnected' | 'connecting' | 'connected' | 'error';
+
+export type RoomTransientNotice =
+  | { type: 'room_closed'; roomId: string; reason: 'empty' | 'inactive' }
+  | { type: 'kicked'; roomId: string }
+  | { type: 'host_transfer_accepted'; roomId: string; toGuestId: string }
+  | { type: 'host_transfer_declined'; roomId: string }
+  | { type: 'host_transfer_cancelled'; roomId: string }
+  | { type: 'host_transfer_expired'; roomId: string };
+
+export type OutgoingJoinOutcome =
+  | {
+      status: 'REJECTED';
+      requestId: string;
+      roomId: string;
+      cooldownUntil: string;
+    }
+  | { status: 'EXPIRED'; requestId: string; roomId: string };
+
+export type TypedClientSocket = Socket<
+  ServerToClientEvents,
+  ClientToServerEvents
+>;
+
+export interface UseRoomSocketOptions {
+  guest: GuestIdentity | null;
+  initialRoom?: RoomState | null;
+  createSocket?: () => TypedClientSocket;
+  loadCurrentRoom?: () => Promise<RoomState | null>;
+}
+
+export interface UseRoomSocketResult {
+  room: RoomState | null;
+  setRoom: (room: RoomState | null) => void;
+  connectionState: SocketConnectionState;
+  socketError: string | null;
+  pendingJoinRequests: PendingJoinRequest[];
+  removePendingJoinRequest: (requestId: string) => void;
+  outgoingJoinOutcome: OutgoingJoinOutcome | null;
+  clearOutgoingJoinOutcome: () => void;
+  pendingHostTransfer: PendingHostTransfer | null;
+  chatMessages: LobbyChatMessage[];
+  isLoadingChat: boolean;
+  notice: RoomTransientNotice | null;
+  clearNotice: () => void;
+}
+
+export interface BindRoomSocketHandlers {
+  onConnectionState: (state: SocketConnectionState) => void;
+  onSocketError: (message: string | null) => void;
+  onRoomChange: (room: RoomState | null) => void;
+  onJoinRequested: (request: PendingJoinRequest) => void;
+  onJoinApproved: (requestId: string, room: RoomState) => void;
+  onJoinRejected: (outcome: OutgoingJoinOutcome) => void;
+  onJoinExpired: (outcome: OutgoingJoinOutcome) => void;
+  onHostTransferRequested: (transfer: PendingHostTransfer) => void;
+  onHostTransferAccepted: (
+    room: RoomState,
+    notice: RoomTransientNotice,
+  ) => void;
+  onHostTransferNotice: (notice: RoomTransientNotice) => void;
+  onRoomClosed: (notice: RoomTransientNotice) => void;
+  onRoomKicked: (notice: RoomTransientNotice) => void;
+  onChatMessage?: (message: LobbyChatMessage) => void;
+  onReconnectRoomSynced?: (roomId: string) => void;
+  loadCurrentRoom: () => Promise<RoomState | null>;
+}
+
+/**
+ * Attaches typed Socket.IO room listeners to a single client socket,
+ * synchronizes room state on reconnect, and returns a cleanup function.
+ */
+export function bindRoomSocket(
+  socket: TypedClientSocket,
+  handlers: BindRoomSocketHandlers,
+): () => void {
+  let cancelled = false;
+  let hasConnectedOnce = false;
+
+  handlers.onConnectionState('connecting');
+  handlers.onSocketError(null);
+
+  const handleConnect = () => {
+    if (cancelled) {
+      return;
+    }
+    handlers.onConnectionState('connected');
+    handlers.onSocketError(null);
+
+    if (hasConnectedOnce) {
+      void handlers
+        .loadCurrentRoom()
+        .then((latestRoom) => {
+          if (!cancelled) {
+            handlers.onRoomChange(latestRoom);
+            if (latestRoom) {
+              handlers.onReconnectRoomSynced?.(latestRoom.id);
+            }
+          }
+        })
+        .catch(() => {
+          // Keep existing state if reconnect sync fails transiently.
+        });
+    }
+    hasConnectedOnce = true;
+  };
+
+  const handleDisconnect = () => {
+    if (!cancelled) {
+      handlers.onConnectionState('disconnected');
+    }
+  };
+
+  const handleConnectError = (error: Error) => {
+    if (!cancelled) {
+      handlers.onConnectionState('error');
+      handlers.onSocketError(error.message || 'Socket connection failed.');
+    }
+  };
+
+  const handleRoomStateEvent = (raw: unknown) => {
+    const parsed = roomUpdatedPayloadSchema.safeParse(raw);
+    if (parsed.success && !cancelled) {
+      handlers.onRoomChange(parsed.data.room);
+    }
+  };
+
+  const handleRoomClosed = (raw: unknown) => {
+    const parsed = roomClosedPayloadSchema.safeParse(raw);
+    if (parsed.success && !cancelled) {
+      handlers.onRoomClosed({
+        type: 'room_closed',
+        roomId: parsed.data.roomId,
+        reason: parsed.data.reason,
+      });
+    }
+  };
+
+  const handleRoomKicked = (raw: unknown) => {
+    const parsed = roomKickedPayloadSchema.safeParse(raw);
+    if (parsed.success && !cancelled) {
+      handlers.onRoomKicked({
+        type: 'kicked',
+        roomId: parsed.data.roomId,
+      });
+    }
+  };
+
+  const handleJoinRequested = (raw: unknown) => {
+    const parsed = roomJoinRequestedPayloadSchema.safeParse(raw);
+    if (parsed.success && !cancelled) {
+      handlers.onJoinRequested(parsed.data.joinRequest);
+    }
+  };
+
+  const handleJoinApproved = (raw: unknown) => {
+    const parsed = roomJoinApprovedPayloadSchema.safeParse(raw);
+    if (parsed.success && !cancelled) {
+      handlers.onJoinApproved(
+        parsed.data.joinRequest.requestId,
+        parsed.data.room,
+      );
+    }
+  };
+
+  const handleJoinRejected = (raw: unknown) => {
+    const parsed = roomJoinRejectedPayloadSchema.safeParse(raw);
+    if (parsed.success && !cancelled) {
+      handlers.onJoinRejected({
+        status: 'REJECTED',
+        requestId: parsed.data.joinRequest.requestId,
+        roomId: parsed.data.joinRequest.roomId,
+        cooldownUntil: parsed.data.cooldownUntil,
+      });
+    }
+  };
+
+  const handleJoinExpired = (raw: unknown) => {
+    const parsed = roomJoinExpiredPayloadSchema.safeParse(raw);
+    if (parsed.success && !cancelled) {
+      handlers.onJoinExpired({
+        status: 'EXPIRED',
+        requestId: parsed.data.joinRequest.requestId,
+        roomId: parsed.data.joinRequest.roomId,
+      });
+    }
+  };
+
+  const handleHostTransferRequested = (raw: unknown) => {
+    const parsed = roomHostTransferRequestedPayloadSchema.safeParse(raw);
+    if (parsed.success && !cancelled) {
+      handlers.onHostTransferRequested(parsed.data.hostTransfer);
+    }
+  };
+
+  const handleHostTransferAccepted = (raw: unknown) => {
+    const parsed = roomHostTransferAcceptedPayloadSchema.safeParse(raw);
+    if (parsed.success && !cancelled) {
+      handlers.onHostTransferAccepted(parsed.data.room, {
+        type: 'host_transfer_accepted',
+        roomId: parsed.data.hostTransfer.roomId,
+        toGuestId: parsed.data.hostTransfer.toGuestId,
+      });
+    }
+  };
+
+  const handleHostTransferDeclined = (raw: unknown) => {
+    const parsed = roomHostTransferDeclinedPayloadSchema.safeParse(raw);
+    if (parsed.success && !cancelled) {
+      handlers.onHostTransferNotice({
+        type: 'host_transfer_declined',
+        roomId: parsed.data.hostTransfer.roomId,
+      });
+    }
+  };
+
+  const handleHostTransferCancelled = (raw: unknown) => {
+    const parsed = roomHostTransferCancelledPayloadSchema.safeParse(raw);
+    if (parsed.success && !cancelled) {
+      handlers.onHostTransferNotice({
+        type: 'host_transfer_cancelled',
+        roomId: parsed.data.hostTransfer.roomId,
+      });
+    }
+  };
+
+  const handleHostTransferExpired = (raw: unknown) => {
+    const parsed = roomHostTransferExpiredPayloadSchema.safeParse(raw);
+    if (parsed.success && !cancelled) {
+      handlers.onHostTransferNotice({
+        type: 'host_transfer_expired',
+        roomId: parsed.data.hostTransfer.roomId,
+      });
+    }
+  };
+
+  const handleChatMessage = (raw: unknown) => {
+    const parsed = chatMessagePayloadSchema.safeParse(raw);
+    if (parsed.success && !cancelled) {
+      handlers.onChatMessage?.(parsed.data.message);
+    }
+  };
+
+  socket.on('connect', handleConnect);
+  socket.on('disconnect', handleDisconnect);
+  socket.on('connect_error', handleConnectError);
+  socket.on(SOCKET_EVENTS.ROOM_CREATED, handleRoomStateEvent);
+  socket.on(SOCKET_EVENTS.ROOM_JOINED, handleRoomStateEvent);
+  socket.on(SOCKET_EVENTS.ROOM_UPDATED, handleRoomStateEvent);
+  socket.on(SOCKET_EVENTS.ROOM_CLOSED, handleRoomClosed);
+  socket.on(SOCKET_EVENTS.ROOM_KICKED, handleRoomKicked);
+  socket.on(SOCKET_EVENTS.ROOM_JOIN_REQUESTED, handleJoinRequested);
+  socket.on(SOCKET_EVENTS.ROOM_JOIN_APPROVED, handleJoinApproved);
+  socket.on(SOCKET_EVENTS.ROOM_JOIN_REJECTED, handleJoinRejected);
+  socket.on(SOCKET_EVENTS.ROOM_JOIN_EXPIRED, handleJoinExpired);
+  socket.on(
+    SOCKET_EVENTS.ROOM_HOST_TRANSFER_REQUESTED,
+    handleHostTransferRequested,
+  );
+  socket.on(
+    SOCKET_EVENTS.ROOM_HOST_TRANSFER_ACCEPTED,
+    handleHostTransferAccepted,
+  );
+  socket.on(
+    SOCKET_EVENTS.ROOM_HOST_TRANSFER_DECLINED,
+    handleHostTransferDeclined,
+  );
+  socket.on(
+    SOCKET_EVENTS.ROOM_HOST_TRANSFER_CANCELLED,
+    handleHostTransferCancelled,
+  );
+  socket.on(
+    SOCKET_EVENTS.ROOM_HOST_TRANSFER_EXPIRED,
+    handleHostTransferExpired,
+  );
+  socket.on(SOCKET_EVENTS.CHAT_MESSAGE, handleChatMessage);
+
+  socket.connect();
+
+  return () => {
+    cancelled = true;
+    socket.off('connect', handleConnect);
+    socket.off('disconnect', handleDisconnect);
+    socket.off('connect_error', handleConnectError);
+    socket.off(SOCKET_EVENTS.ROOM_CREATED, handleRoomStateEvent);
+    socket.off(SOCKET_EVENTS.ROOM_JOINED, handleRoomStateEvent);
+    socket.off(SOCKET_EVENTS.ROOM_UPDATED, handleRoomStateEvent);
+    socket.off(SOCKET_EVENTS.ROOM_CLOSED, handleRoomClosed);
+    socket.off(SOCKET_EVENTS.ROOM_KICKED, handleRoomKicked);
+    socket.off(SOCKET_EVENTS.ROOM_JOIN_REQUESTED, handleJoinRequested);
+    socket.off(SOCKET_EVENTS.ROOM_JOIN_APPROVED, handleJoinApproved);
+    socket.off(SOCKET_EVENTS.ROOM_JOIN_REJECTED, handleJoinRejected);
+    socket.off(SOCKET_EVENTS.ROOM_JOIN_EXPIRED, handleJoinExpired);
+    socket.off(
+      SOCKET_EVENTS.ROOM_HOST_TRANSFER_REQUESTED,
+      handleHostTransferRequested,
+    );
+    socket.off(
+      SOCKET_EVENTS.ROOM_HOST_TRANSFER_ACCEPTED,
+      handleHostTransferAccepted,
+    );
+    socket.off(
+      SOCKET_EVENTS.ROOM_HOST_TRANSFER_DECLINED,
+      handleHostTransferDeclined,
+    );
+    socket.off(
+      SOCKET_EVENTS.ROOM_HOST_TRANSFER_CANCELLED,
+      handleHostTransferCancelled,
+    );
+    socket.off(
+      SOCKET_EVENTS.ROOM_HOST_TRANSFER_EXPIRED,
+      handleHostTransferExpired,
+    );
+    socket.off(SOCKET_EVENTS.CHAT_MESSAGE, handleChatMessage);
+    socket.disconnect();
+  };
+}
+
+/**
+ * Manages the authenticated guest's Socket.IO lifecycle and synchronizes
+ * authoritative room state separately from transient join/transfer/room notices.
+ */
+export function useRoomSocket(
+  options: UseRoomSocketOptions,
+): UseRoomSocketResult {
+  const {
+    guest,
+    initialRoom = null,
+    createSocket = createClientSocket,
+    loadCurrentRoom = fetchCurrentRoom,
+  } = options;
+
+  const [room, setRoom] = useState<RoomState | null>(initialRoom);
+  const [connectionState, setConnectionState] = useState<SocketConnectionState>(
+    guest ? 'connecting' : 'disconnected',
+  );
+  const [socketError, setSocketError] = useState<string | null>(null);
+  const [pendingJoinRequests, setPendingJoinRequests] = useState<
+    PendingJoinRequest[]
+  >([]);
+  const [outgoingJoinOutcome, setOutgoingJoinOutcome] =
+    useState<OutgoingJoinOutcome | null>(null);
+  const [pendingHostTransfer, setPendingHostTransfer] =
+    useState<PendingHostTransfer | null>(null);
+  const [chatMessages, setChatMessages] = useState<LobbyChatMessage[]>([]);
+  const [isLoadingChat, setIsLoadingChat] = useState(false);
+  const [notice, setNotice] = useState<RoomTransientNotice | null>(null);
+
+  const guestId = guest?.guestId ?? null;
+  const activeRoomId = room?.id ?? null;
+  const activeRoomIdRef = useRef<string | null>(activeRoomId);
+  activeRoomIdRef.current = activeRoomId;
+
+  useEffect(() => {
+    setRoom(initialRoom);
+  }, [initialRoom]);
+
+  useEffect(() => {
+    if (!guestId || !activeRoomId) {
+      setChatMessages([]);
+      setIsLoadingChat(false);
+      return;
+    }
+
+    let cancelled = false;
+    setIsLoadingChat(true);
+
+    void fetchLobbyChat(activeRoomId)
+      .then((messages) => {
+        if (!cancelled) {
+          setChatMessages(messages);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setChatMessages([]);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsLoadingChat(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [guestId, activeRoomId]);
+
+  const removePendingJoinRequest = useCallback((requestId: string) => {
+    setPendingJoinRequests((prev) =>
+      prev.filter((item) => item.requestId !== requestId),
+    );
+  }, []);
+
+  const clearOutgoingJoinOutcome = useCallback(() => {
+    setOutgoingJoinOutcome(null);
+  }, []);
+
+  const clearNotice = useCallback(() => {
+    setNotice(null);
+  }, []);
+
+  useEffect(() => {
+    if (!guestId) {
+      setConnectionState('disconnected');
+      setSocketError(null);
+      setPendingJoinRequests([]);
+      setPendingHostTransfer(null);
+      setOutgoingJoinOutcome(null);
+      setChatMessages([]);
+      setNotice(null);
+      return;
+    }
+
+    const socket = createSocket();
+
+    return bindRoomSocket(socket, {
+      onConnectionState: setConnectionState,
+      onSocketError: setSocketError,
+      onRoomChange: setRoom,
+      onJoinRequested: (next) => {
+        setPendingJoinRequests((prev) => {
+          const withoutDuplicate = prev.filter(
+            (item) => item.requestId !== next.requestId,
+          );
+          return [...withoutDuplicate, next];
+        });
+      },
+      onJoinApproved: (requestId, nextRoom) => {
+        setRoom(nextRoom);
+        setOutgoingJoinOutcome(null);
+        setPendingJoinRequests((prev) =>
+          prev.filter((item) => item.requestId !== requestId),
+        );
+      },
+      onJoinRejected: setOutgoingJoinOutcome,
+      onJoinExpired: (outcome) => {
+        setOutgoingJoinOutcome(outcome);
+        setPendingJoinRequests((prev) =>
+          prev.filter((item) => item.requestId !== outcome.requestId),
+        );
+      },
+      onHostTransferRequested: setPendingHostTransfer,
+      onHostTransferAccepted: (nextRoom, nextNotice) => {
+        setPendingHostTransfer(null);
+        setRoom(nextRoom);
+        setNotice(nextNotice);
+      },
+      onHostTransferNotice: (nextNotice) => {
+        setPendingHostTransfer(null);
+        setNotice(nextNotice);
+      },
+      onRoomClosed: (nextNotice) => {
+        setRoom(null);
+        setPendingJoinRequests([]);
+        setPendingHostTransfer(null);
+        setChatMessages([]);
+        setNotice(nextNotice);
+      },
+      onRoomKicked: (nextNotice) => {
+        setRoom(null);
+        setPendingJoinRequests([]);
+        setPendingHostTransfer(null);
+        setChatMessages([]);
+        setNotice(nextNotice);
+      },
+      onChatMessage: (message) => {
+        if (message.roomId !== activeRoomIdRef.current) {
+          return;
+        }
+        setChatMessages((prev) => {
+          if (prev.some((m) => m.id === message.id)) {
+            return prev;
+          }
+          return [...prev, message];
+        });
+      },
+      onReconnectRoomSynced: (roomId) => {
+        void fetchLobbyChat(roomId)
+          .then((messages) => {
+            if (activeRoomIdRef.current !== roomId) {
+              return;
+            }
+            setChatMessages((prev) => {
+              const seen = new Set(prev.map((m) => m.id));
+              const merged = [...prev];
+              for (const msg of messages) {
+                if (!seen.has(msg.id)) {
+                  seen.add(msg.id);
+                  merged.push(msg);
+                }
+              }
+              return merged;
+            });
+          })
+          .catch(() => {
+            // Keep existing messages if reconnect chat backfill fails transiently.
+          });
+      },
+      loadCurrentRoom,
+    });
+  }, [guestId, createSocket, loadCurrentRoom]);
+
+  return {
+    room,
+    setRoom,
+    connectionState,
+    socketError,
+    pendingJoinRequests,
+    removePendingJoinRequest,
+    outgoingJoinOutcome,
+    clearOutgoingJoinOutcome,
+    pendingHostTransfer,
+    chatMessages,
+    isLoadingChat,
+    notice,
+    clearNotice,
+  };
+}

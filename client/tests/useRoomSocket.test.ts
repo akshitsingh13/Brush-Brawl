@@ -1,0 +1,188 @@
+import { SOCKET_EVENTS, type RoomState } from '@draw-battle/shared';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  bindRoomSocket,
+  type TypedClientSocket,
+} from '../src/features/room/useRoomSocket.js';
+
+type Listener = (...args: unknown[]) => void;
+
+function createMockSocket() {
+  const listeners = new Map<string, Set<Listener>>();
+  const connect = vi.fn();
+  const disconnect = vi.fn();
+
+  const socket = {
+    on: vi.fn((event: string, fn: Listener) => {
+      let set = listeners.get(event);
+      if (!set) {
+        set = new Set();
+        listeners.set(event, set);
+      }
+      set.add(fn);
+      return socket;
+    }),
+    off: vi.fn((event: string, fn: Listener) => {
+      listeners.get(event)?.delete(fn);
+      return socket;
+    }),
+    connect,
+    disconnect,
+    emitLocal(event: string, ...args: unknown[]) {
+      for (const fn of listeners.get(event) ?? []) {
+        fn(...args);
+      }
+    },
+    listenerCount(event: string) {
+      return listeners.get(event)?.size ?? 0;
+    },
+  };
+
+  return socket;
+}
+
+const sampleRoom: RoomState = {
+  id: 'room_1',
+  code: 'ABCD23',
+  status: 'LOBBY',
+  settings: {
+    difficulty: 'medium',
+    rounds: 3,
+    roundDurationSeconds: 60,
+  },
+  players: [
+    {
+      guestId: 'guest_1',
+      username: 'Host_1',
+      avatar: 'brush',
+      isHost: true,
+      isReady: false,
+      connectionStatus: 'connected',
+      score: 0,
+    },
+  ],
+  hostId: 'guest_1',
+  joinOpen: true,
+  createdAt: '2026-12-03T00:00:00.000Z',
+};
+
+describe('bindRoomSocket', () => {
+  it('subscribes to room events, syncs on reconnect without duplicate sockets, and cleans up all listeners', async () => {
+    const socket = createMockSocket();
+    const loadCurrentRoom = vi.fn().mockResolvedValue(sampleRoom);
+
+    const onConnectionState = vi.fn();
+    const onSocketError = vi.fn();
+    const onRoomChange = vi.fn();
+    const onJoinRequested = vi.fn();
+    const onJoinApproved = vi.fn();
+    const onJoinRejected = vi.fn();
+    const onJoinExpired = vi.fn();
+    const onHostTransferRequested = vi.fn();
+    const onHostTransferAccepted = vi.fn();
+    const onHostTransferNotice = vi.fn();
+    const onRoomClosed = vi.fn();
+    const onRoomKicked = vi.fn();
+    const onChatMessage = vi.fn();
+    const onReconnectRoomSynced = vi.fn();
+
+    const cleanup = bindRoomSocket(socket as unknown as TypedClientSocket, {
+      onConnectionState,
+      onSocketError,
+      onRoomChange,
+      onJoinRequested,
+      onJoinApproved,
+      onJoinRejected,
+      onJoinExpired,
+      onHostTransferRequested,
+      onHostTransferAccepted,
+      onHostTransferNotice,
+      onRoomClosed,
+      onRoomKicked,
+      onChatMessage,
+      onReconnectRoomSynced,
+      loadCurrentRoom,
+    });
+
+    expect(socket.connect).toHaveBeenCalledTimes(1);
+    expect(onConnectionState).toHaveBeenCalledWith('connecting');
+    expect(socket.listenerCount(SOCKET_EVENTS.ROOM_UPDATED)).toBe(1);
+
+    // Initial connect does not trigger reconnect fetch
+    socket.emitLocal('connect');
+    expect(onConnectionState).toHaveBeenCalledWith('connected');
+    expect(loadCurrentRoom).not.toHaveBeenCalled();
+
+    // Disconnect then reconnect triggers loadCurrentRoom() sync
+    socket.emitLocal('disconnect');
+    expect(onConnectionState).toHaveBeenCalledWith('disconnected');
+    socket.emitLocal('connect');
+    await Promise.resolve();
+    expect(loadCurrentRoom).toHaveBeenCalledTimes(1);
+    expect(onRoomChange).toHaveBeenCalledWith(sampleRoom);
+    expect(onReconnectRoomSynced).toHaveBeenCalledWith(sampleRoom.id);
+
+    // Valid room:updated and transient join/transfer/kick/closed events
+    socket.emitLocal(SOCKET_EVENTS.ROOM_UPDATED, { room: sampleRoom });
+    socket.emitLocal(SOCKET_EVENTS.ROOM_JOIN_REQUESTED, {
+      joinRequest: {
+        requestId: 'req_1',
+        roomId: 'room_1',
+        roomCode: 'ABCD23',
+        requester: {
+          guestId: 'guest_2',
+          username: 'Guest_2',
+          avatar: 'pencil',
+        },
+        status: 'PENDING',
+        createdAt: '2026-12-03T00:00:00.000Z',
+        expiresAt: '2026-12-03T00:00:30.000Z',
+      },
+    });
+    expect(onJoinRequested).toHaveBeenCalledTimes(1);
+
+    socket.emitLocal(SOCKET_EVENTS.ROOM_KICKED, { roomId: 'room_1' });
+    expect(onRoomKicked).toHaveBeenCalledWith({
+      type: 'kicked',
+      roomId: 'room_1',
+    });
+
+    socket.emitLocal(SOCKET_EVENTS.ROOM_CLOSED, {
+      roomId: 'room_1',
+      reason: 'inactive',
+    });
+    expect(onRoomClosed).toHaveBeenCalledWith({
+      type: 'room_closed',
+      roomId: 'room_1',
+      reason: 'inactive',
+    });
+
+    // Valid chat:message delivers message; malformed chat:message is ignored
+    const validChatMsg = {
+      id: 'msg_1',
+      roomId: 'room_1',
+      senderGuestId: 'guest_1',
+      senderUsername: 'Host_1',
+      senderAvatar: 'brush',
+      text: 'Ready up!',
+      createdAt: '2026-12-03T00:00:00.000Z',
+    };
+    socket.emitLocal(SOCKET_EVENTS.CHAT_MESSAGE, { message: validChatMsg });
+    socket.emitLocal(SOCKET_EVENTS.CHAT_MESSAGE, { message: { bad: true } });
+    expect(onChatMessage).toHaveBeenCalledTimes(1);
+    expect(onChatMessage).toHaveBeenCalledWith(validChatMsg);
+
+    // Malformed payloads are ignored safely
+    socket.emitLocal(SOCKET_EVENTS.ROOM_UPDATED, { room: { bad: true } });
+    expect(onRoomChange).toHaveBeenCalledTimes(2);
+
+    // Cleanup removes all listeners and disconnects
+    cleanup();
+    expect(socket.disconnect).toHaveBeenCalledTimes(1);
+    expect(socket.listenerCount('connect')).toBe(0);
+    expect(socket.listenerCount(SOCKET_EVENTS.ROOM_UPDATED)).toBe(0);
+    expect(socket.listenerCount(SOCKET_EVENTS.ROOM_CLOSED)).toBe(0);
+    expect(socket.listenerCount(SOCKET_EVENTS.ROOM_KICKED)).toBe(0);
+    expect(socket.listenerCount(SOCKET_EVENTS.CHAT_MESSAGE)).toBe(0);
+  });
+});

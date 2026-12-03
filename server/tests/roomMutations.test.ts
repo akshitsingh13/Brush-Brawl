@@ -2,6 +2,7 @@ import { createServer, type Server as HttpServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import {
   SOCKET_EVENTS,
+  currentRoomResponseSchema,
   kickPlayerResponseSchema,
   leaveRoomResponseSchema,
   roomResponseSchema,
@@ -18,11 +19,13 @@ import { createApp } from '../dist/app.js';
 import type { GuestPrismaClient } from '../dist/modules/guest/guest.service.js';
 import { JoinRequestStore } from '../dist/modules/rooms/joinRequests.store.js';
 import {
+  getCurrentRoom,
   kickPlayer,
   leaveRoom,
   regenerateRoomCode,
   requestJoinRoom,
   setRoomJoinOpen,
+  updateRoomSettings,
   type RoomsPrismaClient,
 } from '../dist/modules/rooms/rooms.service.js';
 import {
@@ -234,6 +237,9 @@ function createInMemoryPrisma() {
           code?: string;
           hostId?: string;
           joinOpen?: boolean;
+          difficulty?: string;
+          rounds?: number;
+          roundDurationSeconds?: number;
           closedAt?: Date | null;
           lastActivityAt?: Date;
         };
@@ -265,6 +271,15 @@ function createInMemoryPrisma() {
         }
         if (data.joinOpen !== undefined) {
           room.joinOpen = data.joinOpen;
+        }
+        if (data.difficulty !== undefined) {
+          room.difficulty = data.difficulty;
+        }
+        if (data.rounds !== undefined) {
+          room.rounds = data.rounds;
+        }
+        if (data.roundDurationSeconds !== undefined) {
+          room.roundDurationSeconds = data.roundDurationSeconds;
         }
         if (data.closedAt !== undefined) {
           room.closedAt = data.closedAt;
@@ -869,6 +884,123 @@ describe('M1.5a room & host mutations service', () => {
       }),
     ).rejects.toMatchObject({ statusCode: 409, code: 'CONFLICT' });
   });
+
+  it('returns current room or null for no room, left membership, and closed room', async () => {
+    const prisma = createInMemoryPrisma();
+    const host = seedGuest(prisma, 'guest_1', 'HostUser');
+    const guest = seedGuest(prisma, 'guest_2', 'PlayerTwo');
+
+    expect(
+      await getCurrentRoom(guest, {
+        prisma: prisma as unknown as RoomsPrismaClient,
+      }),
+    ).toBeNull();
+
+    const room = seedRoomWithMembers(prisma, {
+      id: 'room_1',
+      code: 'ABC234',
+      host,
+      guest,
+    });
+
+    const active = await getCurrentRoom(guest, {
+      prisma: prisma as unknown as RoomsPrismaClient,
+    });
+    expect(active?.id).toBe(room.id);
+    expect(active?.players).toHaveLength(2);
+
+    // Left membership -> null
+    prisma._memberships.get(`${room.id}:${guest.guestId}`)!.leftAt = new Date();
+    expect(
+      await getCurrentRoom(guest, {
+        prisma: prisma as unknown as RoomsPrismaClient,
+      }),
+    ).toBeNull();
+
+    // Closed room -> null for host too
+    prisma._rooms.get(room.id)!.closedAt = new Date();
+    expect(
+      await getCurrentRoom(host, {
+        prisma: prisma as unknown as RoomsPrismaClient,
+      }),
+    ).toBeNull();
+  });
+
+  it('updates room settings in LOBBY, resets readiness when both ready, updates lastActivityAt, and rejects non-host/non-LOBBY', async () => {
+    const prisma = createInMemoryPrisma();
+    const host = seedGuest(prisma, 'guest_1', 'HostUser');
+    const guest = seedGuest(prisma, 'guest_2', 'PlayerTwo');
+    const initialTime = new Date('2026-01-01T00:00:00.000Z');
+    const laterTime = new Date('2026-01-01T00:05:00.000Z');
+    const room = seedRoomWithMembers(prisma, {
+      id: 'room_1',
+      code: 'ABC234',
+      host,
+      hostReady: true,
+      guest,
+      guestReady: true,
+    });
+    room.lastActivityAt = initialTime;
+
+    // Non-host rejected
+    await expect(
+      updateRoomSettings(
+        guest,
+        room.id,
+        { difficulty: 'hard', rounds: 5, roundDurationSeconds: 120 },
+        {
+          prisma: prisma as unknown as RoomsPrismaClient,
+          now: () => laterTime,
+        },
+      ),
+    ).rejects.toMatchObject({ statusCode: 403, code: 'FORBIDDEN' });
+
+    // Invalid settings rejected
+    await expect(
+      updateRoomSettings(
+        host,
+        room.id,
+        {
+          difficulty: 'hard',
+          rounds: 5,
+          roundDurationSeconds: 10,
+        },
+        {
+          prisma: prisma as unknown as RoomsPrismaClient,
+          now: () => laterTime,
+        },
+      ),
+    ).rejects.toThrow();
+
+    // Valid update resets both ready states and updates lastActivityAt
+    const updated = await updateRoomSettings(
+      host,
+      room.id,
+      { difficulty: 'hard', rounds: 5, roundDurationSeconds: 120 },
+      { prisma: prisma as unknown as RoomsPrismaClient, now: () => laterTime },
+    );
+    expect(updated.settings).toEqual({
+      difficulty: 'hard',
+      rounds: 5,
+      roundDurationSeconds: 120,
+    });
+    expect(updated.players.every((p) => !p.isReady)).toBe(true);
+    expect(prisma._rooms.get(room.id)?.lastActivityAt).toEqual(laterTime);
+
+    // Non-LOBBY rejected
+    prisma._rooms.get(room.id)!.status = 'ROUND_ACTIVE';
+    await expect(
+      updateRoomSettings(
+        host,
+        room.id,
+        { difficulty: 'easy', rounds: 3, roundDurationSeconds: 60 },
+        {
+          prisma: prisma as unknown as RoomsPrismaClient,
+          now: () => laterTime,
+        },
+      ),
+    ).rejects.toMatchObject({ statusCode: 409, code: 'CONFLICT' });
+  });
 });
 
 type TypedClientSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
@@ -1053,6 +1185,41 @@ describe('M1.5a HTTP and Socket.IO integration', () => {
     expect(joinOpenRes.status).toBe(200);
     expect((await hostUpdated1).room.joinOpen).toBe(false);
     expect((await guestUpdated1).room.joinOpen).toBe(false);
+
+    // GET /api/rooms/current returns active room for guest
+    const currentRes = await fetch(`${baseUrl}/api/rooms/current`, {
+      headers: { Cookie: guest.cookie },
+    });
+    expect(currentRes.status).toBe(200);
+    expect(
+      currentRoomResponseSchema.parse(await currentRes.json()).room?.id,
+    ).toBe(room.id);
+
+    // PATCH /api/rooms/:roomId/settings updates settings and emits room:updated
+    const guestSettingsUpdated = waitForEvent<RoomUpdatedPayload>(
+      guestSocket,
+      SOCKET_EVENTS.ROOM_UPDATED,
+    );
+    const settingsRes = await fetch(
+      `${baseUrl}/api/rooms/${room.id}/settings`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: host.cookie },
+        body: JSON.stringify({
+          settings: {
+            difficulty: 'hard',
+            rounds: 5,
+            roundDurationSeconds: 120,
+          },
+        }),
+      },
+    );
+    expect(settingsRes.status).toBe(200);
+    expect((await guestSettingsUpdated).room.settings).toEqual({
+      difficulty: 'hard',
+      rounds: 5,
+      roundDurationSeconds: 120,
+    });
 
     // Host kicks guest -> guest receives room:kicked and is removed from room channel
     const kickedPromise = waitForEvent<RoomKickedPayload>(

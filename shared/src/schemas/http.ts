@@ -1,8 +1,10 @@
 import { z } from 'zod';
+import { CHAT_MESSAGE_MAX_LENGTH, REPORT_REASONS } from '../constants/index.js';
 import { avatarSchema, guestIdentitySchema, usernameSchema } from './guest.js';
 import {
   hostTransferResolutionSchema,
   joinRequestResolutionSchema,
+  lobbyChatMessageSchema,
   pendingHostTransferSchema,
   pendingJoinRequestSchema,
   roomCodeSchema,
@@ -54,6 +56,20 @@ export const roomResponseSchema = z.object({
 });
 
 export type RoomResponse = z.infer<typeof roomResponseSchema>;
+
+export const currentRoomResponseSchema = z.object({
+  room: roomStateSchema.nullable(),
+});
+
+export type CurrentRoomResponse = z.infer<typeof currentRoomResponseSchema>;
+
+export const updateRoomSettingsRequestSchema = z.object({
+  settings: roomSettingsSchema,
+});
+
+export type UpdateRoomSettingsRequest = z.infer<
+  typeof updateRoomSettingsRequestSchema
+>;
 
 export const joinRequestParamsSchema = z.object({
   roomId: z.string().min(1),
@@ -158,3 +174,64 @@ export const declineHostTransferResponseSchema = z.object({
 export type DeclineHostTransferResponse = z.infer<
   typeof declineHostTransferResponseSchema
 >;
+
+export const setPlayerReadyRequestSchema = z.object({
+  isReady: z.boolean(),
+});
+
+export type SetPlayerReadyRequest = z.infer<typeof setPlayerReadyRequestSchema>;
+
+export const sendChatMessageRequestSchema = z.object({
+  text: z
+    .string()
+    .trim()
+    .min(1, 'Message cannot be empty.')
+    .max(
+      CHAT_MESSAGE_MAX_LENGTH,
+      `Message must be at most ${CHAT_MESSAGE_MAX_LENGTH} characters.`,
+    ),
+});
+
+export type SendChatMessageRequest = z.infer<
+  typeof sendChatMessageRequestSchema
+>;
+
+export const chatMessageResponseSchema = z.object({
+  message: lobbyChatMessageSchema,
+});
+
+export type ChatMessageResponse = z.infer<typeof chatMessageResponseSchema>;
+
+export const chatHistoryResponseSchema = z.object({
+  messages: z.array(lobbyChatMessageSchema),
+});
+
+export type ChatHistoryResponse = z.infer<typeof chatHistoryResponseSchema>;
+
+export const reportReasonSchema = z.enum(REPORT_REASONS);
+
+export type ReportReason = z.infer<typeof reportReasonSchema>;
+
+export const createReportRequestSchema = z.object({
+  messageId: z.string().min(1),
+  reason: reportReasonSchema,
+});
+
+export type CreateReportRequest = z.infer<typeof createReportRequestSchema>;
+
+export const reportSummarySchema = z.object({
+  id: z.string().min(1),
+  roomId: z.string().min(1),
+  messageId: z.string().min(1),
+  reason: reportReasonSchema,
+  createdAt: z.iso.datetime(),
+  expiresAt: z.iso.datetime(),
+});
+
+export type ReportSummary = z.infer<typeof reportSummarySchema>;
+
+export const createReportResponseSchema = z.object({
+  report: reportSummarySchema,
+});
+
+export type CreateReportResponse = z.infer<typeof createReportResponseSchema>;

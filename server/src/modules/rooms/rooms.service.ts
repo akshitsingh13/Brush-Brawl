@@ -1,6 +1,9 @@
 import {
   acceptHostTransferResponseSchema,
   approveJoinRequestResponseSchema,
+  chatHistoryResponseSchema,
+  chatMessagePayloadSchema,
+  chatMessageResponseSchema,
   declineHostTransferResponseSchema,
   hostTransferParamsSchema,
   hostTransferResolutionSchema,
@@ -30,16 +33,22 @@ import {
   roomSettingsSchema,
   roomStateSchema,
   roomUpdatedPayloadSchema,
+  sendChatMessageRequestSchema,
+  setPlayerReadyRequestSchema,
   setRoomJoinOpenRequestSchema,
   SOCKET_EVENTS,
+  updateRoomSettingsRequestSchema,
   type AcceptHostTransferResponse,
   type ApproveJoinRequestResponse,
+  type ChatHistoryResponse,
+  type ChatMessageResponse,
   type DeclineHostTransferResponse,
   type GuestIdentity,
   type HostTransferParams,
   type JoinRequestParams,
   type KickPlayerResponse,
   type LeaveRoomResponse,
+  type LobbyChatMessage,
   type PendingHostTransfer,
   type PendingJoinRequest,
   type RejectJoinRequestResponse,
@@ -64,7 +73,21 @@ import {
   LOBBY_INACTIVITY_TTL_MS,
   type JoinRequestStore,
 } from './joinRequests.store.js';
+import {
+  defaultLobbyChatStore,
+  type LobbyChatStore,
+} from './lobbyChat.store.js';
 import { generateRoomCode } from './room.code.js';
+import {
+  ACTIVE_MEMBERSHIPS_INCLUDE,
+  lockRoomForUpdate,
+  mapRoomToState,
+  type RoomWithActiveMemberships,
+} from './room.helpers.js';
+import {
+  defaultRoomLifecycleManager,
+  type RoomLifecycleManager,
+} from './roomLifecycle.manager.js';
 
 export const MAX_ROOM_CODE_ATTEMPTS = 5;
 
@@ -97,6 +120,7 @@ export interface JoinRoomDeps {
 export interface ResolveJoinRequestDeps {
   prisma?: RoomsPrismaClient;
   joinRequestStore?: JoinRequestStore;
+  lifecycleManager?: RoomLifecycleManager;
   now?: () => Date;
   io?: TypedSocketServer;
 }
@@ -105,6 +129,8 @@ export interface RoomMutationDeps {
   prisma?: RoomsPrismaClient;
   joinRequestStore?: JoinRequestStore;
   hostTransferStore?: HostTransferStore;
+  lobbyChatStore?: LobbyChatStore;
+  lifecycleManager?: RoomLifecycleManager;
   now?: () => Date;
   io?: TypedSocketServer;
 }
@@ -112,35 +138,13 @@ export interface RoomMutationDeps {
 export interface HostTransferDeps {
   prisma?: RoomsPrismaClient;
   hostTransferStore?: HostTransferStore;
+  lifecycleManager?: RoomLifecycleManager;
   now?: () => Date;
   io?: TypedSocketServer;
 }
 
 export interface RegenerateRoomCodeDeps extends RoomMutationDeps {
   generateCode?: () => string;
-}
-
-const ACTIVE_MEMBERSHIPS_INCLUDE = {
-  memberships: {
-    where: { leftAt: null },
-    include: {
-      guest: {
-        select: {
-          id: true,
-          username: true,
-          avatar: true,
-        },
-      },
-    },
-    orderBy: { joinedAt: 'asc' as const },
-  },
-};
-
-async function lockRoomForUpdate(tx: unknown, roomId: string): Promise<void> {
-  const rawTx = tx as { $queryRaw?: PrismaClient['$queryRaw'] };
-  if (typeof rawTx.$queryRaw === 'function') {
-    await rawTx.$queryRaw`SELECT id FROM "Room" WHERE id = ${roomId} FOR UPDATE`;
-  }
 }
 
 function isRoomCodeUniqueViolation(error: unknown): boolean {
@@ -291,31 +295,6 @@ export async function createRoom(
   );
 }
 
-interface ActiveRoomMembershipRecord {
-  guestId: string;
-  isReady: boolean;
-  guest: {
-    id: string;
-    username: string;
-    avatar: string;
-  };
-}
-
-interface RoomWithActiveMemberships {
-  id: string;
-  code: string;
-  hostId: string;
-  status: string;
-  joinOpen: boolean;
-  difficulty: string;
-  rounds: number;
-  roundDurationSeconds: number;
-  lastActivityAt: Date;
-  closedAt: Date | null;
-  createdAt: Date;
-  memberships: ActiveRoomMembershipRecord[];
-}
-
 function assertRoomAcceptingJoin(
   room: RoomWithActiveMemberships | null,
   requester: Pick<GuestIdentity, 'guestId' | 'username'>,
@@ -360,33 +339,6 @@ function assertRoomAcceptingJoin(
       'A player with this username is already in the room.',
     );
   }
-}
-
-function mapRoomToState(room: RoomWithActiveMemberships): RoomState {
-  const roomState = roomStateSchema.parse({
-    id: room.id,
-    code: room.code,
-    status: room.status,
-    settings: {
-      difficulty: room.difficulty,
-      rounds: room.rounds,
-      roundDurationSeconds: room.roundDurationSeconds,
-    },
-    players: room.memberships.map((membership) => ({
-      guestId: membership.guest.id,
-      username: membership.guest.username,
-      avatar: membership.guest.avatar,
-      isHost: membership.guest.id === room.hostId,
-      isReady: membership.isReady,
-      connectionStatus: 'connected',
-      score: 0,
-    })),
-    hostId: room.hostId,
-    joinOpen: room.joinOpen,
-    createdAt: room.createdAt.toISOString(),
-  });
-
-  return roomResponseSchema.parse({ room: roomState }).room;
 }
 
 /**
@@ -470,6 +422,7 @@ export async function approveJoinRequest(
 ): Promise<ApproveJoinRequestResponse> {
   const prisma = deps.prisma ?? getPrismaClient();
   const joinRequestStore = deps.joinRequestStore ?? defaultJoinRequestStore;
+  const lifecycleManager = deps.lifecycleManager ?? defaultRoomLifecycleManager;
   const now = deps.now ? deps.now() : new Date();
   const nowMs = now.getTime();
   const { roomId, requestId } = joinRequestParamsSchema.parse(params);
@@ -598,7 +551,9 @@ export async function approveJoinRequest(
 
     const response = approveJoinRequestResponseSchema.parse({
       joinRequest: resolution,
-      room: mapRoomToState(updatedRoom),
+      room: mapRoomToState(updatedRoom, (id) =>
+        lifecycleManager.getConnectionStatus(id),
+      ),
     });
 
     if (deps.io) {
@@ -717,6 +672,8 @@ export async function leaveRoom(
   const prisma = deps.prisma ?? getPrismaClient();
   const joinRequestStore = deps.joinRequestStore ?? defaultJoinRequestStore;
   const hostTransferStore = deps.hostTransferStore ?? defaultHostTransferStore;
+  const lobbyChatStore = deps.lobbyChatStore ?? defaultLobbyChatStore;
+  const lifecycleManager = deps.lifecycleManager ?? defaultRoomLifecycleManager;
   const now = deps.now ? deps.now() : new Date();
   const { roomId } = roomIdParamsSchema.parse({ roomId: rawRoomId });
 
@@ -757,7 +714,9 @@ export async function leaveRoom(
       }
       return {
         closed: false,
-        room: mapRoomToState(txRoom),
+        room: mapRoomToState(txRoom, (id) =>
+          lifecycleManager.getConnectionStatus(id),
+        ),
         wasActiveMember: false,
       };
     }
@@ -806,12 +765,18 @@ export async function leaveRoom(
 
     return {
       closed: false,
-      room: mapRoomToState(updatedRoom),
+      room: mapRoomToState(updatedRoom, (id) =>
+        lifecycleManager.getConnectionStatus(id),
+      ),
       wasActiveMember: true,
     };
   });
 
   if (txResult.wasActiveMember) {
+    lifecycleManager.clearRoomState(
+      roomId,
+      txResult.closed ? undefined : guest.guestId,
+    );
     const cancelledTransfer = hostTransferStore.cancelTransferByRoom(roomId);
     if (cancelledTransfer && deps.io) {
       deps.io.to(roomChannel(roomId)).emit(
@@ -837,6 +802,7 @@ export async function leaveRoom(
 
   if (txResult.closed) {
     joinRequestStore.cancelRequestsByRoom(roomId);
+    lobbyChatStore.clearRoom(roomId);
     if (deps.io && txResult.wasActiveMember) {
       deps.io
         .to(roomChannel(roomId))
@@ -877,6 +843,7 @@ export async function kickPlayer(
 ): Promise<KickPlayerResponse> {
   const prisma = deps.prisma ?? getPrismaClient();
   const hostTransferStore = deps.hostTransferStore ?? defaultHostTransferStore;
+  const lifecycleManager = deps.lifecycleManager ?? defaultRoomLifecycleManager;
   const now = deps.now ? deps.now() : new Date();
   const { roomId } = roomIdParamsSchema.parse({ roomId: rawRoomId });
   const { guestId: targetGuestId } = kickPlayerRequestSchema.parse({
@@ -972,9 +939,12 @@ export async function kickPlayer(
       include: ACTIVE_MEMBERSHIPS_INCLUDE,
     });
 
-    return mapRoomToState(updatedRoom);
+    return mapRoomToState(updatedRoom, (id) =>
+      lifecycleManager.getConnectionStatus(id),
+    );
   });
 
+  lifecycleManager.clearRoomState(roomId, targetGuestId);
   const cancelledTransfer = hostTransferStore.cancelTransferByRoom(roomId);
 
   if (deps.io) {
@@ -1030,6 +1000,7 @@ export async function regenerateRoomCode(
 ): Promise<RoomState> {
   const prisma = deps.prisma ?? getPrismaClient();
   const joinRequestStore = deps.joinRequestStore ?? defaultJoinRequestStore;
+  const lifecycleManager = deps.lifecycleManager ?? defaultRoomLifecycleManager;
   const generateCode = deps.generateCode ?? generateRoomCode;
   const now = deps.now ? deps.now() : new Date();
   const { roomId } = roomIdParamsSchema.parse({ roomId: rawRoomId });
@@ -1077,7 +1048,9 @@ export async function regenerateRoomCode(
           include: ACTIVE_MEMBERSHIPS_INCLUDE,
         });
 
-        return mapRoomToState(updatedRoom);
+        return mapRoomToState(updatedRoom, (id) =>
+          lifecycleManager.getConnectionStatus(id),
+        );
       });
       break;
     } catch (error) {
@@ -1127,6 +1100,7 @@ export async function setRoomJoinOpen(
   deps: RoomMutationDeps = {},
 ): Promise<RoomState> {
   const prisma = deps.prisma ?? getPrismaClient();
+  const lifecycleManager = deps.lifecycleManager ?? defaultRoomLifecycleManager;
   const now = deps.now ? deps.now() : new Date();
   const { roomId } = roomIdParamsSchema.parse({ roomId: rawRoomId });
   const { joinOpen } = setRoomJoinOpenRequestSchema.parse({
@@ -1170,7 +1144,9 @@ export async function setRoomJoinOpen(
       include: ACTIVE_MEMBERSHIPS_INCLUDE,
     });
 
-    return mapRoomToState(updatedRoom);
+    return mapRoomToState(updatedRoom, (id) =>
+      lifecycleManager.getConnectionStatus(id),
+    );
   });
 
   if (deps.io) {
@@ -1291,6 +1267,7 @@ export async function acceptHostTransfer(
 ): Promise<AcceptHostTransferResponse> {
   const prisma = deps.prisma ?? getPrismaClient();
   const hostTransferStore = deps.hostTransferStore ?? defaultHostTransferStore;
+  const lifecycleManager = deps.lifecycleManager ?? defaultRoomLifecycleManager;
   const now = deps.now ? deps.now() : new Date();
   const nowMs = now.getTime();
   const { roomId, transferId } = hostTransferParamsSchema.parse(params);
@@ -1388,6 +1365,7 @@ export async function acceptHostTransfer(
     });
 
     handle.commit();
+    lifecycleManager.clearTempHost(roomId);
 
     const resolution = hostTransferResolutionSchema.parse({
       transferId: handle.transfer.transferId,
@@ -1399,7 +1377,9 @@ export async function acceptHostTransfer(
 
     const response = acceptHostTransferResponseSchema.parse({
       hostTransfer: resolution,
-      room: mapRoomToState(updatedRoom),
+      room: mapRoomToState(updatedRoom, (id) =>
+        lifecycleManager.getConnectionStatus(id),
+      ),
     });
 
     if (deps.io) {
@@ -1487,4 +1467,337 @@ export async function declineHostTransfer(
   }
 
   return response;
+}
+
+/**
+ * Returns the authenticated guest's active, non-closed room, or null if not in any room.
+ */
+export async function getCurrentRoom(
+  guest: GuestIdentity,
+  deps: RoomMutationDeps = {},
+): Promise<RoomState | null> {
+  const prisma = deps.prisma ?? getPrismaClient();
+  const lifecycleManager = deps.lifecycleManager ?? defaultRoomLifecycleManager;
+
+  const memberships = await prisma.roomMembership.findMany({
+    where: {
+      guestId: guest.guestId,
+      leftAt: null,
+      room: { closedAt: null },
+    },
+    orderBy: { joinedAt: 'desc' },
+    select: { roomId: true },
+  });
+
+  const activeMembership = memberships[0];
+  if (!activeMembership) {
+    return null;
+  }
+
+  const room = await prisma.room.findUnique({
+    where: { id: activeMembership.roomId },
+    include: ACTIVE_MEMBERSHIPS_INCLUDE,
+  });
+
+  if (!room || room.closedAt !== null) {
+    return null;
+  }
+
+  return mapRoomToState(room, (id) => lifecycleManager.getConnectionStatus(id));
+}
+
+/**
+ * Allows the room host to update room settings in LOBBY.
+ * Resets both players' readiness if both were ready when settings change.
+ */
+export async function updateRoomSettings(
+  host: GuestIdentity,
+  rawRoomId: string,
+  rawSettings: RoomSettings,
+  deps: RoomMutationDeps = {},
+): Promise<RoomState> {
+  const prisma = deps.prisma ?? getPrismaClient();
+  const lifecycleManager = deps.lifecycleManager ?? defaultRoomLifecycleManager;
+  const now = deps.now ? deps.now() : new Date();
+  const { roomId } = roomIdParamsSchema.parse({ roomId: rawRoomId });
+  const { settings } = updateRoomSettingsRequestSchema.parse({
+    settings: rawSettings,
+  });
+
+  const roomState = await prisma.$transaction(async (tx) => {
+    await lockRoomForUpdate(tx, roomId);
+
+    const txRoom = await tx.room.findUnique({
+      where: { id: roomId },
+      include: ACTIVE_MEMBERSHIPS_INCLUDE,
+    });
+
+    if (!txRoom || txRoom.closedAt !== null) {
+      throw new AppError(404, 'NOT_FOUND', 'Room not found.');
+    }
+
+    if (txRoom.hostId !== host.guestId) {
+      throw new AppError(
+        403,
+        'FORBIDDEN',
+        'Only the room host can update room settings.',
+      );
+    }
+
+    if (txRoom.status !== 'LOBBY') {
+      throw new AppError(
+        409,
+        'CONFLICT',
+        'Room settings can only be changed while in the lobby.',
+      );
+    }
+
+    const settingsChanged =
+      txRoom.difficulty !== settings.difficulty ||
+      txRoom.rounds !== settings.rounds ||
+      txRoom.roundDurationSeconds !== settings.roundDurationSeconds;
+
+    if (
+      settingsChanged &&
+      txRoom.memberships.length === MAX_PLAYERS_PER_ROOM &&
+      txRoom.memberships.every((m) => m.isReady)
+    ) {
+      for (const member of txRoom.memberships) {
+        await tx.roomMembership.update({
+          where: {
+            roomId_guestId: {
+              roomId,
+              guestId: member.guestId,
+            },
+          },
+          data: {
+            isReady: false,
+          },
+        });
+      }
+    }
+
+    const updatedRoom = await tx.room.update({
+      where: { id: roomId },
+      data: {
+        difficulty: settings.difficulty,
+        rounds: settings.rounds,
+        roundDurationSeconds: settings.roundDurationSeconds,
+        lastActivityAt: now,
+      },
+      include: ACTIVE_MEMBERSHIPS_INCLUDE,
+    });
+
+    return mapRoomToState(updatedRoom, (id) =>
+      lifecycleManager.getConnectionStatus(id),
+    );
+  });
+
+  if (deps.io) {
+    deps.io
+      .to(roomChannel(roomId))
+      .emit(
+        SOCKET_EVENTS.ROOM_UPDATED,
+        roomUpdatedPayloadSchema.parse({ room: roomState }),
+      );
+  }
+
+  return roomState;
+}
+
+/**
+ * Sets the authenticated active member's readiness in LOBBY under room-level lock.
+ */
+export async function setPlayerReady(
+  guest: GuestIdentity,
+  rawRoomId: string,
+  rawIsReady: boolean,
+  deps: RoomMutationDeps = {},
+): Promise<RoomState> {
+  const prisma = deps.prisma ?? getPrismaClient();
+  const lifecycleManager = deps.lifecycleManager ?? defaultRoomLifecycleManager;
+  const now = deps.now ? deps.now() : new Date();
+  const { roomId } = roomIdParamsSchema.parse({ roomId: rawRoomId });
+  const { isReady } = setPlayerReadyRequestSchema.parse({
+    isReady: rawIsReady,
+  });
+
+  const { roomState, changed } = await prisma.$transaction(async (tx) => {
+    await lockRoomForUpdate(tx, roomId);
+
+    const txRoom = await tx.room.findUnique({
+      where: { id: roomId },
+      include: ACTIVE_MEMBERSHIPS_INCLUDE,
+    });
+
+    if (!txRoom || txRoom.closedAt !== null) {
+      throw new AppError(404, 'NOT_FOUND', 'Room not found.');
+    }
+
+    if (txRoom.status !== 'LOBBY') {
+      throw new AppError(
+        409,
+        'CONFLICT',
+        'Readiness can only be changed while in the lobby.',
+      );
+    }
+
+    const activeMembership = txRoom.memberships.find(
+      (m) => m.guestId === guest.guestId,
+    );
+    if (!activeMembership) {
+      throw new AppError(
+        403,
+        'FORBIDDEN',
+        'Only active room members can change readiness.',
+      );
+    }
+
+    if (activeMembership.isReady === isReady) {
+      return {
+        roomState: mapRoomToState(txRoom, (id) =>
+          lifecycleManager.getConnectionStatus(id),
+        ),
+        changed: false,
+      };
+    }
+
+    await tx.roomMembership.update({
+      where: {
+        roomId_guestId: {
+          roomId,
+          guestId: guest.guestId,
+        },
+      },
+      data: {
+        isReady,
+      },
+    });
+
+    const updatedRoom = await tx.room.update({
+      where: { id: roomId },
+      data: {
+        lastActivityAt: now,
+      },
+      include: ACTIVE_MEMBERSHIPS_INCLUDE,
+    });
+
+    return {
+      roomState: mapRoomToState(updatedRoom, (id) =>
+        lifecycleManager.getConnectionStatus(id),
+      ),
+      changed: true,
+    };
+  });
+
+  if (changed && deps.io) {
+    deps.io
+      .to(roomChannel(roomId))
+      .emit(
+        SOCKET_EVENTS.ROOM_UPDATED,
+        roomUpdatedPayloadSchema.parse({ room: roomState }),
+      );
+  }
+
+  return roomState;
+}
+
+/**
+ * Returns ephemeral lobby chat history for an active room member.
+ */
+export async function getLobbyChatHistory(
+  guest: GuestIdentity,
+  rawRoomId: string,
+  deps: RoomMutationDeps = {},
+): Promise<ChatHistoryResponse> {
+  const prisma = deps.prisma ?? getPrismaClient();
+  const lobbyChatStore = deps.lobbyChatStore ?? defaultLobbyChatStore;
+  const { roomId } = roomIdParamsSchema.parse({ roomId: rawRoomId });
+
+  const room = await prisma.room.findUnique({
+    where: { id: roomId },
+    include: ACTIVE_MEMBERSHIPS_INCLUDE,
+  });
+
+  if (!room || room.closedAt !== null) {
+    throw new AppError(404, 'NOT_FOUND', 'Room not found.');
+  }
+
+  const isActiveMember = room.memberships.some(
+    (m) => m.guestId === guest.guestId,
+  );
+  if (!isActiveMember) {
+    throw new AppError(
+      403,
+      'FORBIDDEN',
+      'Only active room members can view lobby chat.',
+    );
+  }
+
+  return chatHistoryResponseSchema.parse({
+    messages: lobbyChatStore.getMessages(roomId),
+  });
+}
+
+/**
+ * Validates room membership, message text, and 3-second rate limit,
+ * stores the ephemeral lobby message, and broadcasts chat:message to the room.
+ */
+export async function sendLobbyChatMessage(
+  sender: GuestIdentity,
+  rawRoomId: string,
+  rawText: string,
+  deps: RoomMutationDeps = {},
+): Promise<ChatMessageResponse> {
+  const prisma = deps.prisma ?? getPrismaClient();
+  const lobbyChatStore = deps.lobbyChatStore ?? defaultLobbyChatStore;
+  const nowMs = (deps.now ? deps.now() : new Date()).getTime();
+  const { roomId } = roomIdParamsSchema.parse({ roomId: rawRoomId });
+  const { text } = sendChatMessageRequestSchema.parse({ text: rawText });
+
+  const room = await prisma.room.findUnique({
+    where: { id: roomId },
+    include: ACTIVE_MEMBERSHIPS_INCLUDE,
+  });
+
+  if (!room || room.closedAt !== null) {
+    throw new AppError(404, 'NOT_FOUND', 'Room not found.');
+  }
+
+  if (room.status !== 'LOBBY') {
+    throw new AppError(
+      409,
+      'CONFLICT',
+      'Lobby chat is only available while in the lobby.',
+    );
+  }
+
+  const isActiveMember = room.memberships.some(
+    (m) => m.guestId === sender.guestId,
+  );
+  if (!isActiveMember) {
+    throw new AppError(
+      403,
+      'FORBIDDEN',
+      'Only active room members can send chat messages.',
+    );
+  }
+
+  const message: LobbyChatMessage = lobbyChatStore.addMessage(
+    roomId,
+    sender,
+    text,
+    nowMs,
+  );
+
+  if (deps.io) {
+    deps.io
+      .to(roomChannel(roomId))
+      .emit(
+        SOCKET_EVENTS.CHAT_MESSAGE,
+        chatMessagePayloadSchema.parse({ message }),
+      );
+  }
+
+  return chatMessageResponseSchema.parse({ message });
 }

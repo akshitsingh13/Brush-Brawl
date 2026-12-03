@@ -1,9 +1,10 @@
 import { z } from 'zod';
-import { SOCKET_EVENTS } from '../constants/index.js';
+import { CHAT_MESSAGE_MAX_LENGTH, SOCKET_EVENTS } from '../constants/index.js';
 import type { ApiErrorResponse } from './error.js';
 import {
   hostTransferResolutionSchema,
   joinRequestResolutionSchema,
+  lobbyChatMessageSchema,
   pendingHostTransferSchema,
   pendingJoinRequestSchema,
   playerStateSchema,
@@ -130,6 +131,26 @@ export type RoomHostTransferExpiredPayload = z.infer<
   typeof roomHostTransferExpiredPayloadSchema
 >;
 
+export const chatSendPayloadSchema = z.object({
+  roomId: z.string().min(1),
+  text: z
+    .string()
+    .trim()
+    .min(1, 'Message cannot be empty.')
+    .max(
+      CHAT_MESSAGE_MAX_LENGTH,
+      `Message must be at most ${CHAT_MESSAGE_MAX_LENGTH} characters.`,
+    ),
+});
+
+export type ChatSendPayload = z.infer<typeof chatSendPayloadSchema>;
+
+export const chatMessagePayloadSchema = z.object({
+  message: lobbyChatMessageSchema,
+});
+
+export type ChatMessagePayload = z.infer<typeof chatMessagePayloadSchema>;
+
 export type SocketAck<T = void> =
   | (T extends void ? { ok: true } : { ok: true; data: T })
   | ({ ok: false } & ApiErrorResponse);
@@ -147,6 +168,10 @@ export interface ClientToServerEvents {
   [SOCKET_EVENTS.PLAYER_READY]: (
     payload: PlayerReadyPayload,
     ack?: (response: SocketAck<PlayerUpdatedPayload>) => void,
+  ) => void;
+  [SOCKET_EVENTS.CHAT_SEND]: (
+    payload: ChatSendPayload,
+    ack?: (response: SocketAck<ChatMessagePayload>) => void,
   ) => void;
 }
 
@@ -182,5 +207,6 @@ export interface ServerToClientEvents {
     payload: RoomHostTransferExpiredPayload,
   ) => void;
   [SOCKET_EVENTS.PLAYER_UPDATED]: (payload: PlayerUpdatedPayload) => void;
+  [SOCKET_EVENTS.CHAT_MESSAGE]: (payload: ChatMessagePayload) => void;
   [SOCKET_EVENTS.ERROR]: (payload: ApiErrorResponse) => void;
 }

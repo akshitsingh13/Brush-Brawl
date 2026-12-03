@@ -1,0 +1,717 @@
+import { randomUUID } from 'node:crypto';
+import {
+  roomClosedPayloadSchema,
+  roomHostTransferCancelledPayloadSchema,
+  roomUpdatedPayloadSchema,
+  SOCKET_EVENTS,
+  type PlayerConnectionStatus,
+  type RoomState,
+} from '@draw-battle/shared';
+import { getPrismaClient } from '../../database/prisma.js';
+import type { PrismaClient } from '../../generated/prisma/client.js';
+import {
+  guestChannel,
+  roomChannel,
+  type TypedSocketServer,
+} from '../../sockets/channels.js';
+import {
+  defaultHostTransferStore,
+  type HostTransferStore,
+} from './hostTransfer.store.js';
+import {
+  defaultJoinRequestStore,
+  LOBBY_INACTIVITY_TTL_MS,
+  type JoinRequestStore,
+} from './joinRequests.store.js';
+import {
+  defaultLobbyChatStore,
+  type LobbyChatStore,
+} from './lobbyChat.store.js';
+import {
+  ACTIVE_MEMBERSHIPS_INCLUDE,
+  lockRoomForUpdate,
+  mapRoomToState,
+} from './room.helpers.js';
+
+export const DISCONNECT_GRACE_TTL_MS = 30_000;
+export const INACTIVITY_SWEEP_INTERVAL_MS = 60_000;
+
+export type RoomLifecyclePrismaClient = Pick<
+  PrismaClient,
+  'room' | 'roomMembership' | '$transaction'
+>;
+
+export interface RoomLifecycleDeps {
+  prisma?: RoomLifecyclePrismaClient;
+  joinRequestStore?: JoinRequestStore;
+  hostTransferStore?: HostTransferStore;
+  lobbyChatStore?: LobbyChatStore;
+  io?: TypedSocketServer;
+  now?: () => Date;
+}
+
+interface GraceEntry {
+  roomId: string;
+  guestId: string;
+  token: string;
+  timer: ReturnType<typeof setTimeout>;
+  expiresAtMs: number;
+}
+
+interface TempHostAssignment {
+  originalHostId: string;
+  tempHostId: string;
+}
+
+function pairKey(roomId: string, guestId: string): string {
+  return `${roomId}:${guestId}`;
+}
+
+/**
+ * Manages guest socket presence, 30-second pre-match disconnect grace periods,
+ * temporary/permanent host transfers on disconnect, and 15-minute lobby inactivity cleanup.
+ */
+export class RoomLifecycleManager {
+  private readonly activeSocketsByGuest = new Map<string, Set<string>>();
+  private readonly disconnectedGuests = new Set<string>();
+  private readonly graceEntries = new Map<string, GraceEntry>();
+  private readonly tempHostByRoom = new Map<string, TempHostAssignment>();
+  private sweepTimer: ReturnType<typeof setInterval> | null = null;
+  private cleanupInFlight = false;
+  private isShuttingDown = false;
+
+  getConnectionStatus(guestId: string): PlayerConnectionStatus {
+    return this.disconnectedGuests.has(guestId) ? 'disconnected' : 'connected';
+  }
+
+  isGuestConnected(guestId: string): boolean {
+    const sockets = this.activeSocketsByGuest.get(guestId);
+    return Boolean(sockets && sockets.size > 0);
+  }
+
+  getGraceCount(): number {
+    return this.graceEntries.size;
+  }
+
+  getTempHostAssignment(roomId: string): TempHostAssignment | null {
+    return this.tempHostByRoom.get(roomId) ?? null;
+  }
+
+  clearTempHost(roomId: string): void {
+    this.tempHostByRoom.delete(roomId);
+  }
+
+  clearRoomState(roomId: string, guestId?: string): void {
+    if (guestId !== undefined) {
+      const key = pairKey(roomId, guestId);
+      const entry = this.graceEntries.get(key);
+      if (entry) {
+        clearTimeout(entry.timer);
+        this.graceEntries.delete(key);
+      }
+      const temp = this.tempHostByRoom.get(roomId);
+      if (
+        temp &&
+        (temp.originalHostId === guestId || temp.tempHostId === guestId)
+      ) {
+        this.tempHostByRoom.delete(roomId);
+      }
+      return;
+    }
+
+    for (const [key, entry] of this.graceEntries.entries()) {
+      if (entry.roomId === roomId) {
+        clearTimeout(entry.timer);
+        this.graceEntries.delete(key);
+      }
+    }
+    this.tempHostByRoom.delete(roomId);
+  }
+
+  /**
+   * Registers a newly authenticated socket for a guest, cancels any pending grace timers,
+   * restores authorized room channels, and restores temporary host ownership if applicable.
+   */
+  async handleSocketConnected(
+    guestId: string,
+    socketId: string,
+    joinRoomChannel: (channel: string) => Promise<void> | void,
+    deps: RoomLifecycleDeps = {},
+  ): Promise<void> {
+    this.isShuttingDown = false;
+
+    let socketIds = this.activeSocketsByGuest.get(guestId);
+    if (!socketIds) {
+      socketIds = new Set<string>();
+      this.activeSocketsByGuest.set(guestId, socketIds);
+    }
+    socketIds.add(socketId);
+
+    const wasDisconnected = this.disconnectedGuests.delete(guestId);
+
+    for (const [key, entry] of this.graceEntries.entries()) {
+      if (entry.guestId === guestId) {
+        clearTimeout(entry.timer);
+        this.graceEntries.delete(key);
+      }
+    }
+
+    const prisma = deps.prisma ?? this.tryGetPrisma();
+    if (
+      !prisma?.roomMembership ||
+      typeof prisma.roomMembership.findMany !== 'function'
+    ) {
+      return;
+    }
+
+    const memberships = await prisma.roomMembership.findMany({
+      where: {
+        guestId,
+        leftAt: null,
+        room: { closedAt: null },
+      },
+      select: {
+        roomId: true,
+        room: {
+          select: { status: true },
+        },
+      },
+    });
+
+    for (const membership of memberships) {
+      await joinRoomChannel(roomChannel(membership.roomId));
+    }
+
+    if (!wasDisconnected) {
+      return;
+    }
+
+    for (const membership of memberships) {
+      if (membership.room && membership.room.status !== 'LOBBY') {
+        continue;
+      }
+
+      const updatedState = await this.restoreHostOrFetchRoomState(
+        membership.roomId,
+        guestId,
+        prisma,
+      );
+      if (updatedState && deps.io) {
+        deps.io
+          .to(roomChannel(membership.roomId))
+          .emit(
+            SOCKET_EVENTS.ROOM_UPDATED,
+            roomUpdatedPayloadSchema.parse({ room: updatedState }),
+          );
+      }
+    }
+  }
+
+  /**
+   * Handles socket disconnection. Starts a 30-second grace period and temporary host transfer
+   * only when the guest's last active socket disconnects.
+   */
+  async handleSocketDisconnected(
+    guestId: string,
+    socketId: string,
+    deps: RoomLifecycleDeps = {},
+  ): Promise<{ isLastSocket: boolean }> {
+    const socketIds = this.activeSocketsByGuest.get(guestId);
+    if (socketIds) {
+      socketIds.delete(socketId);
+      if (socketIds.size > 0) {
+        return { isLastSocket: false };
+      }
+      this.activeSocketsByGuest.delete(guestId);
+    }
+
+    this.disconnectedGuests.add(guestId);
+
+    const joinRequestStore = deps.joinRequestStore ?? defaultJoinRequestStore;
+    joinRequestStore.cancelRequestsByRequester(guestId);
+
+    const prisma = deps.prisma ?? this.tryGetPrisma();
+    if (
+      this.isShuttingDown ||
+      !prisma?.roomMembership ||
+      typeof prisma.roomMembership.findMany !== 'function'
+    ) {
+      return { isLastSocket: true };
+    }
+
+    const memberships = await prisma.roomMembership.findMany({
+      where: {
+        guestId,
+        leftAt: null,
+        room: {
+          closedAt: null,
+          status: 'LOBBY',
+        },
+      },
+      select: { roomId: true },
+    });
+
+    const nowMs = (deps.now ? deps.now() : new Date()).getTime();
+
+    for (const membership of memberships) {
+      if (this.isShuttingDown || this.isGuestConnected(guestId)) {
+        break;
+      }
+
+      const key = pairKey(membership.roomId, guestId);
+      if (!this.graceEntries.has(key)) {
+        const token = randomUUID();
+        const timer = setTimeout(() => {
+          void this.expireGracePeriod(
+            membership.roomId,
+            guestId,
+            token,
+            deps,
+          ).catch((error) => {
+            console.error(
+              `[lifecycle] error expiring grace for guest ${guestId} in room ${membership.roomId}:`,
+              error,
+            );
+          });
+        }, DISCONNECT_GRACE_TTL_MS);
+        timer.unref?.();
+
+        this.graceEntries.set(key, {
+          roomId: membership.roomId,
+          guestId,
+          token,
+          timer,
+          expiresAtMs: nowMs + DISCONNECT_GRACE_TTL_MS,
+        });
+      }
+
+      const roomState = await this.applyDisconnectAndTempHost(
+        membership.roomId,
+        guestId,
+        prisma,
+      );
+      if (roomState && deps.io) {
+        deps.io
+          .to(roomChannel(membership.roomId))
+          .emit(
+            SOCKET_EVENTS.ROOM_UPDATED,
+            roomUpdatedPayloadSchema.parse({ room: roomState }),
+          );
+      }
+    }
+
+    return { isLastSocket: true };
+  }
+
+  /**
+   * Expires a disconnected player's 30-second grace period if they have not reconnected,
+   * releasing their membership, making any temporary host transfer permanent, or closing the room.
+   */
+  async expireGracePeriod(
+    roomId: string,
+    guestId: string,
+    token: string,
+    deps: RoomLifecycleDeps = {},
+  ): Promise<void> {
+    if (this.isShuttingDown) {
+      return;
+    }
+
+    const key = pairKey(roomId, guestId);
+    const entry = this.graceEntries.get(key);
+    if (!entry || entry.token !== token) {
+      return;
+    }
+
+    clearTimeout(entry.timer);
+    this.graceEntries.delete(key);
+
+    if (
+      this.isGuestConnected(guestId) ||
+      !this.disconnectedGuests.has(guestId)
+    ) {
+      return;
+    }
+
+    const prisma = deps.prisma ?? this.tryGetPrisma();
+    if (!prisma) {
+      return;
+    }
+
+    const joinRequestStore = deps.joinRequestStore ?? defaultJoinRequestStore;
+    const hostTransferStore =
+      deps.hostTransferStore ?? defaultHostTransferStore;
+    const lobbyChatStore = deps.lobbyChatStore ?? defaultLobbyChatStore;
+    const now = deps.now ? deps.now() : new Date();
+
+    const txResult = await prisma.$transaction(async (tx) => {
+      await lockRoomForUpdate(tx, roomId);
+
+      const txRoom = await tx.room.findUnique({
+        where: { id: roomId },
+        include: ACTIVE_MEMBERSHIPS_INCLUDE,
+      });
+
+      if (!txRoom || txRoom.closedAt !== null || txRoom.status !== 'LOBBY') {
+        return null;
+      }
+
+      if (
+        this.isGuestConnected(guestId) ||
+        !this.disconnectedGuests.has(guestId)
+      ) {
+        return null;
+      }
+
+      const targetMembership = txRoom.memberships.find(
+        (m) => m.guestId === guestId,
+      );
+      if (!targetMembership) {
+        return null;
+      }
+
+      await tx.roomMembership.update({
+        where: {
+          roomId_guestId: {
+            roomId,
+            guestId,
+          },
+        },
+        data: {
+          leftAt: now,
+          isReady: false,
+        },
+      });
+
+      const remainingMembers = txRoom.memberships.filter(
+        (m) => m.guestId !== guestId,
+      );
+
+      this.tempHostByRoom.delete(roomId);
+
+      if (remainingMembers.length === 0) {
+        await tx.room.update({
+          where: { id: roomId },
+          data: {
+            closedAt: now,
+            lastActivityAt: now,
+          },
+        });
+        return { closed: true as const, room: null };
+      }
+
+      const nextHostId =
+        txRoom.hostId === guestId
+          ? remainingMembers[0]!.guestId
+          : txRoom.hostId;
+
+      const updatedRoom = await tx.room.update({
+        where: { id: roomId },
+        data: {
+          hostId: nextHostId,
+          lastActivityAt: now,
+        },
+        include: ACTIVE_MEMBERSHIPS_INCLUDE,
+      });
+
+      return {
+        closed: false as const,
+        room: mapRoomToState(updatedRoom, (id) => this.getConnectionStatus(id)),
+      };
+    });
+
+    if (!txResult) {
+      return;
+    }
+
+    const cancelledTransfer = hostTransferStore.cancelTransferByRoom(roomId);
+    if (cancelledTransfer && deps.io) {
+      deps.io.to(roomChannel(roomId)).emit(
+        SOCKET_EVENTS.ROOM_HOST_TRANSFER_CANCELLED,
+        roomHostTransferCancelledPayloadSchema.parse({
+          hostTransfer: cancelledTransfer,
+        }),
+      );
+    }
+
+    if (txResult.closed) {
+      joinRequestStore.cancelRequestsByRoom(roomId);
+      lobbyChatStore.clearRoom(roomId);
+      if (deps.io) {
+        deps.io
+          .to(roomChannel(roomId))
+          .emit(
+            SOCKET_EVENTS.ROOM_CLOSED,
+            roomClosedPayloadSchema.parse({ roomId, reason: 'empty' }),
+          );
+        await deps.io.in(roomChannel(roomId)).socketsLeave(roomChannel(roomId));
+      }
+      return;
+    }
+
+    if (deps.io) {
+      await deps.io.in(guestChannel(guestId)).socketsLeave(roomChannel(roomId));
+      deps.io
+        .to(roomChannel(roomId))
+        .emit(
+          SOCKET_EVENTS.ROOM_UPDATED,
+          roomUpdatedPayloadSchema.parse({ room: txResult.room }),
+        );
+    }
+  }
+
+  /**
+   * Queries PostgreSQL for LOBBY rooms inactive for at least 15 minutes and closes them
+   * transactionally under lock, revalidating Room.lastActivityAt inside the transaction.
+   */
+  async cleanupInactiveLobbies(
+    deps: RoomLifecycleDeps = {},
+  ): Promise<string[]> {
+    if (this.cleanupInFlight || this.isShuttingDown) {
+      return [];
+    }
+
+    const prisma = deps.prisma ?? this.tryGetPrisma();
+    if (!prisma) {
+      return [];
+    }
+
+    this.cleanupInFlight = true;
+    const closedRoomIds: string[] = [];
+
+    try {
+      const now = deps.now ? deps.now() : new Date();
+      const cutoff = new Date(now.getTime() - LOBBY_INACTIVITY_TTL_MS);
+
+      const candidates = await prisma.room.findMany({
+        where: {
+          closedAt: null,
+          status: 'LOBBY',
+          lastActivityAt: { lte: cutoff },
+        },
+        select: { id: true },
+      });
+
+      const joinRequestStore = deps.joinRequestStore ?? defaultJoinRequestStore;
+      const hostTransferStore =
+        deps.hostTransferStore ?? defaultHostTransferStore;
+      const lobbyChatStore = deps.lobbyChatStore ?? defaultLobbyChatStore;
+
+      for (const candidate of candidates) {
+        if (this.isShuttingDown) {
+          break;
+        }
+
+        const closed = await prisma.$transaction(async (tx) => {
+          await lockRoomForUpdate(tx, candidate.id);
+
+          const txRoom = await tx.room.findUnique({
+            where: { id: candidate.id },
+            select: {
+              id: true,
+              status: true,
+              closedAt: true,
+              lastActivityAt: true,
+            },
+          });
+
+          if (
+            !txRoom ||
+            txRoom.closedAt !== null ||
+            txRoom.status !== 'LOBBY' ||
+            txRoom.lastActivityAt.getTime() > cutoff.getTime()
+          ) {
+            return false;
+          }
+
+          await tx.room.update({
+            where: { id: candidate.id },
+            data: { closedAt: now },
+          });
+
+          return true;
+        });
+
+        if (!closed) {
+          continue;
+        }
+
+        closedRoomIds.push(candidate.id);
+        this.clearRoomState(candidate.id);
+        joinRequestStore.cancelRequestsByRoom(candidate.id);
+        lobbyChatStore.clearRoom(candidate.id);
+        const cancelledTransfer = hostTransferStore.cancelTransferByRoom(
+          candidate.id,
+        );
+
+        if (deps.io) {
+          if (cancelledTransfer) {
+            deps.io.to(roomChannel(candidate.id)).emit(
+              SOCKET_EVENTS.ROOM_HOST_TRANSFER_CANCELLED,
+              roomHostTransferCancelledPayloadSchema.parse({
+                hostTransfer: cancelledTransfer,
+              }),
+            );
+          }
+
+          deps.io.to(roomChannel(candidate.id)).emit(
+            SOCKET_EVENTS.ROOM_CLOSED,
+            roomClosedPayloadSchema.parse({
+              roomId: candidate.id,
+              reason: 'inactive',
+            }),
+          );
+          await deps.io
+            .in(roomChannel(candidate.id))
+            .socketsLeave(roomChannel(candidate.id));
+        }
+      }
+
+      return closedRoomIds;
+    } finally {
+      this.cleanupInFlight = false;
+    }
+  }
+
+  /**
+   * Starts periodic 15-minute lobby inactivity sweeps and runs an initial sweep
+   * to discover expired lobbies after a server restart.
+   */
+  startInactivitySweep(
+    deps: RoomLifecycleDeps = {},
+    intervalMs: number = INACTIVITY_SWEEP_INTERVAL_MS,
+  ): void {
+    this.isShuttingDown = false;
+    if (this.sweepTimer) {
+      return;
+    }
+
+    void this.cleanupInactiveLobbies(deps).catch((error) => {
+      console.error('[lifecycle] initial inactivity sweep failed:', error);
+    });
+
+    this.sweepTimer = setInterval(() => {
+      void this.cleanupInactiveLobbies(deps).catch((error) => {
+        console.error('[lifecycle] inactivity sweep failed:', error);
+      });
+    }, intervalMs);
+    this.sweepTimer.unref?.();
+  }
+
+  clearAll(): void {
+    this.isShuttingDown = true;
+    if (this.sweepTimer) {
+      clearInterval(this.sweepTimer);
+      this.sweepTimer = null;
+    }
+    for (const entry of this.graceEntries.values()) {
+      clearTimeout(entry.timer);
+    }
+    this.graceEntries.clear();
+    this.tempHostByRoom.clear();
+    this.activeSocketsByGuest.clear();
+    this.disconnectedGuests.clear();
+  }
+
+  private async applyDisconnectAndTempHost(
+    roomId: string,
+    guestId: string,
+    prisma: RoomLifecyclePrismaClient,
+  ): Promise<RoomState | null> {
+    return prisma.$transaction(async (tx) => {
+      await lockRoomForUpdate(tx, roomId);
+
+      const txRoom = await tx.room.findUnique({
+        where: { id: roomId },
+        include: ACTIVE_MEMBERSHIPS_INCLUDE,
+      });
+
+      if (!txRoom || txRoom.closedAt !== null || txRoom.status !== 'LOBBY') {
+        return null;
+      }
+
+      const isActiveMember = txRoom.memberships.some(
+        (m) => m.guestId === guestId,
+      );
+      if (!isActiveMember || !this.disconnectedGuests.has(guestId)) {
+        return null;
+      }
+
+      if (txRoom.hostId === guestId) {
+        const connectedOther = txRoom.memberships.find(
+          (m) =>
+            m.guestId !== guestId && !this.disconnectedGuests.has(m.guestId),
+        );
+        if (connectedOther) {
+          this.tempHostByRoom.set(roomId, {
+            originalHostId: guestId,
+            tempHostId: connectedOther.guestId,
+          });
+          const updatedRoom = await tx.room.update({
+            where: { id: roomId },
+            data: { hostId: connectedOther.guestId },
+            include: ACTIVE_MEMBERSHIPS_INCLUDE,
+          });
+          return mapRoomToState(updatedRoom, (id) =>
+            this.getConnectionStatus(id),
+          );
+        }
+      }
+
+      return mapRoomToState(txRoom, (id) => this.getConnectionStatus(id));
+    });
+  }
+
+  private async restoreHostOrFetchRoomState(
+    roomId: string,
+    guestId: string,
+    prisma: RoomLifecyclePrismaClient,
+  ): Promise<RoomState | null> {
+    return prisma.$transaction(async (tx) => {
+      await lockRoomForUpdate(tx, roomId);
+
+      const txRoom = await tx.room.findUnique({
+        where: { id: roomId },
+        include: ACTIVE_MEMBERSHIPS_INCLUDE,
+      });
+
+      if (!txRoom || txRoom.closedAt !== null || txRoom.status !== 'LOBBY') {
+        return null;
+      }
+
+      const isActiveMember = txRoom.memberships.some(
+        (m) => m.guestId === guestId,
+      );
+      if (!isActiveMember) {
+        return null;
+      }
+
+      const temp = this.tempHostByRoom.get(roomId);
+      if (temp && temp.originalHostId === guestId) {
+        this.tempHostByRoom.delete(roomId);
+        if (txRoom.hostId === temp.tempHostId) {
+          const updatedRoom = await tx.room.update({
+            where: { id: roomId },
+            data: { hostId: guestId },
+            include: ACTIVE_MEMBERSHIPS_INCLUDE,
+          });
+          return mapRoomToState(updatedRoom, (id) =>
+            this.getConnectionStatus(id),
+          );
+        }
+      }
+
+      return mapRoomToState(txRoom, (id) => this.getConnectionStatus(id));
+    });
+  }
+
+  private tryGetPrisma(): RoomLifecyclePrismaClient | null {
+    try {
+      return getPrismaClient();
+    } catch {
+      return null;
+    }
+  }
+}
+
+export const defaultRoomLifecycleManager = new RoomLifecycleManager();

@@ -23,6 +23,24 @@ export const DIFFICULTIES = ['easy', 'medium', 'hard'] as const;
 export const ROUND_COUNTS = [3, 5] as const;
 export const ROUND_DURATION_MIN_SECONDS = 30;
 export const ROUND_DURATION_MAX_SECONDS = 300;
+export const CHAT_MESSAGE_MAX_LENGTH = 200;
+export const CHAT_RATE_LIMIT_MS = 3_000;
+export const REPORT_REASONS = [
+  'harassment',
+  'inappropriate_content',
+  'spam',
+  'other',
+] as const;
+export const REPORT_CONTEXT_WINDOW = 3;
+export const REPORT_RETENTION_DAYS = 30;
+
+export const LOGICAL_CANVAS_WIDTH = 1200;
+export const LOGICAL_CANVAS_HEIGHT = 900;
+export const LOGICAL_CANVAS_ASPECT_RATIO = 4 / 3;
+export const MAX_CANVAS_DPR = 2;
+export const DEFAULT_CANVAS_BACKGROUND = '#ffffff';
+export const DEFAULT_BRUSH_COLOR = '#242238';
+export const DEFAULT_BRUSH_SIZE = 6;
 
 export const MATCH_STATUSES = [
   'LOBBY',
@@ -55,5 +73,7 @@ export const SOCKET_EVENTS = {
   ROOM_HOST_TRANSFER_EXPIRED: 'room:host_transfer_expired',
   PLAYER_READY: 'player:ready',
   PLAYER_UPDATED: 'player:updated',
+  CHAT_SEND: 'chat:send',
+  CHAT_MESSAGE: 'chat:message',
   ERROR: 'error',
 } as const;
