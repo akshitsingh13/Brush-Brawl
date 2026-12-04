@@ -6,7 +6,9 @@ import {
   DEFAULT_SHAPE_MODE,
   DEFAULT_SHAPE_THICKNESS,
   MAX_DRAWING_OPERATION_POINTS,
+  type DrawingCommandOperation,
   type DrawingOperation,
+  type StoredDrawableEntry,
 } from '@draw-battle/shared';
 import {
   clampBrushOpacity,
@@ -53,6 +55,20 @@ export interface PointerSample {
   readonly clientY: number;
 }
 
+export interface CommittedDrawingCommand {
+  readonly clientOperationId: string;
+  readonly operation: DrawingCommandOperation;
+}
+
+let fallbackOpIdCounter = 0;
+
+function generateClientOperationId(): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  return `op_${Date.now()}_${fallbackOpIdCounter++}`;
+}
+
 /**
  * Framework-independent drawing engine built on top of CanvasSurface.
  *
@@ -77,12 +93,17 @@ export class DrawingEngine {
   private lastNotifiedViewport: ViewportTransform = { ...DEFAULT_VIEWPORT };
   private readonly gridListeners = new Set<(visible: boolean) => void>();
   private lastNotifiedGridVisible = false;
+  private readonly commandListeners = new Set<
+    (command: CommittedDrawingCommand) => void
+  >();
 
   private activePointerId: number | null = null;
   private activeStrokeStyle: BrushStyle | null = null;
   private pendingBeforeSnapshot: ImageData | null = null;
   private committedOperations: DrawingOperation[] = [];
   private undoneOperations: DrawingOperation[] = [];
+  private committedEntries: StoredDrawableEntry[] = [];
+  private undoneEntries: StoredDrawableEntry[] = [];
   private nextSequence = 0;
   private points: LogicalPoint[] = [];
   private lastLivePoint: LogicalPoint | null = null;
@@ -335,6 +356,12 @@ export class DrawingEngine {
     const ordered = replayDrawingOperations(this.surface, rawOperations);
     this.committedOperations = [...ordered];
     this.undoneOperations = [];
+    this.committedEntries = ordered.map((operation) => ({
+      clientOperationId: generateClientOperationId(),
+      sequence: operation.sequence,
+      operation,
+    }));
+    this.undoneEntries = [];
     const maxSeq = ordered.reduce(
       (max, op) => (op.sequence > max ? op.sequence : max),
       -1,
@@ -343,6 +370,21 @@ export class DrawingEngine {
     this.history.clearAll();
     this.notifyHistoryListeners();
     return ordered;
+  }
+
+  subscribeCommands(
+    listener: (command: CommittedDrawingCommand) => void,
+  ): () => void {
+    this.commandListeners.add(listener);
+    return () => {
+      this.commandListeners.delete(listener);
+    };
+  }
+
+  private notifyCommandListeners(command: CommittedDrawingCommand): void {
+    for (const listener of this.commandListeners) {
+      listener(command);
+    }
   }
 
   subscribeHistory(
@@ -616,7 +658,7 @@ export class DrawingEngine {
 
     const { width, height } = this.surface.getLogicalDimensions();
     if (isShapeTool(style.tool) && this.shapeStart && this.shapeEnd) {
-      this.committedOperations.push({
+      const op: DrawingOperation = {
         type: 'shape',
         sequence: this.nextSequence++,
         tool: style.tool,
@@ -627,8 +669,17 @@ export class DrawingEngine {
         shapeThickness: style.shapeThickness,
         start: logicalToNormalized(this.shapeStart, width, height),
         end: logicalToNormalized(this.shapeEnd, width, height),
+      };
+      const clientOperationId = generateClientOperationId();
+      this.committedOperations.push(op);
+      this.committedEntries.push({
+        clientOperationId,
+        sequence: op.sequence,
+        operation: op,
       });
       this.undoneOperations = [];
+      this.undoneEntries = [];
+      this.notifyCommandListeners({ clientOperationId, operation: op });
     } else if (
       (style.tool === 'brush' || style.tool === 'eraser') &&
       this.points.length > 0
@@ -637,7 +688,7 @@ export class DrawingEngine {
         this.points,
         MAX_DRAWING_OPERATION_POINTS,
       );
-      this.committedOperations.push({
+      const op: DrawingOperation = {
         type: 'stroke',
         sequence: this.nextSequence++,
         tool: style.tool,
@@ -645,8 +696,17 @@ export class DrawingEngine {
         size: style.size,
         opacity: style.opacity,
         points: boundedPoints.map((p) => logicalToNormalized(p, width, height)),
+      };
+      const clientOperationId = generateClientOperationId();
+      this.committedOperations.push(op);
+      this.committedEntries.push({
+        clientOperationId,
+        sequence: op.sequence,
+        operation: op,
       });
       this.undoneOperations = [];
+      this.undoneEntries = [];
+      this.notifyCommandListeners({ clientOperationId, operation: op });
     }
 
     this.activePointerId = null;
@@ -712,6 +772,18 @@ export class DrawingEngine {
     if (undoneOp) {
       this.undoneOperations.push(undoneOp);
     }
+    const undoneEntry = this.committedEntries.pop();
+    if (undoneEntry) {
+      this.undoneEntries.push(undoneEntry);
+      this.notifyCommandListeners({
+        clientOperationId: generateClientOperationId(),
+        operation: {
+          type: 'undo',
+          sequence: 0,
+          targetClientOperationId: undoneEntry.clientOperationId,
+        },
+      });
+    }
     this.notifyHistoryListeners();
     return true;
   }
@@ -737,6 +809,18 @@ export class DrawingEngine {
     if (redoneOp) {
       this.committedOperations.push(redoneOp);
     }
+    const redoneEntry = this.undoneEntries.pop();
+    if (redoneEntry) {
+      this.committedEntries.push(redoneEntry);
+      this.notifyCommandListeners({
+        clientOperationId: generateClientOperationId(),
+        operation: {
+          type: 'redo',
+          sequence: 0,
+          targetClientOperationId: redoneEntry.clientOperationId,
+        },
+      });
+    }
     this.notifyHistoryListeners();
     return true;
   }
@@ -753,15 +837,24 @@ export class DrawingEngine {
       return false;
     }
     this.history.push(before);
-    this.committedOperations.push({
+    const op: DrawingOperation = {
       type: 'clear',
       sequence: this.nextSequence++,
+    };
+    const clientOperationId = generateClientOperationId();
+    this.committedOperations.push(op);
+    this.committedEntries.push({
+      clientOperationId,
+      sequence: op.sequence,
+      operation: op,
     });
     this.undoneOperations = [];
+    this.undoneEntries = [];
     this.surface.clearPreview();
     this.surface.clearArtwork();
     this.surface.render();
     this.notifyHistoryListeners();
+    this.notifyCommandListeners({ clientOperationId, operation: op });
     return true;
   }
 
@@ -770,9 +863,12 @@ export class DrawingEngine {
     this.history.clearAll();
     this.committedOperations = [];
     this.undoneOperations = [];
+    this.committedEntries = [];
+    this.undoneEntries = [];
     this.historyListeners.clear();
     this.viewportListeners.clear();
     this.gridListeners.clear();
+    this.commandListeners.clear();
     this.destroyed = true;
     this.surface.destroy();
   }

@@ -1,0 +1,770 @@
+import {
+  DRAWING_SYNC_INTERVAL_MS,
+  drawingBatchAckSchema,
+  drawingBatchPayloadSchema,
+  MAX_DRAWING_BATCH_BYTES,
+  MAX_DRAWING_BATCH_SIZE,
+  MAX_DRAWING_COMMANDS_PER_ROUND,
+  SOCKET_EVENTS,
+  type ApiErrorCode,
+  type ClientToServerEvents,
+  type DrawingBatchAck,
+  type DrawingBatchItem,
+  type DrawingBatchPayload,
+  type ServerToClientEvents,
+  type SocketAck,
+} from '@draw-battle/shared';
+import type { Socket } from 'socket.io-client';
+import type {
+  CommittedDrawingCommand,
+  DrawingEngine,
+} from '../canvas/DrawingEngine';
+
+export type DrawingSyncStatus =
+  'idle' | 'syncing' | 'disconnected' | 'error' | 'locked';
+
+export interface DrawingSyncState {
+  readonly status: DrawingSyncStatus;
+  readonly pendingCount: number;
+  readonly lastKnownSequence: number;
+  readonly lastError: string | null;
+}
+
+export interface DrawingRoundContext {
+  readonly roomId: string;
+  readonly roundId: string;
+}
+
+export type DrawingSyncSocket = Pick<
+  Socket<ServerToClientEvents, ClientToServerEvents>,
+  'connected' | 'emit'
+>;
+
+export interface DrawingSyncControllerOptions {
+  socket: DrawingSyncSocket | null;
+  roomId?: string | null;
+  roundId?: string | null;
+  batchDelayMs?: number;
+  ackTimeoutMs?: number;
+  syncIntervalMs?: number;
+  baseRetryDelayMs?: number;
+  maxRetryDelayMs?: number;
+}
+
+interface OutboxEntry {
+  readonly clientOperationId: string;
+  readonly operation: CommittedDrawingCommand['operation'];
+  status: 'pending' | 'inFlight';
+}
+
+interface RoundOutboxState {
+  readonly roomId: string;
+  readonly roundId: string;
+  outbox: OutboxEntry[];
+  readonly pendingIds: Set<string>;
+  readonly acknowledgedIds: Map<string, number>;
+  inFlightIds: Set<string> | null;
+  totalEnqueuedCount: number;
+  lastKnownSequence: number;
+  retryAttempt: number;
+  locked: boolean;
+  status: DrawingSyncStatus;
+  lastError: string | null;
+  epoch: number;
+}
+
+const PERMANENT_ERROR_CODES = new Set<ApiErrorCode>([
+  'VALIDATION_ERROR',
+  'UNAUTHORIZED',
+  'FORBIDDEN',
+  'NOT_FOUND',
+  'CONFLICT',
+]);
+
+const textEncoder = new TextEncoder();
+
+function serializedByteLength(value: unknown): number {
+  return textEncoder.encode(JSON.stringify(value)).length;
+}
+
+function roundKey(roomId: string, roundId: string): string {
+  return `${roomId}:${roundId}`;
+}
+
+function createRoundOutboxState(
+  roomId: string,
+  roundId: string,
+): RoundOutboxState {
+  return {
+    roomId,
+    roundId,
+    outbox: [],
+    pendingIds: new Set(),
+    acknowledgedIds: new Map(),
+    inFlightIds: null,
+    totalEnqueuedCount: 0,
+    lastKnownSequence: -1,
+    retryAttempt: 0,
+    locked: false,
+    status: 'idle',
+    lastError: null,
+    epoch: 0,
+  };
+}
+
+/**
+ * Framework-independent client drawing synchronization coordinator.
+ * Maintains per-round isolated in-memory outboxes so unacknowledged commands are
+ * never silently discarded across round switches, socket replacements, or hook cleanup.
+ */
+export class DrawingSyncController {
+  private socket: DrawingSyncSocket | null;
+  private readonly batchDelayMs: number;
+  private readonly ackTimeoutMs: number;
+  private readonly syncIntervalMs: number;
+  private readonly baseRetryDelayMs: number;
+  private readonly maxRetryDelayMs: number;
+
+  private activeRoomId: string | null = null;
+  private activeRoundId: string | null = null;
+  private readonly rounds = new Map<string, RoundOutboxState>();
+  private socketEpoch = 0;
+  private stopped = false;
+
+  private batchTimer: ReturnType<typeof setTimeout> | null = null;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private ackTimer: ReturnType<typeof setTimeout> | null = null;
+  private periodicTimer: ReturnType<typeof setInterval> | null = null;
+
+  private detachEngine: (() => void) | null = null;
+  private readonly stateListeners = new Set<
+    (state: DrawingSyncState) => void
+  >();
+
+  constructor(options: DrawingSyncControllerOptions) {
+    this.socket = options.socket;
+    this.batchDelayMs = options.batchDelayMs ?? 250;
+    this.ackTimeoutMs = options.ackTimeoutMs ?? 5_000;
+    this.syncIntervalMs = options.syncIntervalMs ?? DRAWING_SYNC_INTERVAL_MS;
+    this.baseRetryDelayMs = options.baseRetryDelayMs ?? 500;
+    this.maxRetryDelayMs = options.maxRetryDelayMs ?? 10_000;
+
+    if (options.roomId && options.roundId) {
+      this.activeRoomId = options.roomId;
+      this.activeRoundId = options.roundId;
+      this.getOrCreateRound(options.roomId, options.roundId);
+      this.startPeriodicSync();
+    }
+  }
+
+  private getOrCreateRound(roomId: string, roundId: string): RoundOutboxState {
+    const key = roundKey(roomId, roundId);
+    let state = this.rounds.get(key);
+    if (!state) {
+      state = createRoundOutboxState(roomId, roundId);
+      this.rounds.set(key, state);
+    }
+    return state;
+  }
+
+  private getActiveRound(): RoundOutboxState | null {
+    if (!this.activeRoomId || !this.activeRoundId) {
+      return null;
+    }
+    return this.getOrCreateRound(this.activeRoomId, this.activeRoundId);
+  }
+
+  getState(): DrawingSyncState {
+    const active = this.getActiveRound();
+    if (!active) {
+      return {
+        status: 'idle',
+        pendingCount: 0,
+        lastKnownSequence: -1,
+        lastError: null,
+      };
+    }
+    return {
+      status: active.status,
+      pendingCount: active.outbox.length,
+      lastKnownSequence: active.lastKnownSequence,
+      lastError: active.lastError,
+    };
+  }
+
+  getPendingCommands(
+    context?: DrawingRoundContext,
+  ): ReadonlyArray<CommittedDrawingCommand> {
+    const target = context
+      ? (this.rounds.get(roundKey(context.roomId, context.roundId)) ?? null)
+      : this.getActiveRound();
+    if (!target) {
+      return [];
+    }
+    return target.outbox.map((entry) => ({
+      clientOperationId: entry.clientOperationId,
+      operation: entry.operation,
+    }));
+  }
+
+  /**
+   * Deliberate, explicit discard for a round's outbox (e.g., once a room closes
+   * or the caller intentionally discards obsolete round state).
+   */
+  discardRoundOutbox(roomId: string, roundId: string): void {
+    const key = roundKey(roomId, roundId);
+    const existing = this.rounds.get(key);
+    if (existing) {
+      existing.epoch++;
+      this.rounds.delete(key);
+    }
+    if (this.activeRoomId === roomId && this.activeRoundId === roundId) {
+      this.clearTimers();
+      this.notifyState();
+    }
+  }
+
+  subscribeState(listener: (state: DrawingSyncState) => void): () => void {
+    this.stateListeners.add(listener);
+    listener(this.getState());
+    return () => {
+      this.stateListeners.delete(listener);
+    };
+  }
+
+  private notifyState(): void {
+    const snapshot = this.getState();
+    for (const listener of this.stateListeners) {
+      listener(snapshot);
+    }
+  }
+
+  attachEngine(engine: DrawingEngine): () => void {
+    this.detachEngine?.();
+    const unsubscribe = engine.subscribeCommands((command) => {
+      this.enqueue(command);
+    });
+    this.detachEngine = unsubscribe;
+    return () => {
+      if (this.detachEngine === unsubscribe) {
+        this.detachEngine = null;
+      }
+      unsubscribe();
+    };
+  }
+
+  /**
+   * Replaces the Socket.IO client reference while preserving all pending commands
+   * across all rounds and resetting any interrupted in-flight markers to pending.
+   */
+  setSocket(nextSocket: DrawingSyncSocket | null): void {
+    if (this.socket === nextSocket) {
+      return;
+    }
+    this.socketEpoch++;
+    this.clearAckTimer();
+    this.clearRetryTimer();
+    const active = this.getActiveRound();
+    if (active) {
+      active.epoch++;
+      this.resetInFlightState(active);
+      if (active.outbox.length > 0 && !active.locked) {
+        active.status = nextSocket?.connected ? 'idle' : 'disconnected';
+      }
+    }
+    this.socket = nextSocket;
+    this.stopped = false;
+    this.notifyState();
+  }
+
+  /**
+   * Switches the active room/round context without discarding unacknowledged
+   * commands from previous rounds. Previous-round in-flight items revert to pending
+   * and are never retried or sent under the new round's context.
+   */
+  setRoundContext(context: DrawingRoundContext | null): void {
+    const nextRoomId = context?.roomId ?? null;
+    const nextRoundId = context?.roundId ?? null;
+    if (
+      this.activeRoomId === nextRoomId &&
+      this.activeRoundId === nextRoundId
+    ) {
+      return;
+    }
+
+    const previous = this.getActiveRound();
+    if (previous) {
+      previous.epoch++;
+      this.resetInFlightState(previous);
+      if (previous.outbox.length > 0 && !previous.locked) {
+        previous.status = 'idle';
+      }
+    }
+
+    this.clearTimers();
+    this.stopPeriodicSync();
+
+    this.activeRoomId = nextRoomId;
+    this.activeRoundId = nextRoundId;
+    this.stopped = false;
+
+    if (nextRoomId && nextRoundId) {
+      this.getOrCreateRound(nextRoomId, nextRoundId);
+      this.startPeriodicSync();
+    }
+    this.notifyState();
+  }
+
+  markLocked(): void {
+    const active = this.getActiveRound();
+    if (!active) {
+      return;
+    }
+    active.locked = true;
+    active.status = 'locked';
+    this.clearBatchAndRetryTimers();
+    this.notifyState();
+  }
+
+  enqueue(command: CommittedDrawingCommand): boolean {
+    if (this.stopped) {
+      return false;
+    }
+    const active = this.getActiveRound();
+    if (!active || active.locked) {
+      return false;
+    }
+    if (
+      active.pendingIds.has(command.clientOperationId) ||
+      active.acknowledgedIds.has(command.clientOperationId)
+    ) {
+      return false;
+    }
+    if (active.totalEnqueuedCount >= MAX_DRAWING_COMMANDS_PER_ROUND) {
+      active.status = 'error';
+      active.lastError =
+        'Maximum drawing command limit reached for this round.';
+      this.notifyState();
+      return false;
+    }
+
+    active.pendingIds.add(command.clientOperationId);
+    active.outbox.push({
+      clientOperationId: command.clientOperationId,
+      operation: command.operation,
+      status: 'pending',
+    });
+    active.totalEnqueuedCount++;
+
+    if (active.outbox.length >= MAX_DRAWING_BATCH_SIZE) {
+      this.clearBatchTimer();
+      this.flush();
+    } else {
+      this.scheduleBatchFlush();
+    }
+
+    this.notifyState();
+    return true;
+  }
+
+  /**
+   * Handles temporary socket disconnection by preserving all pending commands
+   * and resetting in-flight markers so they can be retried on reconnect.
+   */
+  handleDisconnected(): void {
+    this.clearAckTimer();
+    this.clearRetryTimer();
+    const active = this.getActiveRound();
+    if (!active) {
+      return;
+    }
+    active.epoch++;
+    this.resetInFlightState(active);
+    if (active.outbox.length > 0 && !active.locked) {
+      active.status = 'disconnected';
+    }
+    this.notifyState();
+  }
+
+  flush(): boolean {
+    if (this.stopped) {
+      return false;
+    }
+    const active = this.getActiveRound();
+    if (
+      !active ||
+      active.locked ||
+      active.inFlightIds !== null ||
+      active.outbox.length === 0
+    ) {
+      return false;
+    }
+
+    if (!this.socket || !this.socket.connected) {
+      active.status = 'disconnected';
+      this.notifyState();
+      return false;
+    }
+
+    const batchItems = this.buildNextBatch(active);
+    if (!batchItems) {
+      return false;
+    }
+
+    const payloadCandidate: DrawingBatchPayload = {
+      roomId: active.roomId,
+      roundId: active.roundId,
+      operations: batchItems,
+    };
+
+    const validatedPayload =
+      drawingBatchPayloadSchema.safeParse(payloadCandidate);
+    if (!validatedPayload.success) {
+      active.status = 'error';
+      active.lastError = 'Invalid drawing batch payload.';
+      this.notifyState();
+      return false;
+    }
+
+    this.clearBatchTimer();
+    this.clearRetryTimer();
+
+    const sentSocketEpoch = this.socketEpoch;
+    const sentEpoch = active.epoch;
+    const sentIds = new Set(batchItems.map((item) => item.clientOperationId));
+    active.inFlightIds = sentIds;
+    for (const entry of active.outbox) {
+      if (sentIds.has(entry.clientOperationId)) {
+        entry.status = 'inFlight';
+      }
+    }
+    active.status = 'syncing';
+    this.notifyState();
+
+    this.ackTimer = setTimeout(() => {
+      if (
+        this.stopped ||
+        this.socketEpoch !== sentSocketEpoch ||
+        this.getActiveRound() !== active ||
+        active.epoch !== sentEpoch
+      ) {
+        return;
+      }
+      this.handleTransientFailure(
+        active,
+        sentIds,
+        'Drawing synchronization timed out.',
+      );
+    }, this.ackTimeoutMs);
+
+    this.socket.emit(
+      SOCKET_EVENTS.DRAWING_BATCH,
+      validatedPayload.data,
+      (response: SocketAck<DrawingBatchAck>) => {
+        if (
+          this.stopped ||
+          this.socketEpoch !== sentSocketEpoch ||
+          this.getActiveRound() !== active ||
+          active.epoch !== sentEpoch
+        ) {
+          return;
+        }
+        if (active.inFlightIds !== sentIds) {
+          return;
+        }
+        this.handleAckResponse(active, sentIds, response);
+      },
+    );
+
+    return true;
+  }
+
+  private resetInFlightState(round: RoundOutboxState): void {
+    round.inFlightIds = null;
+    for (const entry of round.outbox) {
+      if (entry.status === 'inFlight') {
+        entry.status = 'pending';
+      }
+    }
+  }
+
+  private buildNextBatch(round: RoundOutboxState): DrawingBatchItem[] | null {
+    const items: DrawingBatchItem[] = [];
+    const maxCount = Math.min(MAX_DRAWING_BATCH_SIZE, round.outbox.length);
+
+    for (let i = 0; i < maxCount; i++) {
+      const entry = round.outbox[i]!;
+      const candidateItem: DrawingBatchItem = {
+        clientOperationId: entry.clientOperationId,
+        operation: entry.operation,
+      };
+      const candidatePayload = {
+        roomId: round.roomId,
+        roundId: round.roundId,
+        operations: [...items, candidateItem],
+      };
+
+      if (serializedByteLength(candidatePayload) > MAX_DRAWING_BATCH_BYTES) {
+        if (items.length === 0) {
+          round.status = 'error';
+          round.lastError =
+            'A drawing operation exceeds the maximum batch payload size.';
+          this.notifyState();
+          return null;
+        }
+        break;
+      }
+
+      items.push(candidateItem);
+    }
+
+    return items.length > 0 ? items : null;
+  }
+
+  private handleAckResponse(
+    round: RoundOutboxState,
+    sentIds: Set<string>,
+    response: SocketAck<DrawingBatchAck>,
+  ): void {
+    this.clearAckTimer();
+    round.inFlightIds = null;
+
+    if (
+      !response ||
+      typeof response !== 'object' ||
+      typeof response.ok !== 'boolean'
+    ) {
+      this.handleTransientFailure(
+        round,
+        sentIds,
+        'Malformed drawing acknowledgement.',
+      );
+      return;
+    }
+
+    if (!response.ok) {
+      this.resetInFlightState(round);
+      const code = response.error?.code;
+      const message =
+        response.error?.message ?? 'Drawing synchronization failed.';
+
+      if (code && PERMANENT_ERROR_CODES.has(code)) {
+        if (code === 'CONFLICT') {
+          round.locked = true;
+          round.status = 'locked';
+        } else {
+          round.status = 'error';
+        }
+        round.lastError = message;
+        this.clearBatchAndRetryTimers();
+        this.notifyState();
+        return;
+      }
+
+      this.handleTransientFailure(round, sentIds, message);
+      return;
+    }
+
+    const parsedAck = drawingBatchAckSchema.safeParse(response.data);
+    if (!parsedAck.success) {
+      this.handleTransientFailure(
+        round,
+        sentIds,
+        'Malformed drawing acknowledgement payload.',
+      );
+      return;
+    }
+
+    for (const acked of parsedAck.data.accepted) {
+      if (
+        !sentIds.has(acked.clientOperationId) &&
+        !round.acknowledgedIds.has(acked.clientOperationId)
+      ) {
+        this.handleTransientFailure(
+          round,
+          sentIds,
+          'Inconsistent acknowledgement operation ID.',
+        );
+        return;
+      }
+    }
+
+    const ackedMap = new Map<string, number>();
+    for (const acked of parsedAck.data.accepted) {
+      ackedMap.set(acked.clientOperationId, acked.sequence);
+      round.acknowledgedIds.set(acked.clientOperationId, acked.sequence);
+      round.pendingIds.delete(acked.clientOperationId);
+    }
+
+    round.outbox = round.outbox.filter((entry) => {
+      if (ackedMap.has(entry.clientOperationId)) {
+        return false;
+      }
+      if (sentIds.has(entry.clientOperationId)) {
+        entry.status = 'pending';
+      }
+      return true;
+    });
+
+    if (parsedAck.data.lastAcceptedSequence > round.lastKnownSequence) {
+      round.lastKnownSequence = parsedAck.data.lastAcceptedSequence;
+    }
+
+    round.retryAttempt = 0;
+    round.lastError = null;
+    round.status = 'idle';
+    this.notifyState();
+
+    if (
+      round.outbox.length > 0 &&
+      this.socket?.connected &&
+      !round.locked &&
+      !this.stopped &&
+      this.getActiveRound() === round
+    ) {
+      this.flush();
+    }
+  }
+
+  private handleTransientFailure(
+    round: RoundOutboxState,
+    sentIds: Set<string>,
+    message: string,
+  ): void {
+    this.clearAckTimer();
+    round.inFlightIds = null;
+    for (const entry of round.outbox) {
+      if (sentIds.has(entry.clientOperationId)) {
+        entry.status = 'pending';
+      }
+    }
+    round.lastError = message;
+
+    if (!this.socket || !this.socket.connected) {
+      round.status = 'disconnected';
+      this.notifyState();
+      return;
+    }
+
+    round.status = 'error';
+    const delay = Math.min(
+      this.maxRetryDelayMs,
+      this.baseRetryDelayMs * 2 ** round.retryAttempt,
+    );
+    round.retryAttempt++;
+    this.clearRetryTimer();
+    const retryEpoch = round.epoch;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      if (
+        this.stopped ||
+        this.getActiveRound() !== round ||
+        round.epoch !== retryEpoch
+      ) {
+        return;
+      }
+      this.flush();
+    }, delay);
+    this.notifyState();
+  }
+
+  private scheduleBatchFlush(): void {
+    if (this.batchTimer !== null || this.retryTimer !== null) {
+      return;
+    }
+    this.batchTimer = setTimeout(() => {
+      this.batchTimer = null;
+      this.flush();
+    }, this.batchDelayMs);
+  }
+
+  private startPeriodicSync(): void {
+    if (this.periodicTimer !== null || this.syncIntervalMs <= 0) {
+      return;
+    }
+    this.periodicTimer = setInterval(() => {
+      const active = this.getActiveRound();
+      if (active && active.outbox.length > 0 && active.inFlightIds === null) {
+        this.flush();
+      }
+    }, this.syncIntervalMs);
+  }
+
+  private stopPeriodicSync(): void {
+    if (this.periodicTimer !== null) {
+      clearInterval(this.periodicTimer);
+      this.periodicTimer = null;
+    }
+  }
+
+  private clearBatchTimer(): void {
+    if (this.batchTimer !== null) {
+      clearTimeout(this.batchTimer);
+      this.batchTimer = null;
+    }
+  }
+
+  private clearRetryTimer(): void {
+    if (this.retryTimer !== null) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
+  }
+
+  private clearAckTimer(): void {
+    if (this.ackTimer !== null) {
+      clearTimeout(this.ackTimer);
+      this.ackTimer = null;
+    }
+  }
+
+  private clearBatchAndRetryTimers(): void {
+    this.clearBatchTimer();
+    this.clearRetryTimer();
+  }
+
+  private clearTimers(): void {
+    this.clearBatchAndRetryTimers();
+    this.clearAckTimer();
+  }
+
+  /**
+   * Deliberately reactivates a previously stopped controller while retaining
+   * all preserved pending commands so they can be flushed.
+   */
+  resume(): void {
+    if (!this.stopped) {
+      return;
+    }
+    this.stopped = false;
+    if (this.activeRoomId && this.activeRoundId) {
+      this.startPeriodicSync();
+    }
+    this.notifyState();
+  }
+
+  /**
+   * Stops active timers, unsubscribes listeners/engine, and reverts any in-flight
+   * entries back to pending without silently erasing unacknowledged outbox commands.
+   */
+  stop(): void {
+    this.stopped = true;
+    this.socketEpoch++;
+    this.clearTimers();
+    this.stopPeriodicSync();
+    this.detachEngine?.();
+    this.detachEngine = null;
+    for (const round of this.rounds.values()) {
+      round.epoch++;
+      this.resetInFlightState(round);
+    }
+    this.stateListeners.clear();
+  }
+
+  /**
+   * Explicit lifecycle cleanup alias; preserves unacknowledged outbox commands.
+   */
+  destroy(): void {
+    this.stop();
+  }
+}

@@ -26,6 +26,7 @@ export {
 } from './canvas/coordinates';
 export {
   DrawingEngine,
+  type CommittedDrawingCommand,
   type DrawingEngineOptions,
   type PointerSample,
 } from './canvas/DrawingEngine';
@@ -52,6 +53,18 @@ export {
   type UseCanvasSurfaceOptions,
   type UseCanvasSurfaceResult,
 } from './hooks/useCanvasSurface';
+export {
+  useDrawingSync,
+  type UseDrawingSyncOptions,
+} from './hooks/useDrawingSync';
+export {
+  DrawingSyncController,
+  type DrawingRoundContext,
+  type DrawingSyncControllerOptions,
+  type DrawingSyncSocket,
+  type DrawingSyncState,
+  type DrawingSyncStatus,
+} from './sync/DrawingSyncController';
 export {
   bindDrawingPointerEvents,
   useDrawingEngine,
