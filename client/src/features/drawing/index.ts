@@ -1,0 +1,80 @@
+export {
+  CanvasSurface,
+  type CanvasSurfaceOptions,
+} from './canvas/CanvasSurface';
+export {
+  clampDpr,
+  clampLogicalPoint,
+  clampViewport,
+  clampZoom,
+  computeDisplayMetrics,
+  DEFAULT_VIEWPORT,
+  displayToLogical,
+  logicalToDisplay,
+  logicalToNormalized,
+  logicalToScreenWithViewport,
+  normalizedToLogical,
+  panByDisplayDelta,
+  resampleStrokePoints,
+  screenToLogicalWithViewport,
+  zoomAtPoint,
+  type DisplayMetrics,
+  type DisplayRect,
+  type LogicalDimensions,
+  type LogicalPoint,
+  type ViewportTransform,
+} from './canvas/coordinates';
+export {
+  DrawingEngine,
+  type DrawingEngineOptions,
+  type PointerSample,
+} from './canvas/DrawingEngine';
+export { canvasToPngBlob, downloadBlobAsFile } from './canvas/export';
+export {
+  HistoryManager,
+  type HistoryAvailability,
+} from './canvas/HistoryManager';
+export { replayDrawingOperations } from './canvas/replay';
+export {
+  DrawingCanvas,
+  type DrawingCanvasProps,
+} from './components/DrawingCanvas';
+export {
+  DrawingToolbar,
+  type DrawingToolbarProps,
+} from './components/DrawingToolbar';
+export {
+  DrawingWorkspace,
+  type DrawingWorkspaceProps,
+} from './components/DrawingWorkspace';
+export {
+  useCanvasSurface,
+  type UseCanvasSurfaceOptions,
+  type UseCanvasSurfaceResult,
+} from './hooks/useCanvasSurface';
+export {
+  bindDrawingPointerEvents,
+  useDrawingEngine,
+  type UseDrawingEngineOptions,
+  type UseDrawingEngineResult,
+} from './hooks/useDrawingEngine';
+export {
+  BRUSH_SIZE_SHORTCUT_STEP,
+  handleDrawingShortcutKeyDown,
+  isEditableShortcutTarget,
+  useDrawingShortcuts,
+  type DrawingShortcutOptions,
+  type ShortcutKeyEventLike,
+} from './hooks/useDrawingShortcuts';
+export {
+  clampBrushOpacity,
+  clampBrushSize,
+  clampShapeThickness,
+  normalizeBrushColor,
+  normalizeDrawingTool,
+  normalizeShapeMode,
+  type BrushStyle,
+  type DrawingTool,
+  type ShapeMode,
+} from './tools/brush';
+export { isShapeTool } from './tools/shapes';

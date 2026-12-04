@@ -1,7 +1,23 @@
+import {
+  DEFAULT_BRUSH_COLOR,
+  DEFAULT_BRUSH_OPACITY,
+  DEFAULT_BRUSH_SIZE,
+  DEFAULT_SHAPE_MODE,
+  DEFAULT_SHAPE_THICKNESS,
+  MAX_BRUSH_OPACITY,
+  MAX_BRUSH_SIZE,
+  MIN_BRUSH_OPACITY,
+  MIN_BRUSH_SIZE,
+} from '@draw-battle/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CanvasSurface } from '../src/features/drawing/canvas/CanvasSurface.js';
 import { DrawingEngine } from '../src/features/drawing/canvas/DrawingEngine.js';
 import { bindDrawingPointerEvents } from '../src/features/drawing/hooks/useDrawingEngine.js';
+import {
+  clampBrushOpacity,
+  clampBrushSize,
+  normalizeBrushColor,
+} from '../src/features/drawing/tools/brush.js';
 
 function createMock2dContext() {
   return {
@@ -20,6 +36,8 @@ function createMock2dContext() {
     stroke: vi.fn(),
     fillStyle: '#ffffff',
     strokeStyle: '#242238',
+    globalAlpha: 1,
+    globalCompositeOperation: 'source-over',
     lineWidth: 6,
     lineCap: 'round',
     lineJoin: 'round',
@@ -306,6 +324,131 @@ describe('M2.2 DrawingEngine & Pointer Events', () => {
       clientY: 210,
     });
     expect(engine.isStrokeActive()).toBe(false);
+
+    detach();
+    engine.destroy();
+  });
+
+  it('validates and clamps colour, size, and opacity, and exposes default brush style', () => {
+    expect(normalizeBrushColor('#ABCDEF')).toBe('#abcdef');
+    expect(normalizeBrushColor('#f0A')).toBe('#ff00aa');
+    expect(normalizeBrushColor('not-a-color')).toBe(DEFAULT_BRUSH_COLOR);
+    expect(normalizeBrushColor('rgb(255, 0, 0)')).toBe(DEFAULT_BRUSH_COLOR);
+
+    expect(clampBrushSize(0)).toBe(MIN_BRUSH_SIZE);
+    expect(clampBrushSize(999)).toBe(MAX_BRUSH_SIZE);
+    expect(clampBrushSize(Number.NaN)).toBe(DEFAULT_BRUSH_SIZE);
+
+    expect(clampBrushOpacity(-10)).toBe(MIN_BRUSH_OPACITY);
+    expect(clampBrushOpacity(150)).toBe(MAX_BRUSH_OPACITY);
+    expect(clampBrushOpacity(Number.NaN)).toBe(DEFAULT_BRUSH_OPACITY);
+
+    const { engine, detach, unbind } = setupEngine();
+    expect(engine.getBrushStyle()).toEqual({
+      tool: 'brush',
+      color: DEFAULT_BRUSH_COLOR,
+      size: DEFAULT_BRUSH_SIZE,
+      opacity: DEFAULT_BRUSH_OPACITY,
+      shapeMode: DEFAULT_SHAPE_MODE,
+      shapeThickness: DEFAULT_SHAPE_THICKNESS,
+    });
+
+    const updated = engine.setBrushStyle({
+      color: '#ef4444',
+      size: 20,
+      opacity: 50,
+    });
+    expect(updated).toEqual({
+      tool: 'brush',
+      color: '#ef4444',
+      size: 20,
+      opacity: 50,
+      shapeMode: DEFAULT_SHAPE_MODE,
+      shapeThickness: DEFAULT_SHAPE_THICKNESS,
+    });
+
+    // Invalid updates keep valid fallback or clamp cleanly
+    const clamped = engine.setBrushStyle({
+      color: 'javascript:alert(1)',
+      size: 500,
+      opacity: -20,
+    });
+    expect(clamped).toEqual({
+      tool: 'brush',
+      color: '#ef4444',
+      size: MAX_BRUSH_SIZE,
+      opacity: MIN_BRUSH_OPACITY,
+      shapeMode: DEFAULT_SHAPE_MODE,
+      shapeThickness: DEFAULT_SHAPE_THICKNESS,
+    });
+
+    unbind();
+    detach();
+    engine.destroy();
+  });
+
+  it('applies changed settings only to subsequent strokes, routes semi-transparent strokes through preview, and erases with destination-out', () => {
+    const artwork = createInteractiveMockCanvas(1200, 900);
+    const preview = createInteractiveMockCanvas(1200, 900);
+    const display = createInteractiveMockCanvas(600, 450);
+
+    let createCount = 0;
+    vi.stubGlobal('document', {
+      createElement: vi.fn(() => {
+        createCount += 1;
+        return createCount === 1 ? artwork.canvas : preview.canvas;
+      }),
+    });
+    vi.stubGlobal('window', {
+      devicePixelRatio: 1,
+    });
+
+    const surface = new CanvasSurface();
+    const detach = surface.attach(display.canvas);
+    const engine = new DrawingEngine({ surface });
+
+    // Start stroke with default 100% opacity, then change style mid-stroke -> active stroke stays 100% on artwork
+    engine.beginStroke(1, 200, 150);
+    engine.setBrushStyle({
+      color: '#ef4444',
+      size: 24,
+      opacity: 50,
+    });
+    engine.extendStroke(1, [{ clientX: 300, clientY: 200 }]);
+    engine.endStroke(1);
+
+    expect(artwork.ctx.strokeStyle).toBe(DEFAULT_BRUSH_COLOR);
+    expect(artwork.ctx.lineWidth).toBe(DEFAULT_BRUSH_SIZE);
+    expect(preview.ctx.arc).not.toHaveBeenCalled();
+
+    // Next stroke uses 50% opacity #ef4444 on preview layer and commits at 0.5 alpha
+    engine.beginStroke(2, 200, 150);
+    engine.extendStroke(2, [{ clientX: 350, clientY: 250 }]);
+    expect(preview.ctx.fillStyle).toBe('#ef4444');
+    expect(preview.ctx.lineWidth).toBe(24);
+    expect(preview.ctx.globalAlpha).toBe(1);
+    engine.endStroke(2);
+    expect(artwork.ctx.drawImage).toHaveBeenCalledWith(
+      preview.canvas,
+      0,
+      0,
+      1200,
+      900,
+    );
+
+    // Switch to eraser: uses destination-out and current brush size, then restore to brush
+    engine.setBrushStyle({ tool: 'eraser', size: 18 });
+    engine.beginStroke(3, 250, 200);
+    expect(artwork.ctx.globalCompositeOperation).toBe('destination-out');
+    expect(artwork.ctx.lineWidth).toBe(18);
+    engine.endStroke(3);
+
+    // Subsequent brush stroke renders with source-over
+    engine.setBrushStyle({ tool: 'brush', opacity: 100, color: '#3b82f6' });
+    engine.beginStroke(4, 250, 200);
+    expect(artwork.ctx.globalCompositeOperation).toBe('source-over');
+    expect(artwork.ctx.fillStyle).toBe('#3b82f6');
+    engine.endStroke(4);
 
     detach();
     engine.destroy();

@@ -75,10 +75,12 @@ export function useCanvasSurface(
       syncFromElement();
     };
     window.addEventListener('resize', handleWindowResize);
+    window.addEventListener('orientationchange', handleWindowResize);
 
     return () => {
       resizeObserver?.disconnect();
       window.removeEventListener('resize', handleWindowResize);
+      window.removeEventListener('orientationchange', handleWindowResize);
       detachAttachment?.();
       detach();
       surface.destroy();

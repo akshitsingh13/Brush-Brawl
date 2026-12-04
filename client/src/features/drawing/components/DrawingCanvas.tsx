@@ -1,8 +1,10 @@
+import type { RefObject } from 'react';
 import { useDrawingEngine } from '../hooks/useDrawingEngine';
 
 export interface DrawingCanvasProps {
   ariaLabel?: string;
   className?: string;
+  canvasRef?: RefObject<HTMLCanvasElement | null>;
 }
 
 /**
@@ -12,8 +14,10 @@ export interface DrawingCanvasProps {
 export function DrawingCanvas({
   ariaLabel = 'Drawing canvas',
   className,
+  canvasRef: externalCanvasRef,
 }: DrawingCanvasProps) {
-  const { canvasRef } = useDrawingEngine();
+  const { canvasRef: internalCanvasRef } = useDrawingEngine();
+  const resolvedRef = externalCanvasRef ?? internalCanvasRef;
 
   return (
     <div
@@ -23,7 +27,7 @@ export function DrawingCanvas({
       data-testid="drawing-canvas-frame"
     >
       <canvas
-        ref={canvasRef}
+        ref={resolvedRef}
         className="drawing-canvas"
         aria-label={ariaLabel}
         data-testid="drawing-canvas"

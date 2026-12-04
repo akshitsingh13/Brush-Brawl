@@ -852,6 +852,77 @@ body {
   user-select: none;
 }
 
+.drawing-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.drawing-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  border: 2px solid var(--color-ink);
+  border-radius: var(--radius-lg, 14px);
+  box-shadow: var(--shadow-card);
+}
+
+.drawing-toolbar-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.color-swatches {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.color-swatch {
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 999px;
+  border: 2px solid var(--color-ink);
+  cursor: pointer;
+  padding: 0;
+}
+
+.color-swatch--active {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.color-picker-input {
+  width: 2rem;
+  height: 1.75rem;
+  padding: 0;
+  border: 2px solid var(--color-ink);
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.drawing-toolbar-sliders {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.85rem;
+}
+
+.drawing-slider-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
 @media (max-width: 540px) {
   .chat-form {
     grid-template-columns: minmax(0, 1fr);
