@@ -568,10 +568,13 @@ describe('M3.6 drawing batch, undo/redo, snapshot, and sync contracts', () => {
     expect(
       drawingBatchAckSchema.safeParse({
         lastAcceptedSequence: MAX_DRAWING_BATCH_SIZE,
-        accepted: Array.from({ length: MAX_DRAWING_BATCH_SIZE + 1 }, (_, i) => ({
-          clientOperationId: `op_${i}`,
-          sequence: i,
-        })),
+        accepted: Array.from(
+          { length: MAX_DRAWING_BATCH_SIZE + 1 },
+          (_, i) => ({
+            clientOperationId: `op_${i}`,
+            sequence: i,
+          }),
+        ),
       }).success,
     ).toBe(false);
   });
