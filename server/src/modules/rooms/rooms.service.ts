@@ -74,9 +74,17 @@ import {
   type JoinRequestStore,
 } from './joinRequests.store.js';
 import {
+  defaultDrawingStreamService,
+  type DrawingStreamService,
+} from '../drawing/drawingStream.service.js';
+import {
   defaultLobbyChatStore,
   type LobbyChatStore,
 } from './lobbyChat.store.js';
+import {
+  defaultSocialRateLimitStore,
+  type SocialRateLimitStore,
+} from './social.service.js';
 import { generateRoomCode } from './room.code.js';
 import {
   ACTIVE_MEMBERSHIPS_INCLUDE,
@@ -130,6 +138,8 @@ export interface RoomMutationDeps {
   joinRequestStore?: JoinRequestStore;
   hostTransferStore?: HostTransferStore;
   lobbyChatStore?: LobbyChatStore;
+  socialRateLimitStore?: SocialRateLimitStore;
+  drawingStreamService?: DrawingStreamService;
   lifecycleManager?: RoomLifecycleManager;
   now?: () => Date;
   io?: TypedSocketServer;
@@ -673,6 +683,10 @@ export async function leaveRoom(
   const joinRequestStore = deps.joinRequestStore ?? defaultJoinRequestStore;
   const hostTransferStore = deps.hostTransferStore ?? defaultHostTransferStore;
   const lobbyChatStore = deps.lobbyChatStore ?? defaultLobbyChatStore;
+  const socialRateLimitStore =
+    deps.socialRateLimitStore ?? defaultSocialRateLimitStore;
+  const drawingStreamService =
+    deps.drawingStreamService ?? defaultDrawingStreamService;
   const lifecycleManager = deps.lifecycleManager ?? defaultRoomLifecycleManager;
   const now = deps.now ? deps.now() : new Date();
   const { roomId } = roomIdParamsSchema.parse({ roomId: rawRoomId });
@@ -803,6 +817,8 @@ export async function leaveRoom(
   if (txResult.closed) {
     joinRequestStore.cancelRequestsByRoom(roomId);
     lobbyChatStore.clearRoom(roomId);
+    socialRateLimitStore.clearRoom(roomId);
+    drawingStreamService.clearRoom(roomId);
     if (deps.io && txResult.wasActiveMember) {
       deps.io
         .to(roomChannel(roomId))

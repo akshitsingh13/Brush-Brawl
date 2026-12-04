@@ -25,6 +25,29 @@ export const ROUND_DURATION_MIN_SECONDS = 30;
 export const ROUND_DURATION_MAX_SECONDS = 300;
 export const CHAT_MESSAGE_MAX_LENGTH = 200;
 export const CHAT_RATE_LIMIT_MS = 3_000;
+export const SOCIAL_EVENT_RATE_LIMIT_MS = 1_000;
+export const PRESET_MESSAGE_IDS = [
+  'good_luck',
+  'what_is_that',
+  'im_winning',
+  'wait_till_you_see',
+] as const;
+export type PresetMessageId = (typeof PRESET_MESSAGE_IDS)[number];
+export const PRESET_MESSAGES: Record<PresetMessageId, string> = {
+  good_luck: 'Good luck!',
+  what_is_that: 'What is that? 😂',
+  im_winning: "I'm winning!",
+  wait_till_you_see: 'Wait till you see mine!',
+};
+export const IN_ROUND_ALLOWED_STATUSES = [
+  'ROUND_ACTIVE',
+  'SUDDEN_DEATH',
+] as const;
+export const REACTION_ALLOWED_STATUSES = [
+  'EVALUATING',
+  'ROUND_RESULT',
+  'MATCH_COMPLETED',
+] as const;
 export const PRESET_REACTIONS = ['👏', '🔥', '😂', '😮', '❤️', '🎨'] as const;
 export const MAX_ROUND_SCORE = 100;
 export const REMATCH_STATUSES = [
@@ -122,6 +145,8 @@ export const SOCKET_EVENTS = {
   MATCH_RESULT: 'match:result',
   CHAT_SEND: 'chat:send',
   CHAT_MESSAGE: 'chat:message',
+  PRESET_SEND: 'preset:send',
+  PRESET_MESSAGE: 'preset:message',
   REACTION_SEND: 'reaction:send',
   REACTION_RECEIVED: 'reaction:received',
   REMATCH_REQUEST: 'rematch:request',
@@ -173,9 +198,14 @@ export const SOCKET_EVENT_GROUPS = {
     serverToClient: [SOCKET_EVENTS.ROUND_RESULT, SOCKET_EVENTS.MATCH_RESULT],
   },
   social: {
-    clientToServer: [SOCKET_EVENTS.CHAT_SEND, SOCKET_EVENTS.REACTION_SEND],
+    clientToServer: [
+      SOCKET_EVENTS.CHAT_SEND,
+      SOCKET_EVENTS.PRESET_SEND,
+      SOCKET_EVENTS.REACTION_SEND,
+    ],
     serverToClient: [
       SOCKET_EVENTS.CHAT_MESSAGE,
+      SOCKET_EVENTS.PRESET_MESSAGE,
       SOCKET_EVENTS.REACTION_RECEIVED,
     ],
   },

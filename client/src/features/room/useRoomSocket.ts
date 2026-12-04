@@ -1,6 +1,9 @@
 import {
   SOCKET_EVENTS,
   chatMessagePayloadSchema,
+  playerUpdatedPayloadSchema,
+  presetMessagePayloadSchema,
+  reactionReceivedPayloadSchema,
   roomClosedPayloadSchema,
   roomHostTransferAcceptedPayloadSchema,
   roomHostTransferCancelledPayloadSchema,
@@ -18,6 +21,9 @@ import {
   type LobbyChatMessage,
   type PendingHostTransfer,
   type PendingJoinRequest,
+  type PlayerState,
+  type PresetMessagePayload,
+  type ReactionReceivedPayload,
   type RoomState,
   type ServerToClientEvents,
 } from '@draw-battle/shared';
@@ -69,6 +75,8 @@ export interface UseRoomSocketResult {
   clearOutgoingJoinOutcome: () => void;
   pendingHostTransfer: PendingHostTransfer | null;
   chatMessages: LobbyChatMessage[];
+  presetMessages: PresetMessagePayload[];
+  reactions: ReactionReceivedPayload[];
   isLoadingChat: boolean;
   notice: RoomTransientNotice | null;
   clearNotice: () => void;
@@ -90,9 +98,37 @@ export interface BindRoomSocketHandlers {
   onHostTransferNotice: (notice: RoomTransientNotice) => void;
   onRoomClosed: (notice: RoomTransientNotice) => void;
   onRoomKicked: (notice: RoomTransientNotice) => void;
+  onPlayerUpdated?: (player: PlayerState) => void;
   onChatMessage?: (message: LobbyChatMessage) => void;
+  onPresetMessage?: (message: PresetMessagePayload) => void;
+  onReactionReceived?: (reaction: ReactionReceivedPayload) => void;
   onReconnectRoomSynced?: (roomId: string) => void;
   loadCurrentRoom: () => Promise<RoomState | null>;
+}
+
+/**
+ * Applies a single PlayerState update to the matching player inside RoomState,
+ * preserving all other players and room properties and safely ignoring missing players.
+ */
+export function applyPlayerUpdatedToRoom(
+  room: RoomState | null,
+  player: PlayerState,
+): RoomState | null {
+  if (!room) {
+    return room;
+  }
+  const index = room.players.findIndex(
+    (existing) => existing.guestId === player.guestId,
+  );
+  if (index === -1) {
+    return room;
+  }
+  return {
+    ...room,
+    players: room.players.map((existing, i) =>
+      i === index ? player : existing,
+    ),
+  };
 }
 
 /**
@@ -270,6 +306,27 @@ export function bindRoomSocket(
     }
   };
 
+  const handlePlayerUpdated = (raw: unknown) => {
+    const parsed = playerUpdatedPayloadSchema.safeParse(raw);
+    if (parsed.success && !cancelled) {
+      handlers.onPlayerUpdated?.(parsed.data.player);
+    }
+  };
+
+  const handlePresetMessage = (raw: unknown) => {
+    const parsed = presetMessagePayloadSchema.safeParse(raw);
+    if (parsed.success && !cancelled) {
+      handlers.onPresetMessage?.(parsed.data);
+    }
+  };
+
+  const handleReactionReceived = (raw: unknown) => {
+    const parsed = reactionReceivedPayloadSchema.safeParse(raw);
+    if (parsed.success && !cancelled) {
+      handlers.onReactionReceived?.(parsed.data);
+    }
+  };
+
   socket.on('connect', handleConnect);
   socket.on('disconnect', handleDisconnect);
   socket.on('connect_error', handleConnectError);
@@ -302,7 +359,10 @@ export function bindRoomSocket(
     SOCKET_EVENTS.ROOM_HOST_TRANSFER_EXPIRED,
     handleHostTransferExpired,
   );
+  socket.on(SOCKET_EVENTS.PLAYER_UPDATED, handlePlayerUpdated);
   socket.on(SOCKET_EVENTS.CHAT_MESSAGE, handleChatMessage);
+  socket.on(SOCKET_EVENTS.PRESET_MESSAGE, handlePresetMessage);
+  socket.on(SOCKET_EVENTS.REACTION_RECEIVED, handleReactionReceived);
 
   socket.connect();
 
@@ -340,7 +400,10 @@ export function bindRoomSocket(
       SOCKET_EVENTS.ROOM_HOST_TRANSFER_EXPIRED,
       handleHostTransferExpired,
     );
+    socket.off(SOCKET_EVENTS.PLAYER_UPDATED, handlePlayerUpdated);
     socket.off(SOCKET_EVENTS.CHAT_MESSAGE, handleChatMessage);
+    socket.off(SOCKET_EVENTS.PRESET_MESSAGE, handlePresetMessage);
+    socket.off(SOCKET_EVENTS.REACTION_RECEIVED, handleReactionReceived);
     socket.disconnect();
   };
 }
@@ -372,6 +435,10 @@ export function useRoomSocket(
   const [pendingHostTransfer, setPendingHostTransfer] =
     useState<PendingHostTransfer | null>(null);
   const [chatMessages, setChatMessages] = useState<LobbyChatMessage[]>([]);
+  const [presetMessages, setPresetMessages] = useState<PresetMessagePayload[]>(
+    [],
+  );
+  const [reactions, setReactions] = useState<ReactionReceivedPayload[]>([]);
   const [isLoadingChat, setIsLoadingChat] = useState(false);
   const [notice, setNotice] = useState<RoomTransientNotice | null>(null);
 
@@ -438,6 +505,8 @@ export function useRoomSocket(
       setPendingHostTransfer(null);
       setOutgoingJoinOutcome(null);
       setChatMessages([]);
+      setPresetMessages([]);
+      setReactions([]);
       setNotice(null);
       return;
     }
@@ -448,6 +517,9 @@ export function useRoomSocket(
       onConnectionState: setConnectionState,
       onSocketError: setSocketError,
       onRoomChange: setRoom,
+      onPlayerUpdated: (player) => {
+        setRoom((prev) => applyPlayerUpdatedToRoom(prev, player));
+      },
       onJoinRequested: (next) => {
         setPendingJoinRequests((prev) => {
           const withoutDuplicate = prev.filter(
@@ -485,6 +557,8 @@ export function useRoomSocket(
         setPendingJoinRequests([]);
         setPendingHostTransfer(null);
         setChatMessages([]);
+        setPresetMessages([]);
+        setReactions([]);
         setNotice(nextNotice);
       },
       onRoomKicked: (nextNotice) => {
@@ -492,6 +566,8 @@ export function useRoomSocket(
         setPendingJoinRequests([]);
         setPendingHostTransfer(null);
         setChatMessages([]);
+        setPresetMessages([]);
+        setReactions([]);
         setNotice(nextNotice);
       },
       onChatMessage: (message) => {
@@ -503,6 +579,36 @@ export function useRoomSocket(
             return prev;
           }
           return [...prev, message];
+        });
+      },
+      onPresetMessage: (preset) => {
+        if (preset.roomId !== activeRoomIdRef.current) {
+          return;
+        }
+        setPresetMessages((prev) => {
+          if (prev.some((m) => m.id === preset.id)) {
+            return prev;
+          }
+          return [...prev, preset].slice(-50);
+        });
+      },
+      onReactionReceived: (reaction) => {
+        if (reaction.roomId !== activeRoomIdRef.current) {
+          return;
+        }
+        setReactions((prev) => {
+          const isDuplicate = reaction.id
+            ? prev.some((r) => r.id === reaction.id)
+            : prev.some(
+                (r) =>
+                  r.fromGuestId === reaction.fromGuestId &&
+                  r.emoji === reaction.emoji &&
+                  r.sentAt === reaction.sentAt,
+              );
+          if (isDuplicate) {
+            return prev;
+          }
+          return [...prev, reaction].slice(-50);
         });
       },
       onReconnectRoomSynced: (roomId) => {
@@ -542,6 +648,8 @@ export function useRoomSocket(
     clearOutgoingJoinOutcome,
     pendingHostTransfer,
     chatMessages,
+    presetMessages,
+    reactions,
     isLoadingChat,
     notice,
     clearNotice,

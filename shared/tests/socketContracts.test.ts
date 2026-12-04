@@ -84,10 +84,12 @@ describe('M3.1 shared socket event names and groups', () => {
     ]);
     expect(SOCKET_EVENT_GROUPS.social.clientToServer).toEqual([
       SOCKET_EVENTS.CHAT_SEND,
+      SOCKET_EVENTS.PRESET_SEND,
       SOCKET_EVENTS.REACTION_SEND,
     ]);
     expect(SOCKET_EVENT_GROUPS.social.serverToClient).toEqual([
       SOCKET_EVENTS.CHAT_MESSAGE,
+      SOCKET_EVENTS.PRESET_MESSAGE,
       SOCKET_EVENTS.REACTION_RECEIVED,
     ]);
     expect(SOCKET_EVENT_GROUPS.rematch.clientToServer).toEqual([
@@ -109,6 +111,7 @@ describe('M3.1 shared socket event names and groups', () => {
       SOCKET_EVENTS.DRAWING_SYNC,
       SOCKET_EVENTS.ROUND_SUBMIT,
       SOCKET_EVENTS.CHAT_SEND,
+      SOCKET_EVENTS.PRESET_SEND,
       SOCKET_EVENTS.REACTION_SEND,
       SOCKET_EVENTS.REMATCH_REQUEST,
     ];
@@ -126,12 +129,13 @@ describe('M3.1 shared socket event names and groups', () => {
       SOCKET_EVENTS.ROUND_RESULT,
       SOCKET_EVENTS.MATCH_RESULT,
       SOCKET_EVENTS.CHAT_MESSAGE,
+      SOCKET_EVENTS.PRESET_MESSAGE,
       SOCKET_EVENTS.REACTION_RECEIVED,
       SOCKET_EVENTS.REMATCH_UPDATED,
       SOCKET_EVENTS.ERROR,
     ];
-    expect(clientKeys).toHaveLength(11);
-    expect(serverKeys).toHaveLength(16);
+    expect(clientKeys).toHaveLength(12);
+    expect(serverKeys).toHaveLength(17);
   });
 });
 
@@ -183,6 +187,7 @@ describe('M3.1 socket payload Zod schemas', () => {
       drawingOperationPayloadSchema.safeParse({
         roomId: 'room_1',
         roundId: 'round_1',
+        clientOperationId: 'op_1',
         operation: SAMPLE_OPERATION,
       }).success,
     ).toBe(true);
@@ -276,7 +281,6 @@ describe('M3.1 socket payload Zod schemas', () => {
     expect(
       reactionSendPayloadSchema.safeParse({
         roomId: 'room_1',
-        targetGuestId: 'guest_2',
         emoji: PRESET_REACTIONS[0],
       }).success,
     ).toBe(true);
@@ -284,7 +288,6 @@ describe('M3.1 socket payload Zod schemas', () => {
       reactionReceivedPayloadSchema.safeParse({
         roomId: 'room_1',
         fromGuestId: 'guest_1',
-        targetGuestId: 'guest_2',
         emoji: PRESET_REACTIONS[1],
         sentAt: ISO_NOW,
       }).success,
@@ -327,8 +330,14 @@ describe('M3.1 socket payload Zod schemas', () => {
     expect(
       reactionSendPayloadSchema.safeParse({
         roomId: 'room_1',
-        targetGuestId: 'guest_2',
         emoji: 'not-an-emoji',
+      }).success,
+    ).toBe(false);
+    expect(
+      reactionSendPayloadSchema.safeParse({
+        roomId: 'room_1',
+        targetGuestId: 'guest_2',
+        emoji: PRESET_REACTIONS[0],
       }).success,
     ).toBe(false);
     expect(
@@ -401,6 +410,7 @@ describe('M3.1 socket payload Zod schemas', () => {
       drawingOperationPayloadSchema.safeParse({
         roomId: 'room_1',
         roundId: 'round_1',
+        clientOperationId: 'op_bad',
         operation: {
           ...SAMPLE_OPERATION,
           points: [{ x: 1.5, y: 0.5 }],

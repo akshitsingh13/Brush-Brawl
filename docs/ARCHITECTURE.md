@@ -257,12 +257,13 @@ Every event must be authenticated, schema-validated, rate-limited where appropri
 ### V1 approach
 
 1. Render drawing input locally immediately.
-2. Batch drawing operations before sending them through Socket.IO.
-3. Server validates player identity, room, round, payload size and operation.
-4. Server relays accepted operations to the opponent.
-5. Maintain operation sequence numbers and snapshot versions.
-6. Create periodic snapshots for recovery.
+2. Batch drawing operations before sending them through Socket.IO (M3.6); single-operation protocol is established in M3.5.
+3. Server validates player identity, active room membership, active round, unsubmitted lock, payload size and operation schema.
+4. Server assigns an authoritative monotonic sequence number and stores each accepted operation in the sender's **private per-player drawing stream** keyed by `(roomId, roundId, guestId)`.
+5. **No opponent broadcast during active rounds:** Accepting and storing an operation only updates the sender's private stream (and may acknowledge/sync to the sender's own session). Opponent drawing operations must **never** be relayed to the opponent during `ROUND_ACTIVE` or `SUDDEN_DEATH`.
+6. Maintain operation sequence numbers and periodic server-side snapshots for recovery (M3.6).
 7. At submission, flush pending operations for up to the configured limit, then submit the latest available local drawing as specified by the game rules.
+8. **Reveal only after both submissions are secured:** Both players' drawings are delivered to each other simultaneously only when the round transitions to the reveal/evaluation stage.
 
 Use normalized coordinates between `0` and `1` so drawing operations can be replayed at different canvas sizes.
 

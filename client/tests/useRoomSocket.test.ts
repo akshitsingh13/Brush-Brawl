@@ -1,6 +1,7 @@
 import { SOCKET_EVENTS, type RoomState } from '@draw-battle/shared';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  applyPlayerUpdatedToRoom,
   bindRoomSocket,
   type TypedClientSocket,
 } from '../src/features/room/useRoomSocket.js';
@@ -83,7 +84,10 @@ describe('bindRoomSocket', () => {
     const onHostTransferNotice = vi.fn();
     const onRoomClosed = vi.fn();
     const onRoomKicked = vi.fn();
+    const onPlayerUpdated = vi.fn();
     const onChatMessage = vi.fn();
+    const onPresetMessage = vi.fn();
+    const onReactionReceived = vi.fn();
     const onReconnectRoomSynced = vi.fn();
 
     const cleanup = bindRoomSocket(socket as unknown as TypedClientSocket, {
@@ -99,7 +103,10 @@ describe('bindRoomSocket', () => {
       onHostTransferNotice,
       onRoomClosed,
       onRoomKicked,
+      onPlayerUpdated,
       onChatMessage,
+      onPresetMessage,
+      onReactionReceived,
       onReconnectRoomSynced,
       loadCurrentRoom,
     });
@@ -176,6 +183,43 @@ describe('bindRoomSocket', () => {
     socket.emitLocal(SOCKET_EVENTS.ROOM_UPDATED, { room: { bad: true } });
     expect(onRoomChange).toHaveBeenCalledTimes(2);
 
+    // Valid player:updated delivers player; malformed is ignored
+    const updatedPlayer = {
+      ...sampleRoom.players[0]!,
+      isReady: true,
+    };
+    socket.emitLocal(SOCKET_EVENTS.PLAYER_UPDATED, { player: updatedPlayer });
+    socket.emitLocal(SOCKET_EVENTS.PLAYER_UPDATED, { player: { bad: true } });
+    expect(onPlayerUpdated).toHaveBeenCalledTimes(1);
+    expect(onPlayerUpdated).toHaveBeenCalledWith(updatedPlayer);
+
+    // Valid preset:message and reaction:received deliver; malformed are ignored
+    const validPreset = {
+      id: 'preset_1',
+      roomId: 'room_1',
+      senderGuestId: 'guest_1',
+      senderUsername: 'Host_1',
+      presetId: 'good_luck',
+      text: 'Good luck!',
+      sentAt: '2026-12-03T00:00:00.000Z',
+    };
+    socket.emitLocal(SOCKET_EVENTS.PRESET_MESSAGE, validPreset);
+    socket.emitLocal(SOCKET_EVENTS.PRESET_MESSAGE, { bad: true });
+    expect(onPresetMessage).toHaveBeenCalledTimes(1);
+    expect(onPresetMessage).toHaveBeenCalledWith(validPreset);
+
+    const validReaction = {
+      id: 'react_1',
+      roomId: 'room_1',
+      fromGuestId: 'guest_1',
+      emoji: '👏',
+      sentAt: '2026-12-03T00:00:00.000Z',
+    };
+    socket.emitLocal(SOCKET_EVENTS.REACTION_RECEIVED, validReaction);
+    socket.emitLocal(SOCKET_EVENTS.REACTION_RECEIVED, { emoji: 'invalid' });
+    expect(onReactionReceived).toHaveBeenCalledTimes(1);
+    expect(onReactionReceived).toHaveBeenCalledWith(validReaction);
+
     // Cleanup removes all listeners and disconnects
     cleanup();
     expect(socket.disconnect).toHaveBeenCalledTimes(1);
@@ -183,6 +227,46 @@ describe('bindRoomSocket', () => {
     expect(socket.listenerCount(SOCKET_EVENTS.ROOM_UPDATED)).toBe(0);
     expect(socket.listenerCount(SOCKET_EVENTS.ROOM_CLOSED)).toBe(0);
     expect(socket.listenerCount(SOCKET_EVENTS.ROOM_KICKED)).toBe(0);
+    expect(socket.listenerCount(SOCKET_EVENTS.PLAYER_UPDATED)).toBe(0);
     expect(socket.listenerCount(SOCKET_EVENTS.CHAT_MESSAGE)).toBe(0);
+    expect(socket.listenerCount(SOCKET_EVENTS.PRESET_MESSAGE)).toBe(0);
+    expect(socket.listenerCount(SOCKET_EVENTS.REACTION_RECEIVED)).toBe(0);
+  });
+
+  it('applyPlayerUpdatedToRoom updates only the matching player and handles missing players or null room safely', () => {
+    const twoPlayerRoom: RoomState = {
+      ...sampleRoom,
+      players: [
+        sampleRoom.players[0]!,
+        {
+          guestId: 'guest_2',
+          username: 'Guest_2',
+          avatar: 'pencil',
+          isHost: false,
+          isReady: false,
+          connectionStatus: 'connected',
+          score: 10,
+        },
+      ],
+    };
+
+    const next = applyPlayerUpdatedToRoom(twoPlayerRoom, {
+      ...twoPlayerRoom.players[1]!,
+      isReady: true,
+    });
+    expect(next?.players[0]).toEqual(twoPlayerRoom.players[0]);
+    expect(next?.players[1]?.isReady).toBe(true);
+    expect(next?.settings).toEqual(twoPlayerRoom.settings);
+
+    // Missing player leaves room reference unchanged
+    const missing = applyPlayerUpdatedToRoom(twoPlayerRoom, {
+      ...twoPlayerRoom.players[0]!,
+      guestId: 'unknown_guest',
+    });
+    expect(missing).toBe(twoPlayerRoom);
+
+    expect(
+      applyPlayerUpdatedToRoom(null, twoPlayerRoom.players[0]!),
+    ).toBeNull();
   });
 });

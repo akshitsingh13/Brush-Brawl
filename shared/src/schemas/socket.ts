@@ -3,6 +3,7 @@ import {
   CHAT_MESSAGE_MAX_LENGTH,
   MAX_PLAYERS_PER_ROOM,
   MAX_ROUND_SCORE,
+  PRESET_MESSAGE_IDS,
   PRESET_REACTIONS,
   REMATCH_STATUSES,
   SOCKET_EVENTS,
@@ -12,6 +13,7 @@ import {
   drawingOperationsArraySchema,
 } from './drawing.js';
 import type { ApiErrorResponse } from './error.js';
+import { usernameSchema } from './guest.js';
 import {
   hostTransferResolutionSchema,
   joinRequestResolutionSchema,
@@ -40,6 +42,7 @@ export const roomJoinPayloadSchema = z.object({
 export type RoomJoinPayload = z.infer<typeof roomJoinPayloadSchema>;
 
 export const playerReadyPayloadSchema = z.object({
+  roomId: nonEmptyIdSchema.optional(),
   isReady: z.boolean(),
 });
 
@@ -222,6 +225,7 @@ export type RoundEndedPayload = z.infer<typeof roundEndedPayloadSchema>;
 export const drawingOperationPayloadSchema = z.object({
   roomId: nonEmptyIdSchema,
   roundId: nonEmptyIdSchema,
+  clientOperationId: nonEmptyIdSchema,
   operation: drawingOperationSchema,
 });
 
@@ -229,10 +233,18 @@ export type DrawingOperationPayload = z.infer<
   typeof drawingOperationPayloadSchema
 >;
 
+export const drawingOperationAckSchema = z.object({
+  sequence: z.number().int().nonnegative(),
+  clientOperationId: nonEmptyIdSchema,
+});
+
+export type DrawingOperationAck = z.infer<typeof drawingOperationAckSchema>;
+
 export const drawingOperationEventPayloadSchema = z.object({
   roomId: nonEmptyIdSchema,
   roundId: nonEmptyIdSchema,
   guestId: nonEmptyIdSchema,
+  clientOperationId: nonEmptyIdSchema.optional(),
   operation: drawingOperationSchema,
 });
 
@@ -325,24 +337,50 @@ export const matchResultPayloadSchema = z.object({
 
 export type MatchResultPayload = z.infer<typeof matchResultPayloadSchema>;
 
+// --- In-round preset message contracts ---
+
+export const presetMessageIdSchema = z.enum(PRESET_MESSAGE_IDS);
+
+export const presetSendPayloadSchema = z
+  .object({
+    roomId: nonEmptyIdSchema,
+    presetId: presetMessageIdSchema,
+  })
+  .strict();
+
+export type PresetSendPayload = z.infer<typeof presetSendPayloadSchema>;
+
+export const presetMessagePayloadSchema = z.object({
+  id: nonEmptyIdSchema,
+  roomId: nonEmptyIdSchema,
+  senderGuestId: nonEmptyIdSchema,
+  senderUsername: usernameSchema,
+  presetId: presetMessageIdSchema,
+  text: z.string().trim().min(1),
+  sentAt: z.iso.datetime(),
+});
+
+export type PresetMessagePayload = z.infer<typeof presetMessagePayloadSchema>;
+
 // --- Reaction contracts ---
 
 export const reactionEmojiSchema = z.enum(PRESET_REACTIONS);
 
 export type ReactionEmoji = z.infer<typeof reactionEmojiSchema>;
 
-export const reactionSendPayloadSchema = z.object({
-  roomId: nonEmptyIdSchema,
-  targetGuestId: nonEmptyIdSchema,
-  emoji: reactionEmojiSchema,
-});
+export const reactionSendPayloadSchema = z
+  .object({
+    roomId: nonEmptyIdSchema,
+    emoji: reactionEmojiSchema,
+  })
+  .strict();
 
 export type ReactionSendPayload = z.infer<typeof reactionSendPayloadSchema>;
 
 export const reactionReceivedPayloadSchema = z.object({
+  id: nonEmptyIdSchema.optional(),
   roomId: nonEmptyIdSchema,
   fromGuestId: nonEmptyIdSchema,
-  targetGuestId: nonEmptyIdSchema,
   emoji: reactionEmojiSchema,
   sentAt: z.iso.datetime(),
 });
@@ -402,7 +440,7 @@ export interface ClientToServerEvents {
   ) => void;
   [SOCKET_EVENTS.DRAWING_OPERATION]: (
     payload: DrawingOperationPayload,
-    ack?: (response: SocketAck) => void,
+    ack?: (response: SocketAck<DrawingOperationAck>) => void,
   ) => void;
   [SOCKET_EVENTS.DRAWING_SYNC]: (
     payload: DrawingSyncPayload,
@@ -415,6 +453,10 @@ export interface ClientToServerEvents {
   [SOCKET_EVENTS.CHAT_SEND]: (
     payload: ChatSendPayload,
     ack?: (response: SocketAck<ChatMessagePayload>) => void,
+  ) => void;
+  [SOCKET_EVENTS.PRESET_SEND]: (
+    payload: PresetSendPayload,
+    ack?: (response: SocketAck<PresetMessagePayload>) => void,
   ) => void;
   [SOCKET_EVENTS.REACTION_SEND]: (
     payload: ReactionSendPayload,
@@ -469,6 +511,7 @@ export interface ServerToClientEvents {
   [SOCKET_EVENTS.ROUND_RESULT]: (payload: RoundResultPayload) => void;
   [SOCKET_EVENTS.MATCH_RESULT]: (payload: MatchResultPayload) => void;
   [SOCKET_EVENTS.CHAT_MESSAGE]: (payload: ChatMessagePayload) => void;
+  [SOCKET_EVENTS.PRESET_MESSAGE]: (payload: PresetMessagePayload) => void;
   [SOCKET_EVENTS.REACTION_RECEIVED]: (payload: ReactionReceivedPayload) => void;
   [SOCKET_EVENTS.REMATCH_UPDATED]: (payload: RematchUpdatedPayload) => void;
   [SOCKET_EVENTS.ERROR]: (payload: ApiErrorResponse) => void;

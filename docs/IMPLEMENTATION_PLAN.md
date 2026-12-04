@@ -457,10 +457,10 @@ Milestones can overlap where dependencies permit, but do not skip their exit con
 
 ### Lobby and presence
 
-- [ ] Synchronize player join/leave and ready status.
-- [ ] Synchronize host/settings changes.
-- [ ] Synchronize chat and preset messages.
-- [ ] Synchronize reactions on the results/reveal experience.
+- [x] Synchronize player join/leave and ready status.
+- [x] Synchronize host/settings changes.
+- [x] Synchronize chat and preset messages.
+- [x] Synchronize reactions on the results/reveal experience.
 - [ ] Handle temporary disconnects and reconnects.
 - [ ] Handle duplicate tabs by reconnecting to the existing session or showing a clear warning.
 
@@ -470,7 +470,7 @@ Milestones can overlap where dependencies permit, but do not skip their exit con
 - [ ] Batch pointer samples before sending drawing events.
 - [ ] Render local operations immediately.
 - [ ] Validate and relay accepted operations through the backend.
-- [ ] Use monotonically increasing operation sequence numbers.
+- [x] Use monotonically increasing operation sequence numbers.
 - [ ] Detect missing/duplicate operations.
 - [ ] Synchronize drawing state at least every 10 seconds.
 - [ ] Retry failed synchronization while retaining the local drawing.
@@ -478,7 +478,7 @@ Milestones can overlap where dependencies permit, but do not skip their exit con
 - [ ] Implement snapshot plus subsequent-operation recovery on reconnect.
 - [ ] At timer expiry, make the canvas read-only and flush pending operations for up to five seconds.
 - [ ] If synchronization still fails, submit the latest local drawing as allowed by the game rules.
-- [ ] Enforce payload, point-count, brush-size and image-dimension limits.
+- [x] Enforce payload, point-count, brush-size and image-dimension limits.
 
 ### Acceptance criteria
 

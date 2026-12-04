@@ -17,7 +17,8 @@ import {
   guestChannel,
   roomChannel,
 } from '../dist/sockets/index.js';
-import type { TypedSocketServer } from '../dist/sockets/channels.js';
+import type { TypedSocketServer } from '../src/sockets/channels.js';
+import type { CreateSocketServerOptions } from '../src/sockets/index.js';
 
 interface StoredGuest {
   id: string;
@@ -280,9 +281,7 @@ describe('M3.2 Socket authentication and room authorization', () => {
   async function startSocketServer() {
     const httpServer = createServer();
     const io = createSocketServer(httpServer, {
-      prisma: db.prisma as unknown as Parameters<
-        typeof createSocketServer
-      >[1]['prisma'],
+      prisma: db.prisma as unknown as CreateSocketServerOptions['prisma'],
     });
     activeHttpServer = httpServer;
     activeIo = io;

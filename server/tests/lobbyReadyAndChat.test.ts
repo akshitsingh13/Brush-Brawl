@@ -1111,4 +1111,181 @@ describe('M1.7 HTTP & Socket.IO integration', () => {
       'You too!',
     ]);
   });
+
+  it('handles Socket.IO player:ready and room:leave with authorization, idempotency, host transfer, room closure, and channel cleanup', async () => {
+    const { baseUrl, prisma } = await startServer();
+    const io = openSocketServers[openSocketServers.length - 1]!;
+
+    const createGuestAndConnect = async (username: string) => {
+      const res = await fetch(`${baseUrl}/api/guest`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, avatar: 'brush' }),
+      });
+      const cookie = res.headers.get('set-cookie')!.split(';')[0]!;
+      const body = (await res.json()) as {
+        guest: { guestId: string; username: string };
+      };
+      const socket = connectSocketClient(baseUrl, {
+        autoConnect: false,
+        reconnection: false,
+        extraHeaders: { cookie },
+      });
+      openSockets.push(socket);
+      await new Promise<void>((resolve, reject) => {
+        socket.on('connect', resolve);
+        socket.on('connect_error', reject);
+        socket.connect();
+      });
+      return { cookie, guest: body.guest, socket };
+    };
+
+    const host = await createGuestAndConnect('Sock_Host');
+    const guest = await createGuestAndConnect('Sock_Guest');
+    const outsider = await createGuestAndConnect('Sock_Out');
+
+    const createRoomRes = await fetch(`${baseUrl}/api/rooms`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', cookie: host.cookie },
+      body: JSON.stringify({}),
+    });
+    const { room: createdRoom } = (await createRoomRes.json()) as {
+      room: { id: string; code: string };
+    };
+
+    const joinRes = await fetch(`${baseUrl}/api/rooms/join`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', cookie: guest.cookie },
+      body: JSON.stringify({ code: createdRoom.code }),
+    });
+    const { joinRequest } = (await joinRes.json()) as {
+      joinRequest: { requestId: string };
+    };
+    const approveRes = await fetch(
+      `${baseUrl}/api/rooms/${createdRoom.id}/join-requests/${joinRequest.requestId}/approve`,
+      { method: 'POST', headers: { cookie: host.cookie } },
+    );
+    expect(approveRes.status).toBe(200);
+
+    // Track room:updated broadcasts on guest socket
+    const guestRoomUpdates: RoomUpdatedPayload[] = [];
+    guest.socket.on(SOCKET_EVENTS.ROOM_UPDATED, (p) =>
+      guestRoomUpdates.push(p),
+    );
+    const guestPlayerUpdates: unknown[] = [];
+    guest.socket.on(SOCKET_EVENTS.PLAYER_UPDATED, (p) =>
+      guestPlayerUpdates.push(p),
+    );
+
+    // 1. Invalid payload rejected
+    const invalidReadyAck = await new Promise<{
+      ok: boolean;
+      error?: { code: string };
+    }>((resolve) => {
+      host.socket.emit(
+        SOCKET_EVENTS.PLAYER_READY,
+        { isReady: 'yes' } as unknown as { isReady: boolean },
+        resolve,
+      );
+    });
+    expect(invalidReadyAck.ok).toBe(false);
+    expect(invalidReadyAck.error?.code).toBe('VALIDATION_ERROR');
+
+    // 2. Non-member outsider rejected
+    const outsiderReadyAck = await new Promise<{
+      ok: boolean;
+      error?: { code: string };
+    }>((resolve) => {
+      outsider.socket.emit(
+        SOCKET_EVENTS.PLAYER_READY,
+        { roomId: createdRoom.id, isReady: true },
+        resolve,
+      );
+    });
+    expect(outsiderReadyAck.ok).toBe(false);
+    expect(outsiderReadyAck.error?.code).toBe('FORBIDDEN');
+
+    // 3. Active member toggles ready via Socket.IO -> ack + single room:updated broadcast (no duplicate player:updated)
+    guestRoomUpdates.length = 0;
+    const readyAck1 = await new Promise<{
+      ok: boolean;
+      data?: { player: { guestId: string; isReady: boolean } };
+    }>((resolve) => {
+      host.socket.emit(SOCKET_EVENTS.PLAYER_READY, { isReady: true }, resolve);
+    });
+    expect(readyAck1.ok).toBe(true);
+    expect(readyAck1.data?.player.guestId).toBe(host.guest.guestId);
+    expect(readyAck1.data?.player.isReady).toBe(true);
+    await expect.poll(() => guestRoomUpdates.length).toBe(1);
+    expect(guestPlayerUpdates).toHaveLength(0);
+
+    // 4. Repeated identical ready request is idempotent (no duplicate broadcast)
+    const readyAck2 = await new Promise<{
+      ok: boolean;
+      data?: { player: { isReady: boolean } };
+    }>((resolve) => {
+      host.socket.emit(SOCKET_EVENTS.PLAYER_READY, { isReady: true }, resolve);
+    });
+    expect(readyAck2.ok).toBe(true);
+    expect(readyAck2.data?.player.isReady).toBe(true);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(guestRoomUpdates).toHaveLength(1);
+
+    // 5. Ready change rejected outside LOBBY
+    const storedRoom = prisma._rooms.get(createdRoom.id)!;
+    storedRoom.status = 'ROUND_ACTIVE';
+    const nonLobbyAck = await new Promise<{
+      ok: boolean;
+      error?: { code: string };
+    }>((resolve) => {
+      host.socket.emit(SOCKET_EVENTS.PLAYER_READY, { isReady: false }, resolve);
+    });
+    expect(nonLobbyAck.ok).toBe(false);
+    expect(nonLobbyAck.error?.code).toBe('CONFLICT');
+    storedRoom.status = 'LOBBY';
+
+    // 6. Host leaves via Socket.IO -> host transfers to guest, host socket removed from room channel
+    guestRoomUpdates.length = 0;
+    const hostLeaveAck = await new Promise<{ ok: boolean }>((resolve) => {
+      host.socket.emit(SOCKET_EVENTS.ROOM_LEAVE, resolve);
+    });
+    expect(hostLeaveAck.ok).toBe(true);
+    await expect.poll(() => guestRoomUpdates.length).toBe(1);
+    expect(guestRoomUpdates[0]!.room.hostId).toBe(guest.guest.guestId);
+    expect(guestRoomUpdates[0]!.room.players).toHaveLength(1);
+
+    const roomSocketsAfterHostLeave = await io
+      .in(`room:${createdRoom.id}`)
+      .fetchSockets();
+    expect(roomSocketsAfterHostLeave.map((s) => s.data.guest.guestId)).toEqual([
+      guest.guest.guestId,
+    ]);
+
+    // 7. Duplicate/late room:leave from host returns NOT_FOUND
+    const lateLeaveAck = await new Promise<{
+      ok: boolean;
+      error?: { code: string };
+    }>((resolve) => {
+      host.socket.emit(SOCKET_EVENTS.ROOM_LEAVE, resolve);
+    });
+    expect(lateLeaveAck.ok).toBe(false);
+    expect(lateLeaveAck.error?.code).toBe('NOT_FOUND');
+
+    // 8. Last member leaves via Socket.IO -> room closes cleanly and channel is empty
+    const closedPromise = new Promise<{ roomId: string; reason: string }>(
+      (resolve) => {
+        guest.socket.once(SOCKET_EVENTS.ROOM_CLOSED, resolve);
+      },
+    );
+    const guestLeaveAck = await new Promise<{ ok: boolean }>((resolve) => {
+      guest.socket.emit(SOCKET_EVENTS.ROOM_LEAVE, resolve);
+    });
+    expect(guestLeaveAck.ok).toBe(true);
+    const closedPayload = await closedPromise;
+    expect(closedPayload).toEqual({ roomId: createdRoom.id, reason: 'empty' });
+    const roomSocketsAfterClose = await io
+      .in(`room:${createdRoom.id}`)
+      .fetchSockets();
+    expect(roomSocketsAfterClose).toHaveLength(0);
+  });
 });

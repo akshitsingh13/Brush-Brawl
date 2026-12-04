@@ -24,9 +24,17 @@ import {
   type JoinRequestStore,
 } from './joinRequests.store.js';
 import {
+  defaultDrawingStreamService,
+  type DrawingStreamService,
+} from '../drawing/drawingStream.service.js';
+import {
   defaultLobbyChatStore,
   type LobbyChatStore,
 } from './lobbyChat.store.js';
+import {
+  defaultSocialRateLimitStore,
+  type SocialRateLimitStore,
+} from './social.service.js';
 import {
   ACTIVE_MEMBERSHIPS_INCLUDE,
   lockRoomForUpdate,
@@ -46,6 +54,8 @@ export interface RoomLifecycleDeps {
   joinRequestStore?: JoinRequestStore;
   hostTransferStore?: HostTransferStore;
   lobbyChatStore?: LobbyChatStore;
+  socialRateLimitStore?: SocialRateLimitStore;
+  drawingStreamService?: DrawingStreamService;
   io?: TypedSocketServer;
   now?: () => Date;
 }
@@ -342,6 +352,10 @@ export class RoomLifecycleManager {
     const hostTransferStore =
       deps.hostTransferStore ?? defaultHostTransferStore;
     const lobbyChatStore = deps.lobbyChatStore ?? defaultLobbyChatStore;
+    const socialRateLimitStore =
+      deps.socialRateLimitStore ?? defaultSocialRateLimitStore;
+    const drawingStreamService =
+      deps.drawingStreamService ?? defaultDrawingStreamService;
     const now = deps.now ? deps.now() : new Date();
 
     const txResult = await prisma.$transaction(async (tx) => {
@@ -437,6 +451,8 @@ export class RoomLifecycleManager {
     if (txResult.closed) {
       joinRequestStore.cancelRequestsByRoom(roomId);
       lobbyChatStore.clearRoom(roomId);
+      socialRateLimitStore.clearRoom(roomId);
+      drawingStreamService.clearRoom(roomId);
       if (deps.io) {
         deps.io
           .to(roomChannel(roomId))
@@ -496,6 +512,10 @@ export class RoomLifecycleManager {
       const hostTransferStore =
         deps.hostTransferStore ?? defaultHostTransferStore;
       const lobbyChatStore = deps.lobbyChatStore ?? defaultLobbyChatStore;
+      const socialRateLimitStore =
+        deps.socialRateLimitStore ?? defaultSocialRateLimitStore;
+      const drawingStreamService =
+        deps.drawingStreamService ?? defaultDrawingStreamService;
 
       for (const candidate of candidates) {
         if (this.isShuttingDown) {
@@ -540,6 +560,8 @@ export class RoomLifecycleManager {
         this.clearRoomState(candidate.id);
         joinRequestStore.cancelRequestsByRoom(candidate.id);
         lobbyChatStore.clearRoom(candidate.id);
+        socialRateLimitStore.clearRoom(candidate.id);
+        drawingStreamService.clearRoom(candidate.id);
         const cancelledTransfer = hostTransferStore.cancelTransferByRoom(
           candidate.id,
         );
