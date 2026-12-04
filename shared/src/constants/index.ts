@@ -43,6 +43,20 @@ export const IN_ROUND_ALLOWED_STATUSES = [
   'ROUND_ACTIVE',
   'SUDDEN_DEATH',
 ] as const;
+export const DRAWING_READ_ALLOWED_ROOM_STATUSES = [
+  'ROUND_ACTIVE',
+  'SUDDEN_DEATH',
+  'EVALUATING',
+  'ROUND_RESULT',
+  'MATCH_COMPLETED',
+] as const;
+export const DRAWING_READ_ALLOWED_MATCH_STATUSES = [
+  'ROUND_ACTIVE',
+  'SUDDEN_DEATH',
+  'EVALUATING',
+  'ROUND_RESULT',
+  'MATCH_COMPLETED',
+] as const;
 export const REACTION_ALLOWED_STATUSES = [
   'EVALUATING',
   'ROUND_RESULT',
@@ -92,6 +106,20 @@ export const DEFAULT_SHAPE_MODE = 'outline';
 export const DEFAULT_HISTORY_LIMIT = 50;
 export const MAX_DRAWING_OPERATION_POINTS = 5000;
 export const MAX_DRAWING_OPERATIONS_REPLAY = 2000;
+export const MAX_DRAWING_SNAPSHOT_BASE_OPERATIONS =
+  MAX_DRAWING_OPERATIONS_REPLAY - DEFAULT_HISTORY_LIMIT;
+export const MAX_DRAWING_BATCH_SIZE = 25;
+export const MAX_DRAWING_BATCH_BYTES = 131_072;
+export const SOCKET_MAX_HTTP_BUFFER_SIZE = 262_144;
+export const MAX_DRAWING_SNAPSHOT_BYTES = 524_288;
+export const MAX_DRAWING_COMMANDS_PER_ROUND = 8_000;
+export const DRAWING_SNAPSHOT_OP_INTERVAL = 50;
+export const DRAWING_SYNC_INTERVAL_MS = 10_000;
+export const DRAWING_FLUSH_TIMEOUT_MS = 5_000;
+export const DRAWING_RATE_LIMIT_WINDOW_MS = 1_000;
+export const DRAWING_MAX_BATCHES_PER_WINDOW = 20;
+export const DRAWING_MAX_OPS_PER_WINDOW = 100;
+export const DRAWING_SNAPSHOT_VERSION = 1;
 export const PRESET_BRUSH_COLORS = [
   '#242238',
   '#ef4444',
@@ -137,6 +165,7 @@ export const SOCKET_EVENTS = {
   GAME_STARTED: 'game:started',
   ROUND_ENDED: 'round:ended',
   DRAWING_OPERATION: 'drawing:operation',
+  DRAWING_BATCH: 'drawing:batch',
   DRAWING_SYNC: 'drawing:sync',
   DRAWING_SNAPSHOT: 'drawing:snapshot',
   ROUND_SUBMIT: 'round:submit',
@@ -182,6 +211,7 @@ export const SOCKET_EVENT_GROUPS = {
   drawing: {
     clientToServer: [
       SOCKET_EVENTS.DRAWING_OPERATION,
+      SOCKET_EVENTS.DRAWING_BATCH,
       SOCKET_EVENTS.DRAWING_SYNC,
     ],
     serverToClient: [

@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import {
   CHAT_MESSAGE_MAX_LENGTH,
+  MAX_DRAWING_BATCH_SIZE,
+  MAX_DRAWING_OPERATIONS_REPLAY,
   MAX_PLAYERS_PER_ROOM,
   MAX_ROUND_SCORE,
   PRESET_MESSAGE_IDS,
@@ -9,8 +11,11 @@ import {
   SOCKET_EVENTS,
 } from '../constants/index.js';
 import {
+  drawingCommandOperationSchema,
   drawingOperationSchema,
   drawingOperationsArraySchema,
+  drawingSnapshotSchema,
+  storedCommandEntrySchema,
 } from './drawing.js';
 import type { ApiErrorResponse } from './error.js';
 import { usernameSchema } from './guest.js';
@@ -252,14 +257,61 @@ export type DrawingOperationEventPayload = z.infer<
   typeof drawingOperationEventPayloadSchema
 >;
 
+export const drawingBatchItemSchema = z.object({
+  clientOperationId: nonEmptyIdSchema,
+  operation: drawingCommandOperationSchema,
+});
+
+export type DrawingBatchItem = z.infer<typeof drawingBatchItemSchema>;
+
+export const drawingBatchPayloadSchema = z.object({
+  roomId: nonEmptyIdSchema,
+  roundId: nonEmptyIdSchema,
+  operations: z
+    .array(drawingBatchItemSchema)
+    .min(1)
+    .max(MAX_DRAWING_BATCH_SIZE),
+});
+
+export type DrawingBatchPayload = z.infer<typeof drawingBatchPayloadSchema>;
+
+export const drawingBatchAckSchema = z.object({
+  lastAcceptedSequence: z.number().int().min(-1),
+  accepted: z.array(drawingOperationAckSchema).max(MAX_DRAWING_BATCH_SIZE),
+});
+
+export type DrawingBatchAck = z.infer<typeof drawingBatchAckSchema>;
+
 export const drawingSyncPayloadSchema = z.object({
   roomId: nonEmptyIdSchema,
   roundId: nonEmptyIdSchema,
-  lastKnownSequence: z.number().int().min(-1).optional(),
-  operations: drawingOperationsArraySchema,
+  lastKnownSequence: z.number().int().min(-1),
 });
 
 export type DrawingSyncPayload = z.infer<typeof drawingSyncPayloadSchema>;
+
+export const drawingSyncResponseSchema = z.discriminatedUnion('mode', [
+  z.object({
+    mode: z.literal('delta'),
+    roomId: nonEmptyIdSchema,
+    roundId: nonEmptyIdSchema,
+    lastSequence: z.number().int().min(-1),
+    operations: z
+      .array(storedCommandEntrySchema)
+      .max(MAX_DRAWING_OPERATIONS_REPLAY),
+  }),
+  z.object({
+    mode: z.literal('snapshot'),
+    roomId: nonEmptyIdSchema,
+    roundId: nonEmptyIdSchema,
+    snapshot: drawingSnapshotSchema,
+    subsequentOperations: z
+      .array(storedCommandEntrySchema)
+      .max(MAX_DRAWING_OPERATIONS_REPLAY),
+  }),
+]);
+
+export type DrawingSyncResponse = z.infer<typeof drawingSyncResponseSchema>;
 
 export const drawingSnapshotPayloadSchema = z.object({
   roomId: nonEmptyIdSchema,
@@ -442,9 +494,13 @@ export interface ClientToServerEvents {
     payload: DrawingOperationPayload,
     ack?: (response: SocketAck<DrawingOperationAck>) => void,
   ) => void;
+  [SOCKET_EVENTS.DRAWING_BATCH]: (
+    payload: DrawingBatchPayload,
+    ack?: (response: SocketAck<DrawingBatchAck>) => void,
+  ) => void;
   [SOCKET_EVENTS.DRAWING_SYNC]: (
     payload: DrawingSyncPayload,
-    ack?: (response: SocketAck<DrawingSnapshotPayload>) => void,
+    ack?: (response: SocketAck<DrawingSyncResponse>) => void,
   ) => void;
   [SOCKET_EVENTS.ROUND_SUBMIT]: (
     payload: RoundSubmitPayload,

@@ -1,15 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import {
   CHAT_MESSAGE_MAX_LENGTH,
+  DEFAULT_HISTORY_LIMIT,
+  DRAWING_SNAPSHOT_VERSION,
+  MAX_DRAWING_BATCH_SIZE,
+  MAX_DRAWING_SNAPSHOT_BASE_OPERATIONS,
   MAX_ROUND_SCORE,
   PRESET_REACTIONS,
   SOCKET_EVENTS,
   SOCKET_EVENT_GROUPS,
   chatSendPayloadSchema,
+  drawingBatchAckSchema,
+  drawingBatchPayloadSchema,
+  drawingCommandOperationSchema,
   drawingOperationEventPayloadSchema,
   drawingOperationPayloadSchema,
   drawingSnapshotPayloadSchema,
+  drawingSnapshotSchema,
   drawingSyncPayloadSchema,
+  drawingSyncResponseSchema,
   gameCountdownPayloadSchema,
   gameStartPayloadSchema,
   gameStartedPayloadSchema,
@@ -17,6 +26,7 @@ import {
   playerReadyPayloadSchema,
   reactionReceivedPayloadSchema,
   reactionSendPayloadSchema,
+  redoDrawingOperationSchema,
   rematchRequestPayloadSchema,
   rematchUpdatedPayloadSchema,
   roomCreatePayloadSchema,
@@ -25,6 +35,7 @@ import {
   roundResultPayloadSchema,
   roundSubmitPayloadSchema,
   roundSubmittedPayloadSchema,
+  undoDrawingOperationSchema,
   type ClientToServerEvents,
   type ServerToClientEvents,
 } from '../dist/index.js';
@@ -66,6 +77,7 @@ describe('M3.1 shared socket event names and groups', () => {
     ]);
     expect(SOCKET_EVENT_GROUPS.drawing.clientToServer).toEqual([
       SOCKET_EVENTS.DRAWING_OPERATION,
+      SOCKET_EVENTS.DRAWING_BATCH,
       SOCKET_EVENTS.DRAWING_SYNC,
     ]);
     expect(SOCKET_EVENT_GROUPS.drawing.serverToClient).toEqual([
@@ -108,6 +120,7 @@ describe('M3.1 shared socket event names and groups', () => {
       SOCKET_EVENTS.PLAYER_READY,
       SOCKET_EVENTS.GAME_START,
       SOCKET_EVENTS.DRAWING_OPERATION,
+      SOCKET_EVENTS.DRAWING_BATCH,
       SOCKET_EVENTS.DRAWING_SYNC,
       SOCKET_EVENTS.ROUND_SUBMIT,
       SOCKET_EVENTS.CHAT_SEND,
@@ -134,7 +147,7 @@ describe('M3.1 shared socket event names and groups', () => {
       SOCKET_EVENTS.REMATCH_UPDATED,
       SOCKET_EVENTS.ERROR,
     ];
-    expect(clientKeys).toHaveLength(12);
+    expect(clientKeys).toHaveLength(13);
     expect(serverKeys).toHaveLength(17);
   });
 });
@@ -204,7 +217,6 @@ describe('M3.1 socket payload Zod schemas', () => {
         roomId: 'room_1',
         roundId: 'round_1',
         lastKnownSequence: -1,
-        operations: [SAMPLE_OPERATION],
       }).success,
     ).toBe(true);
     expect(
@@ -417,5 +429,327 @@ describe('M3.1 socket payload Zod schemas', () => {
         },
       }).success,
     ).toBe(false);
+  });
+});
+
+describe('M3.6 drawing batch, undo/redo, snapshot, and sync contracts', () => {
+  it('validates deterministic undo and redo operation schemas', () => {
+    const validUndo = {
+      type: 'undo' as const,
+      sequence: 1,
+      targetClientOperationId: 'op_1',
+    };
+    const validRedo = {
+      type: 'redo' as const,
+      sequence: 2,
+      targetClientOperationId: 'op_1',
+    };
+
+    expect(undoDrawingOperationSchema.safeParse(validUndo).success).toBe(true);
+    expect(redoDrawingOperationSchema.safeParse(validRedo).success).toBe(true);
+    expect(drawingCommandOperationSchema.safeParse(validUndo).success).toBe(
+      true,
+    );
+    expect(drawingCommandOperationSchema.safeParse(validRedo).success).toBe(
+      true,
+    );
+    expect(
+      drawingCommandOperationSchema.safeParse(SAMPLE_OPERATION).success,
+    ).toBe(true);
+
+    // Invalid undo/redo cases
+    expect(
+      undoDrawingOperationSchema.safeParse({
+        type: 'undo',
+        sequence: 1,
+        targetClientOperationId: '   ',
+      }).success,
+    ).toBe(false);
+    expect(
+      redoDrawingOperationSchema.safeParse({
+        type: 'redo',
+        sequence: -1,
+        targetClientOperationId: 'op_1',
+      }).success,
+    ).toBe(false);
+    expect(
+      undoDrawingOperationSchema.safeParse({
+        type: 'undo',
+        sequence: 0,
+      }).success,
+    ).toBe(false);
+  });
+
+  it('enforces batch size boundaries (1 and 25 accepted; 0 and 26 rejected) and ack schema', () => {
+    const makeItem = (idx: number) => ({
+      clientOperationId: `op_${idx}`,
+      operation: { ...SAMPLE_OPERATION, sequence: idx },
+    });
+
+    expect(
+      drawingBatchPayloadSchema.safeParse({
+        roomId: 'room_1',
+        roundId: 'round_1',
+        operations: [makeItem(0)],
+      }).success,
+    ).toBe(true);
+
+    expect(
+      drawingBatchPayloadSchema.safeParse({
+        roomId: 'room_1',
+        roundId: 'round_1',
+        operations: Array.from({ length: MAX_DRAWING_BATCH_SIZE }, (_, i) =>
+          makeItem(i),
+        ),
+      }).success,
+    ).toBe(true);
+
+    expect(
+      drawingBatchPayloadSchema.safeParse({
+        roomId: 'room_1',
+        roundId: 'round_1',
+        operations: [],
+      }).success,
+    ).toBe(false);
+
+    expect(
+      drawingBatchPayloadSchema.safeParse({
+        roomId: 'room_1',
+        roundId: 'round_1',
+        operations: Array.from({ length: MAX_DRAWING_BATCH_SIZE + 1 }, (_, i) =>
+          makeItem(i),
+        ),
+      }).success,
+    ).toBe(false);
+
+    expect(
+      drawingBatchAckSchema.safeParse({
+        lastAcceptedSequence: 4,
+        accepted: [
+          { clientOperationId: 'op_0', sequence: 3 },
+          { clientOperationId: 'op_1', sequence: 4 },
+        ],
+      }).success,
+    ).toBe(true);
+
+    expect(
+      drawingBatchAckSchema.safeParse({
+        lastAcceptedSequence: MAX_DRAWING_BATCH_SIZE - 1,
+        accepted: Array.from({ length: MAX_DRAWING_BATCH_SIZE }, (_, i) => ({
+          clientOperationId: `op_${i}`,
+          sequence: i,
+        })),
+      }).success,
+    ).toBe(true);
+
+    expect(
+      drawingBatchAckSchema.safeParse({
+        lastAcceptedSequence: MAX_DRAWING_BATCH_SIZE,
+        accepted: Array.from(
+          { length: MAX_DRAWING_BATCH_SIZE + 1 },
+          (_, i) => ({
+            clientOperationId: `op_${i}`,
+            sequence: i,
+          }),
+        ),
+      }).success,
+    ).toBe(false);
+
+    expect(
+      drawingBatchAckSchema.safeParse({
+        lastAcceptedSequence: MAX_DRAWING_BATCH_SIZE - 1,
+        accepted: Array.from({ length: MAX_DRAWING_BATCH_SIZE }, (_, i) => ({
+          clientOperationId: `op_${i}`,
+          sequence: i,
+        })),
+      }).success,
+    ).toBe(true);
+
+    expect(
+      drawingBatchAckSchema.safeParse({
+        lastAcceptedSequence: MAX_DRAWING_BATCH_SIZE,
+        accepted: Array.from({ length: MAX_DRAWING_BATCH_SIZE + 1 }, (_, i) => ({
+          clientOperationId: `op_${i}`,
+          sequence: i,
+        })),
+      }).success,
+    ).toBe(false);
+  });
+
+  it('validates drawingSnapshotSchema including empty -1 state and history limits', () => {
+    const makeStoredEntry = (seq: number) => ({
+      clientOperationId: `op_${seq}`,
+      sequence: seq,
+      operation: { ...SAMPLE_OPERATION, sequence: seq },
+    });
+
+    expect(
+      drawingSnapshotSchema.safeParse({
+        version: DRAWING_SNAPSHOT_VERSION,
+        roomId: 'room_1',
+        roundId: 'round_1',
+        guestId: 'guest_1',
+        lastSequence: -1,
+        baseOperations: [],
+        undoableOperations: [],
+        redoOperations: [],
+        createdAt: ISO_NOW,
+      }).success,
+    ).toBe(true);
+
+    expect(
+      drawingSnapshotSchema.safeParse({
+        version: DRAWING_SNAPSHOT_VERSION,
+        roomId: 'room_1',
+        roundId: 'round_1',
+        guestId: 'guest_1',
+        lastSequence: DEFAULT_HISTORY_LIMIT - 1,
+        baseOperations: [makeStoredEntry(0)],
+        undoableOperations: Array.from(
+          { length: DEFAULT_HISTORY_LIMIT },
+          (_, i) => makeStoredEntry(i + 1),
+        ),
+        redoOperations: Array.from({ length: DEFAULT_HISTORY_LIMIT }, (_, i) =>
+          makeStoredEntry(i + 100),
+        ),
+        createdAt: ISO_NOW,
+      }).success,
+    ).toBe(true);
+
+    // Wrong version rejected
+    expect(
+      drawingSnapshotSchema.safeParse({
+        version: 2,
+        roomId: 'room_1',
+        roundId: 'round_1',
+        guestId: 'guest_1',
+        lastSequence: -1,
+        baseOperations: [],
+        undoableOperations: [],
+        redoOperations: [],
+        createdAt: ISO_NOW,
+      }).success,
+    ).toBe(false);
+
+    // Exceeding DEFAULT_HISTORY_LIMIT in undoableOperations rejected
+    expect(
+      drawingSnapshotSchema.safeParse({
+        version: DRAWING_SNAPSHOT_VERSION,
+        roomId: 'room_1',
+        roundId: 'round_1',
+        guestId: 'guest_1',
+        lastSequence: DEFAULT_HISTORY_LIMIT,
+        baseOperations: [],
+        undoableOperations: Array.from(
+          { length: DEFAULT_HISTORY_LIMIT + 1 },
+          (_, i) => makeStoredEntry(i),
+        ),
+        redoOperations: [],
+        createdAt: ISO_NOW,
+      }).success,
+    ).toBe(false);
+
+    // Enforces MAX_DRAWING_SNAPSHOT_BASE_OPERATIONS (1950) bound on baseOperations
+    expect(
+      drawingSnapshotSchema.safeParse({
+        version: DRAWING_SNAPSHOT_VERSION,
+        roomId: 'room_1',
+        roundId: 'round_1',
+        guestId: 'guest_1',
+        lastSequence: MAX_DRAWING_SNAPSHOT_BASE_OPERATIONS - 1,
+        baseOperations: Array.from(
+          { length: MAX_DRAWING_SNAPSHOT_BASE_OPERATIONS },
+          (_, i) => makeStoredEntry(i),
+        ),
+        undoableOperations: [],
+        redoOperations: [],
+        createdAt: ISO_NOW,
+      }).success,
+    ).toBe(true);
+
+    expect(
+      drawingSnapshotSchema.safeParse({
+        version: DRAWING_SNAPSHOT_VERSION,
+        roomId: 'room_1',
+        roundId: 'round_1',
+        guestId: 'guest_1',
+        lastSequence: MAX_DRAWING_SNAPSHOT_BASE_OPERATIONS,
+        baseOperations: Array.from(
+          { length: MAX_DRAWING_SNAPSHOT_BASE_OPERATIONS + 1 },
+          (_, i) => makeStoredEntry(i),
+        ),
+        undoableOperations: [],
+        redoOperations: [],
+        createdAt: ISO_NOW,
+      }).success,
+    ).toBe(false);
+  });
+
+  it('validates drawing:sync request and delta/snapshot responses including -1 sequence', () => {
+    expect(
+      drawingSyncPayloadSchema.safeParse({
+        roomId: 'room_1',
+        roundId: 'round_1',
+        lastKnownSequence: -1,
+      }).success,
+    ).toBe(true);
+    expect(
+      drawingSyncPayloadSchema.safeParse({
+        roomId: 'room_1',
+        roundId: 'round_1',
+        lastKnownSequence: -2,
+      }).success,
+    ).toBe(false);
+    expect(
+      drawingSyncPayloadSchema.safeParse({
+        roomId: 'room_1',
+        roundId: 'round_1',
+      }).success,
+    ).toBe(false);
+
+    expect(
+      drawingSyncResponseSchema.safeParse({
+        mode: 'delta',
+        roomId: 'room_1',
+        roundId: 'round_1',
+        lastSequence: 2,
+        operations: [
+          {
+            clientOperationId: 'op_1',
+            sequence: 1,
+            operation: { ...SAMPLE_OPERATION, sequence: 1 },
+          },
+          {
+            clientOperationId: 'op_2',
+            sequence: 2,
+            operation: {
+              type: 'undo',
+              sequence: 2,
+              targetClientOperationId: 'op_1',
+            },
+          },
+        ],
+      }).success,
+    ).toBe(true);
+
+    expect(
+      drawingSyncResponseSchema.safeParse({
+        mode: 'snapshot',
+        roomId: 'room_1',
+        roundId: 'round_1',
+        snapshot: {
+          version: DRAWING_SNAPSHOT_VERSION,
+          roomId: 'room_1',
+          roundId: 'round_1',
+          guestId: 'guest_1',
+          lastSequence: -1,
+          baseOperations: [],
+          undoableOperations: [],
+          redoOperations: [],
+          createdAt: ISO_NOW,
+        },
+        subsequentOperations: [],
+      }).success,
+    ).toBe(true);
   });
 });

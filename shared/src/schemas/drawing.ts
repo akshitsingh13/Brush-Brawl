@@ -1,15 +1,20 @@
 import { z } from 'zod';
 import {
+  DEFAULT_HISTORY_LIMIT,
+  DRAWING_SNAPSHOT_VERSION,
   MAX_BRUSH_OPACITY,
   MAX_BRUSH_SIZE,
   MAX_DRAWING_OPERATIONS_REPLAY,
   MAX_DRAWING_OPERATION_POINTS,
+  MAX_DRAWING_SNAPSHOT_BASE_OPERATIONS,
   MAX_SHAPE_THICKNESS,
   MIN_BRUSH_OPACITY,
   MIN_BRUSH_SIZE,
   MIN_SHAPE_THICKNESS,
   SHAPE_MODES,
 } from '../constants/index.js';
+
+const nonEmptyDrawingIdSchema = z.string().trim().min(1);
 
 export const normalizedPointSchema = z.object({
   x: z.number().finite().min(0).max(1),
@@ -68,3 +73,61 @@ export type DrawingOperation = z.infer<typeof drawingOperationSchema>;
 export const drawingOperationsArraySchema = z
   .array(drawingOperationSchema)
   .max(MAX_DRAWING_OPERATIONS_REPLAY);
+
+export const undoDrawingOperationSchema = z.object({
+  type: z.literal('undo'),
+  sequence: z.number().int().nonnegative(),
+  targetClientOperationId: nonEmptyDrawingIdSchema,
+});
+
+export const redoDrawingOperationSchema = z.object({
+  type: z.literal('redo'),
+  sequence: z.number().int().nonnegative(),
+  targetClientOperationId: nonEmptyDrawingIdSchema,
+});
+
+export const drawingCommandOperationSchema = z.discriminatedUnion('type', [
+  strokeDrawingOperationSchema,
+  shapeDrawingOperationSchema,
+  clearDrawingOperationSchema,
+  undoDrawingOperationSchema,
+  redoDrawingOperationSchema,
+]);
+
+export type DrawingCommandOperation = z.infer<
+  typeof drawingCommandOperationSchema
+>;
+
+export const storedDrawableEntrySchema = z.object({
+  clientOperationId: nonEmptyDrawingIdSchema,
+  sequence: z.number().int().nonnegative(),
+  operation: drawingOperationSchema,
+});
+
+export type StoredDrawableEntry = z.infer<typeof storedDrawableEntrySchema>;
+
+export const storedCommandEntrySchema = z.object({
+  clientOperationId: nonEmptyDrawingIdSchema,
+  sequence: z.number().int().nonnegative(),
+  operation: drawingCommandOperationSchema,
+});
+
+export type StoredCommandEntry = z.infer<typeof storedCommandEntrySchema>;
+
+export const drawingSnapshotSchema = z.object({
+  version: z.literal(DRAWING_SNAPSHOT_VERSION),
+  roomId: nonEmptyDrawingIdSchema,
+  roundId: nonEmptyDrawingIdSchema,
+  guestId: nonEmptyDrawingIdSchema,
+  lastSequence: z.number().int().min(-1),
+  baseOperations: z
+    .array(storedDrawableEntrySchema)
+    .max(MAX_DRAWING_SNAPSHOT_BASE_OPERATIONS),
+  undoableOperations: z
+    .array(storedDrawableEntrySchema)
+    .max(DEFAULT_HISTORY_LIMIT),
+  redoOperations: z.array(storedDrawableEntrySchema).max(DEFAULT_HISTORY_LIMIT),
+  createdAt: z.iso.datetime(),
+});
+
+export type DrawingSnapshot = z.infer<typeof drawingSnapshotSchema>;
