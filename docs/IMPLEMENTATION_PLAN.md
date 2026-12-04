@@ -448,11 +448,11 @@ Milestones can overlap where dependencies permit, but do not skip their exit con
 
 ### Socket foundation
 
-- [ ] Authenticate Socket.IO connections using guest sessions.
-- [ ] Join/leave Socket.IO rooms only after backend authorization.
+- [x] Authenticate Socket.IO connections using guest sessions.
+- [x] Join/leave Socket.IO rooms only after backend authorization.
 - [x] Define shared, typed event names and Zod payload schemas.
 - [ ] Add acknowledgements or explicit error events for client commands.
-- [ ] Validate room membership, player role and game state for every event.
+- [] Validate room membership, player role and game state for every event.
 - [ ] Add rate and payload limits.
 
 ### Lobby and presence

@@ -6,8 +6,6 @@ import {
   type ServerToClientEvents,
 } from '@draw-battle/shared';
 import { Server as SocketIOServer, type DefaultEventsMap } from 'socket.io';
-import { ZodError } from 'zod';
-import { AppError } from '../middleware/errorHandler.js';
 import type { GuestPrismaClient } from '../modules/guest/guest.service.js';
 import {
   defaultHostTransferStore,
@@ -30,6 +28,11 @@ import {
   sendLobbyChatMessage,
   type RoomsPrismaClient,
 } from '../modules/rooms/rooms.service.js';
+import {
+  authorizeSocketRoomCommand,
+  getAuthenticatedSocketGuest,
+  toSocketErrorResponse,
+} from './authorization.js';
 import {
   guestChannel,
   roomChannel,
@@ -98,7 +101,13 @@ export function createSocketServer(
   io.use(createSocketAuthMiddleware({ prisma: options.prisma }));
 
   io.on('connection', async (socket) => {
-    const guestId = socket.data.guest.guestId;
+    let guestId: string;
+    try {
+      guestId = getAuthenticatedSocketGuest(socket).guestId;
+    } catch {
+      socket.disconnect(true);
+      return;
+    }
 
     socket.on('disconnect', (reason) => {
       void lifecycleManager
@@ -123,11 +132,18 @@ export function createSocketServer(
 
     socket.on(SOCKET_EVENTS.CHAT_SEND, async (payload, ack) => {
       try {
-        const parsed = chatSendPayloadSchema.parse(payload);
+        const { guest, data } = await authorizeSocketRoomCommand(
+          socket,
+          chatSendPayloadSchema,
+          payload,
+          {
+            prisma: lifecyclePrisma as RoomsPrismaClient | undefined,
+          },
+        );
         const result = await sendLobbyChatMessage(
-          socket.data.guest,
-          parsed.roomId,
-          parsed.text,
+          guest,
+          data.roomId,
+          data.text,
           {
             prisma: lifecyclePrisma as RoomsPrismaClient | undefined,
             lobbyChatStore,
@@ -136,34 +152,7 @@ export function createSocketServer(
         );
         ack?.({ ok: true, data: result });
       } catch (error) {
-        if (error instanceof AppError) {
-          ack?.({
-            ok: false,
-            error: {
-              code: error.code,
-              message: error.message,
-              details: error.details,
-            },
-          });
-          return;
-        }
-        if (error instanceof ZodError) {
-          ack?.({
-            ok: false,
-            error: {
-              code: 'VALIDATION_ERROR',
-              message: error.issues[0]?.message ?? 'Invalid chat payload.',
-            },
-          });
-          return;
-        }
-        ack?.({
-          ok: false,
-          error: {
-            code: 'INTERNAL_ERROR',
-            message: 'Unable to send chat message.',
-          },
-        });
+        ack?.(toSocketErrorResponse(error, 'Unable to send chat message.'));
       }
     });
 
