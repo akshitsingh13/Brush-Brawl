@@ -57,6 +57,7 @@ interface StoredRoom {
 interface StoredMatch {
   id: string;
   roomId: string;
+  status: MatchStatus;
   playerOneGuestId: string;
   playerTwoGuestId: string;
 }
@@ -252,6 +253,7 @@ function createInMemoryDrawingDb() {
       findUnique: vi.fn(
         async ({
           where,
+          include,
         }: {
           where: { id: string };
           include?: {
@@ -263,8 +265,11 @@ function createInMemoryDrawingDb() {
           if (!round) return null;
           const match = matches.get(round.matchId);
           if (!match) return null;
+          const filterGuestId = include?.submissions?.where?.guestId;
           const matchingSubs = submissions.filter(
-            (s) => s.roundId === round.id,
+            (s) =>
+              s.roundId === round.id &&
+              (!filterGuestId || s.guestId === filterGuestId),
           );
           return {
             ...round,
@@ -322,6 +327,7 @@ function createInMemoryDrawingDb() {
     matches.set(params.matchId, {
       id: params.matchId,
       roomId: params.roomId,
+      status: params.status ?? 'ROUND_ACTIVE',
       playerOneGuestId: params.playerOneId,
       playerTwoGuestId: params.playerTwoId,
     });

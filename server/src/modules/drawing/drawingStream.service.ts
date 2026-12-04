@@ -1,11 +1,26 @@
+import { createHash } from 'node:crypto';
 import {
+  DEFAULT_HISTORY_LIMIT,
+  DRAWING_MAX_BATCHES_PER_WINDOW,
+  DRAWING_MAX_OPS_PER_WINDOW,
+  DRAWING_RATE_LIMIT_WINDOW_MS,
+  DRAWING_READ_ALLOWED_MATCH_STATUSES,
+  DRAWING_READ_ALLOWED_ROOM_STATUSES,
+  drawingBatchAckSchema,
+  drawingBatchPayloadSchema,
   drawingOperationAckSchema,
   drawingOperationPayloadSchema,
   IN_ROUND_ALLOWED_STATUSES,
+  MAX_DRAWING_BATCH_BYTES,
+  MAX_DRAWING_COMMANDS_PER_ROUND,
   MAX_DRAWING_OPERATIONS_REPLAY,
+  type DrawingBatchAck,
+  type DrawingCommandOperation,
   type DrawingOperation,
   type DrawingOperationAck,
   type GuestIdentity,
+  type NormalizedPoint,
+  type StoredDrawableEntry,
 } from '@draw-battle/shared';
 import { getPrismaClient } from '../../database/prisma.js';
 import type { PrismaClient } from '../../generated/prisma/client.js';
@@ -24,6 +39,10 @@ export interface AuthorizedDrawingRound {
   matchId: string;
 }
 
+export interface AuthorizedDrawingRoundRead extends AuthorizedDrawingRound {
+  isWritable: boolean;
+}
+
 export interface RoundAuthorizationContext {
   authorizeDrawingRound(
     guest: GuestIdentity,
@@ -31,6 +50,12 @@ export interface RoundAuthorizationContext {
     roundId: string,
     now?: Date,
   ): Promise<AuthorizedDrawingRound>;
+  authorizeDrawingRoundForRead?(
+    guest: GuestIdentity,
+    roomId: string,
+    roundId: string,
+    now?: Date,
+  ): Promise<AuthorizedDrawingRoundRead>;
 }
 
 /**
@@ -40,72 +65,118 @@ export interface RoundAuthorizationContext {
 export function createPrismaRoundAuthorizationContext(
   prismaInput?: Partial<RoundAuthorizationPrismaClient>,
 ): RoundAuthorizationContext {
+  const resolvePrisma = (): RoundAuthorizationPrismaClient => {
+    const fallbackPrisma =
+      prismaInput?.room && prismaInput?.round
+        ? (prismaInput as RoundAuthorizationPrismaClient)
+        : undefined;
+    return fallbackPrisma ?? getPrismaClient();
+  };
+
+  const authorizeDrawingRoundForRead = async (
+    guest: GuestIdentity,
+    roomId: string,
+    roundId: string,
+    now: Date = new Date(),
+  ): Promise<AuthorizedDrawingRoundRead> => {
+    const prisma = resolvePrisma();
+
+    const roomContext = await authorizeRoomMember(prisma, guest, roomId, {
+      allowedStatuses: DRAWING_READ_ALLOWED_ROOM_STATUSES,
+    });
+
+    const round = await prisma.round.findUnique({
+      where: { id: roundId },
+      include: {
+        match: true,
+        submissions: {
+          where: { guestId: guest.guestId },
+        },
+      },
+    });
+
+    if (!round || round.match.roomId !== roomId) {
+      throw new AppError(404, 'NOT_FOUND', 'Active round not found.');
+    }
+
+    const isParticipant =
+      round.match.playerOneGuestId === guest.guestId ||
+      round.match.playerTwoGuestId === guest.guestId;
+    if (!isParticipant) {
+      throw new AppError(
+        403,
+        'FORBIDDEN',
+        'You are not a participant in this match.',
+      );
+    }
+
+    const isAllowedMatchStatus = (
+      DRAWING_READ_ALLOWED_MATCH_STATUSES as readonly string[]
+    ).includes(round.match.status);
+    if (!isAllowedMatchStatus) {
+      throw new AppError(
+        409,
+        'CONFLICT',
+        'This match is not in a valid state for drawing access.',
+      );
+    }
+
+    if (round.status !== 'ACTIVE' && round.status !== 'ENDED') {
+      throw new AppError(409, 'CONFLICT', 'This round has not started yet.');
+    }
+
+    const hasPlayerSubmitted = round.submissions.some(
+      (submission) => submission.guestId === guest.guestId,
+    );
+    const isRoomInRound = (
+      IN_ROUND_ALLOWED_STATUSES as readonly string[]
+    ).includes(roomContext.room.status);
+    const isMatchInRound = (
+      IN_ROUND_ALLOWED_STATUSES as readonly string[]
+    ).includes(round.match.status);
+
+    const isWritable =
+      isRoomInRound &&
+      isMatchInRound &&
+      round.status === 'ACTIVE' &&
+      round.endedAt === null &&
+      round.endsAt !== null &&
+      now.getTime() < round.endsAt.getTime() &&
+      !hasPlayerSubmitted;
+
+    return {
+      roomId,
+      roundId: round.id,
+      matchId: round.matchId,
+      isWritable,
+    };
+  };
+
   return {
+    authorizeDrawingRoundForRead,
     async authorizeDrawingRound(
       guest: GuestIdentity,
       roomId: string,
       roundId: string,
       now: Date = new Date(),
     ): Promise<AuthorizedDrawingRound> {
-      const fallbackPrisma =
-        prismaInput?.room && prismaInput?.round
-          ? (prismaInput as RoundAuthorizationPrismaClient)
-          : undefined;
-      const prisma = fallbackPrisma ?? getPrismaClient();
-
-      await authorizeRoomMember(prisma, guest, roomId, {
-        allowedStatuses: IN_ROUND_ALLOWED_STATUSES,
-      });
-
-      const round = await prisma.round.findUnique({
-        where: { id: roundId },
-        include: {
-          match: true,
-          submissions: {
-            where: { guestId: guest.guestId },
-          },
-        },
-      });
-
-      if (!round || round.match.roomId !== roomId) {
-        throw new AppError(404, 'NOT_FOUND', 'Active round not found.');
-      }
-
-      const isParticipant =
-        round.match.playerOneGuestId === guest.guestId ||
-        round.match.playerTwoGuestId === guest.guestId;
-      if (!isParticipant) {
-        throw new AppError(
-          403,
-          'FORBIDDEN',
-          'You are not a participant in this match.',
-        );
-      }
-
-      if (
-        round.status !== 'ACTIVE' ||
-        round.endedAt !== null ||
-        (round.endsAt !== null && now.getTime() >= round.endsAt.getTime())
-      ) {
+      const auth = await authorizeDrawingRoundForRead(
+        guest,
+        roomId,
+        roundId,
+        now,
+      );
+      if (!auth.isWritable) {
         throw new AppError(
           409,
           'CONFLICT',
           'This round is no longer accepting drawing operations.',
         );
       }
-
-      if (round.submissions.length > 0) {
-        throw new AppError(
-          409,
-          'CONFLICT',
-          'Your drawing has already been submitted for this round.',
-        );
-      }
-
       return {
-        roomId,
-        roundId: round.id,
-        matchId: round.matchId,
+        roomId: auth.roomId,
+        roundId: auth.roundId,
+        matchId: auth.matchId,
       };
     },
   };
@@ -113,50 +184,161 @@ export function createPrismaRoundAuthorizationContext(
 
 interface StoredOperationMeta {
   sequence: number;
-  canonicalPayload: string;
+  payloadHash: string;
 }
 
 interface PrivateDrawingStream {
   roomId: string;
   roundId: string;
   guestId: string;
-  operations: DrawingOperation[];
+  nextSequence: number;
+  baseOperations: StoredDrawableEntry[];
+  undoableOperations: StoredDrawableEntry[];
+  redoOperations: StoredDrawableEntry[];
   byClientOpId: Map<string, StoredOperationMeta>;
   locked: boolean;
+}
+
+interface RateLimitWindowEntry {
+  timestampMs: number;
+  opCount: number;
+}
+
+class DrawingRateLimitStore {
+  private readonly windows = new Map<string, RateLimitWindowEntry[]>();
+
+  private getPrunedEntries(
+    roomId: string,
+    guestId: string,
+    nowMs: number,
+  ): RateLimitWindowEntry[] {
+    const key = `${roomId}:${guestId}`;
+    const existing = this.windows.get(key);
+    if (!existing) {
+      return [];
+    }
+    const cutoff = nowMs - DRAWING_RATE_LIMIT_WINDOW_MS;
+    const active = existing.filter((entry) => entry.timestampMs > cutoff);
+    if (active.length === 0) {
+      this.windows.delete(key);
+    } else if (active.length !== existing.length) {
+      this.windows.set(key, active);
+    }
+    return active;
+  }
+
+  assertWithinLimit(
+    roomId: string,
+    guestId: string,
+    opCount: number,
+    nowMs: number,
+  ): void {
+    const active = this.getPrunedEntries(roomId, guestId, nowMs);
+    const totalOps = active.reduce((sum, entry) => sum + entry.opCount, 0);
+    if (
+      active.length >= DRAWING_MAX_BATCHES_PER_WINDOW ||
+      totalOps + opCount > DRAWING_MAX_OPS_PER_WINDOW
+    ) {
+      throw new AppError(
+        429,
+        'RATE_LIMITED',
+        'Drawing rate limit exceeded. Please slow down briefly.',
+      );
+    }
+  }
+
+  consume(
+    roomId: string,
+    guestId: string,
+    opCount: number,
+    nowMs: number,
+  ): void {
+    this.assertWithinLimit(roomId, guestId, opCount, nowMs);
+    const key = `${roomId}:${guestId}`;
+    const active = this.getPrunedEntries(roomId, guestId, nowMs);
+    active.push({ timestampMs: nowMs, opCount });
+    this.windows.set(key, active);
+  }
+
+  clearRoom(roomId: string): void {
+    const prefix = `${roomId}:`;
+    for (const key of this.windows.keys()) {
+      if (key.startsWith(prefix)) {
+        this.windows.delete(key);
+      }
+    }
+  }
+
+  clearAll(): void {
+    this.windows.clear();
+  }
 }
 
 function streamKey(roomId: string, roundId: string, guestId: string): string {
   return `${roomId}:${roundId}:${guestId}`;
 }
 
+function normalizeNumber(value: number): number {
+  return value === 0 ? 0 : value;
+}
+
+function canonicalPoint(point: NormalizedPoint): string {
+  return `{"x":${normalizeNumber(point.x)},"y":${normalizeNumber(point.y)}}`;
+}
+
 /**
- * Serializes a DrawingOperation canonically while ignoring any client-supplied sequence.
+ * Deterministically serializes a DrawingCommandOperation while omitting sequence
+ * and normalizing nested point key order so property order never causes false conflicts.
  */
-function canonicalizeOperationWithoutSequence(op: DrawingOperation): string {
+function canonicalizeCommandWithoutSequence(
+  op: DrawingCommandOperation,
+): string {
   if (op.type === 'stroke') {
-    return JSON.stringify({
-      type: op.type,
-      tool: op.tool,
-      color: op.color.toLowerCase(),
-      size: op.size,
-      opacity: op.opacity,
-      points: op.points,
-    });
+    return `{"type":"stroke","tool":${JSON.stringify(op.tool)},"color":${JSON.stringify(op.color.toLowerCase())},"size":${normalizeNumber(op.size)},"opacity":${normalizeNumber(op.opacity)},"points":[${op.points.map(canonicalPoint).join(',')}]}`;
   }
   if (op.type === 'shape') {
-    return JSON.stringify({
-      type: op.type,
-      tool: op.tool,
-      color: op.color.toLowerCase(),
-      size: op.size,
-      opacity: op.opacity,
-      shapeMode: op.shapeMode,
-      shapeThickness: op.shapeThickness,
-      start: op.start,
-      end: op.end,
-    });
+    return `{"type":"shape","tool":${JSON.stringify(op.tool)},"color":${JSON.stringify(op.color.toLowerCase())},"size":${normalizeNumber(op.size)},"opacity":${normalizeNumber(op.opacity)},"shapeMode":${JSON.stringify(op.shapeMode)},"shapeThickness":${normalizeNumber(op.shapeThickness)},"start":${canonicalPoint(op.start)},"end":${canonicalPoint(op.end)}}`;
   }
-  return JSON.stringify({ type: op.type });
+  if (op.type === 'clear') {
+    return '{"type":"clear"}';
+  }
+  if (op.type === 'undo') {
+    return `{"type":"undo","targetClientOperationId":${JSON.stringify(op.targetClientOperationId)}}`;
+  }
+  return `{"type":"redo","targetClientOperationId":${JSON.stringify(op.targetClientOperationId)}}`;
+}
+
+function hashCanonicalCommand(op: DrawingCommandOperation): string {
+  return createHash('sha256')
+    .update(canonicalizeCommandWithoutSequence(op), 'utf8')
+    .digest('hex');
+}
+
+function assertBatchByteLimit(rawPayload: unknown): void {
+  let serialized: string | undefined;
+  try {
+    serialized = JSON.stringify(rawPayload);
+  } catch {
+    throw new AppError(
+      400,
+      'VALIDATION_ERROR',
+      'Drawing batch payload is not serializable.',
+    );
+  }
+  if (typeof serialized !== 'string') {
+    throw new AppError(
+      400,
+      'VALIDATION_ERROR',
+      'Drawing batch payload must be an object.',
+    );
+  }
+  if (Buffer.byteLength(serialized, 'utf8') > MAX_DRAWING_BATCH_BYTES) {
+    throw new AppError(
+      413,
+      'VALIDATION_ERROR',
+      `Drawing batch payload exceeds maximum size of ${MAX_DRAWING_BATCH_BYTES} bytes.`,
+    );
+  }
 }
 
 export interface DrawingStreamServiceDeps {
@@ -167,10 +349,11 @@ export interface DrawingStreamServiceDeps {
 
 /**
  * Manages private per-player drawing operation streams keyed by (roomId, roundId, guestId).
- * Sequence allocation, duplicate detection, and append are synchronous and atomic.
+ * Sequence allocation, duplicate detection, and batch commit are synchronous and atomic.
  */
 export class DrawingStreamService {
   private readonly streams = new Map<string, PrivateDrawingStream>();
+  private readonly rateLimitStore = new DrawingRateLimitStore();
 
   private getOrCreateStream(
     roomId: string,
@@ -184,7 +367,10 @@ export class DrawingStreamService {
         roomId,
         roundId,
         guestId,
-        operations: [],
+        nextSequence: 0,
+        baseOperations: [],
+        undoableOperations: [],
+        redoOperations: [],
         byClientOpId: new Map(),
         locked: false,
       };
@@ -193,9 +379,183 @@ export class DrawingStreamService {
     return stream;
   }
 
+  private applyBatchSync(params: {
+    roomId: string;
+    roundId: string;
+    guestId: string;
+    isWritable: boolean;
+    nowMs: number;
+    consumeRateLimit: boolean;
+    items: ReadonlyArray<{
+      clientOperationId: string;
+      operation: DrawingCommandOperation;
+    }>;
+  }): DrawingBatchAck {
+    const key = streamKey(params.roomId, params.roundId, params.guestId);
+    const existingStream = this.streams.get(key);
+
+    let virtualNextSequence = existingStream?.nextSequence ?? 0;
+    const virtualBase = existingStream
+      ? [...existingStream.baseOperations]
+      : [];
+    const virtualUndoable = existingStream
+      ? [...existingStream.undoableOperations]
+      : [];
+    const virtualRedo = existingStream
+      ? [...existingStream.redoOperations]
+      : [];
+    const seenInBatch = new Map<string, StoredOperationMeta>();
+    const ackItems: DrawingOperationAck[] = [];
+    let newOpsCount = 0;
+
+    for (const item of params.items) {
+      const payloadHash = hashCanonicalCommand(item.operation);
+      const existingMeta =
+        existingStream?.byClientOpId.get(item.clientOperationId) ??
+        seenInBatch.get(item.clientOperationId);
+
+      if (existingMeta) {
+        if (existingMeta.payloadHash !== payloadHash) {
+          throw new AppError(
+            409,
+            'CONFLICT',
+            'Operation ID was already used with a different payload.',
+          );
+        }
+        ackItems.push(
+          drawingOperationAckSchema.parse({
+            sequence: existingMeta.sequence,
+            clientOperationId: item.clientOperationId,
+          }),
+        );
+        continue;
+      }
+
+      if (!params.isWritable || existingStream?.locked) {
+        throw new AppError(
+          409,
+          'CONFLICT',
+          'Your drawing has already been submitted and locked.',
+        );
+      }
+
+      if (virtualNextSequence >= MAX_DRAWING_COMMANDS_PER_ROUND) {
+        throw new AppError(
+          409,
+          'CONFLICT',
+          'Maximum drawing command limit reached for this round.',
+        );
+      }
+
+      const sequence = virtualNextSequence++;
+
+      if (
+        item.operation.type === 'stroke' ||
+        item.operation.type === 'shape' ||
+        item.operation.type === 'clear'
+      ) {
+        if (
+          virtualBase.length + virtualUndoable.length >=
+          MAX_DRAWING_OPERATIONS_REPLAY
+        ) {
+          throw new AppError(
+            409,
+            'CONFLICT',
+            'Maximum drawing operation limit reached for this round.',
+          );
+        }
+
+        const canonicalOperation: DrawingOperation = {
+          ...item.operation,
+          sequence,
+        };
+        virtualUndoable.push({
+          clientOperationId: item.clientOperationId,
+          sequence,
+          operation: canonicalOperation,
+        });
+        virtualRedo.length = 0;
+
+        if (virtualUndoable.length > DEFAULT_HISTORY_LIMIT) {
+          const evicted = virtualUndoable.shift();
+          if (evicted) {
+            virtualBase.push(evicted);
+          }
+        }
+      } else if (item.operation.type === 'undo') {
+        const topUndoable = virtualUndoable[virtualUndoable.length - 1];
+        if (
+          !topUndoable ||
+          topUndoable.clientOperationId !==
+            item.operation.targetClientOperationId
+        ) {
+          throw new AppError(
+            409,
+            'CONFLICT',
+            'Undo target is not the latest undoable operation.',
+          );
+        }
+        virtualUndoable.pop();
+        virtualRedo.push(topUndoable);
+      } else {
+        const topRedo = virtualRedo[virtualRedo.length - 1];
+        if (
+          !topRedo ||
+          topRedo.clientOperationId !== item.operation.targetClientOperationId
+        ) {
+          throw new AppError(
+            409,
+            'CONFLICT',
+            'Redo target is not the latest undone operation.',
+          );
+        }
+        virtualRedo.pop();
+        virtualUndoable.push(topRedo);
+      }
+
+      seenInBatch.set(item.clientOperationId, { sequence, payloadHash });
+      newOpsCount++;
+      ackItems.push(
+        drawingOperationAckSchema.parse({
+          sequence,
+          clientOperationId: item.clientOperationId,
+        }),
+      );
+    }
+
+    if (params.consumeRateLimit) {
+      this.rateLimitStore.consume(
+        params.roomId,
+        params.guestId,
+        newOpsCount,
+        params.nowMs,
+      );
+    }
+
+    if (newOpsCount > 0) {
+      const stream = this.getOrCreateStream(
+        params.roomId,
+        params.roundId,
+        params.guestId,
+      );
+      stream.nextSequence = virtualNextSequence;
+      stream.baseOperations = virtualBase;
+      stream.undoableOperations = virtualUndoable;
+      stream.redoOperations = virtualRedo;
+      for (const [clientOpId, meta] of seenInBatch.entries()) {
+        stream.byClientOpId.set(clientOpId, meta);
+      }
+    }
+
+    return drawingBatchAckSchema.parse({
+      lastAcceptedSequence: virtualNextSequence - 1,
+      accepted: ackItems,
+    });
+  }
+
   /**
    * Synchronously validates lock/limit/idempotency, assigns the next monotonic
-   * server sequence starting at 0, and appends the canonical operation.
+   * server sequence starting at 0, and appends a single canonical operation.
    */
   appendAuthorizedOperation(params: {
     roomId: string;
@@ -204,66 +564,28 @@ export class DrawingStreamService {
     clientOperationId: string;
     operation: DrawingOperation;
   }): DrawingOperationAck {
-    const stream = this.getOrCreateStream(
-      params.roomId,
-      params.roundId,
-      params.guestId,
+    const stream = this.streams.get(
+      streamKey(params.roomId, params.roundId, params.guestId),
     );
-
-    const canonicalPayload = canonicalizeOperationWithoutSequence(
-      params.operation,
-    );
-    const existing = stream.byClientOpId.get(params.clientOperationId);
-    if (existing) {
-      if (existing.canonicalPayload === canonicalPayload) {
-        return drawingOperationAckSchema.parse({
-          sequence: existing.sequence,
+    const ack = this.applyBatchSync({
+      roomId: params.roomId,
+      roundId: params.roundId,
+      guestId: params.guestId,
+      isWritable: !(stream?.locked ?? false),
+      nowMs: Date.now(),
+      consumeRateLimit: false,
+      items: [
+        {
           clientOperationId: params.clientOperationId,
-        });
-      }
-      throw new AppError(
-        409,
-        'CONFLICT',
-        'Operation ID was already used with a different payload.',
-      );
-    }
-
-    if (stream.locked) {
-      throw new AppError(
-        409,
-        'CONFLICT',
-        'Your drawing has already been submitted and locked.',
-      );
-    }
-
-    if (stream.operations.length >= MAX_DRAWING_OPERATIONS_REPLAY) {
-      throw new AppError(
-        409,
-        'CONFLICT',
-        'Maximum drawing operation limit reached for this round.',
-      );
-    }
-
-    const sequence = stream.operations.length;
-    const canonicalOperation: DrawingOperation = {
-      ...params.operation,
-      sequence,
-    };
-
-    stream.operations.push(canonicalOperation);
-    stream.byClientOpId.set(params.clientOperationId, {
-      sequence,
-      canonicalPayload,
+          operation: params.operation,
+        },
+      ],
     });
-
-    return drawingOperationAckSchema.parse({
-      sequence,
-      clientOperationId: params.clientOperationId,
-    });
+    return ack.accepted[0]!;
   }
 
   /**
-   * Authenticates/authorizes the round and atomically appends the drawing operation
+   * Authenticates/authorizes the round and atomically appends a single drawing operation
    * into the sender's private stream without exposing it to the opponent.
    */
   async acceptOperation(
@@ -276,19 +598,91 @@ export class DrawingStreamService {
       deps.roundAuth ?? createPrismaRoundAuthorizationContext(deps.prisma);
     const now = deps.now ? deps.now() : new Date();
 
-    await roundAuth.authorizeDrawingRound(
-      guest,
-      parsed.roomId,
-      parsed.roundId,
-      now,
-    );
+    let isWritable = true;
+    if (roundAuth.authorizeDrawingRoundForRead) {
+      const auth = await roundAuth.authorizeDrawingRoundForRead(
+        guest,
+        parsed.roomId,
+        parsed.roundId,
+        now,
+      );
+      isWritable = auth.isWritable;
+    } else {
+      await roundAuth.authorizeDrawingRound(
+        guest,
+        parsed.roomId,
+        parsed.roundId,
+        now,
+      );
+    }
 
-    return this.appendAuthorizedOperation({
+    const ack = this.applyBatchSync({
       roomId: parsed.roomId,
       roundId: parsed.roundId,
       guestId: guest.guestId,
-      clientOperationId: parsed.clientOperationId,
-      operation: parsed.operation,
+      isWritable,
+      nowMs: now.getTime(),
+      consumeRateLimit: true,
+      items: [
+        {
+          clientOperationId: parsed.clientOperationId,
+          operation: parsed.operation,
+        },
+      ],
+    });
+    return ack.accepted[0]!;
+  }
+
+  /**
+   * Validates, authorizes, rate-limits, and atomically commits a batch of drawing
+   * commands into the sender's private stream without exposing it to the opponent.
+   */
+  async acceptBatch(
+    guest: GuestIdentity,
+    rawPayload: unknown,
+    deps: DrawingStreamServiceDeps = {},
+  ): Promise<DrawingBatchAck> {
+    assertBatchByteLimit(rawPayload);
+    const parsed = drawingBatchPayloadSchema.parse(rawPayload);
+    const now = deps.now ? deps.now() : new Date();
+    const nowMs = now.getTime();
+
+    this.rateLimitStore.assertWithinLimit(
+      parsed.roomId,
+      guest.guestId,
+      0,
+      nowMs,
+    );
+
+    const roundAuth =
+      deps.roundAuth ?? createPrismaRoundAuthorizationContext(deps.prisma);
+
+    let isWritable = true;
+    if (roundAuth.authorizeDrawingRoundForRead) {
+      const auth = await roundAuth.authorizeDrawingRoundForRead(
+        guest,
+        parsed.roomId,
+        parsed.roundId,
+        now,
+      );
+      isWritable = auth.isWritable;
+    } else {
+      await roundAuth.authorizeDrawingRound(
+        guest,
+        parsed.roomId,
+        parsed.roundId,
+        now,
+      );
+    }
+
+    return this.applyBatchSync({
+      roomId: parsed.roomId,
+      roundId: parsed.roundId,
+      guestId: guest.guestId,
+      isWritable,
+      nowMs,
+      consumeRateLimit: true,
+      items: parsed.operations,
     });
   }
 
@@ -302,8 +696,8 @@ export class DrawingStreamService {
   }
 
   /**
-   * Returns a shallow copy of the player's own private operations for self-recovery
-   * or server-side submission/reveal handoff (never for opponent access during active play).
+   * Returns a shallow copy of the player's own effective drawable operations
+   * for self-recovery or server-side submission/reveal handoff.
    */
   getOwnOperations(
     roomId: string,
@@ -311,7 +705,12 @@ export class DrawingStreamService {
     guestId: string,
   ): DrawingOperation[] {
     const stream = this.streams.get(streamKey(roomId, roundId, guestId));
-    return stream ? [...stream.operations] : [];
+    if (!stream) {
+      return [];
+    }
+    return [...stream.baseOperations, ...stream.undoableOperations].map(
+      (entry) => entry.operation,
+    );
   }
 
   hasRoomStreams(roomId: string): boolean {
@@ -329,10 +728,12 @@ export class DrawingStreamService {
         this.streams.delete(key);
       }
     }
+    this.rateLimitStore.clearRoom(roomId);
   }
 
   clearAll(): void {
     this.streams.clear();
+    this.rateLimitStore.clearAll();
   }
 }
 

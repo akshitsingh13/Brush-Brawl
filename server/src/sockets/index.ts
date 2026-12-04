@@ -8,6 +8,7 @@ import {
   REACTION_ALLOWED_STATUSES,
   reactionSendPayloadSchema,
   SOCKET_EVENTS,
+  SOCKET_MAX_HTTP_BUFFER_SIZE,
   type ClientToServerEvents,
   type ServerToClientEvents,
 } from '@draw-battle/shared';
@@ -128,6 +129,7 @@ export function createSocketServer(
       origin: clientOrigin,
       credentials: true,
     },
+    maxHttpBufferSize: SOCKET_MAX_HTTP_BUFFER_SIZE,
   });
 
   io.use(createSocketAuthMiddleware({ prisma: options.prisma }));
@@ -347,6 +349,19 @@ export function createSocketServer(
         ack?.(
           toSocketErrorResponse(error, 'Unable to accept drawing operation.'),
         );
+      }
+    });
+
+    socket.on(SOCKET_EVENTS.DRAWING_BATCH, async (payload, ack) => {
+      try {
+        const guest = getAuthenticatedSocketGuest(socket);
+        const result = await drawingStreamService.acceptBatch(guest, payload, {
+          prisma: options.prisma,
+          roundAuth,
+        });
+        ack?.({ ok: true, data: result });
+      } catch (error) {
+        ack?.(toSocketErrorResponse(error, 'Unable to accept drawing batch.'));
       }
     });
 
