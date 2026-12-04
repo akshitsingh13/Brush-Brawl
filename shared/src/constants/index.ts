@@ -25,6 +25,14 @@ export const ROUND_DURATION_MIN_SECONDS = 30;
 export const ROUND_DURATION_MAX_SECONDS = 300;
 export const CHAT_MESSAGE_MAX_LENGTH = 200;
 export const CHAT_RATE_LIMIT_MS = 3_000;
+export const PRESET_REACTIONS = ['👏', '🔥', '😂', '😮', '❤️', '🎨'] as const;
+export const MAX_ROUND_SCORE = 100;
+export const REMATCH_STATUSES = [
+  'pending',
+  'accepted',
+  'declined',
+  'expired',
+] as const;
 export const REPORT_REASONS = [
   'harassment',
   'inappropriate_content',
@@ -101,7 +109,78 @@ export const SOCKET_EVENTS = {
   ROOM_HOST_TRANSFER_EXPIRED: 'room:host_transfer_expired',
   PLAYER_READY: 'player:ready',
   PLAYER_UPDATED: 'player:updated',
+  GAME_START: 'game:start',
+  GAME_COUNTDOWN: 'game:countdown',
+  GAME_STARTED: 'game:started',
+  ROUND_ENDED: 'round:ended',
+  DRAWING_OPERATION: 'drawing:operation',
+  DRAWING_SYNC: 'drawing:sync',
+  DRAWING_SNAPSHOT: 'drawing:snapshot',
+  ROUND_SUBMIT: 'round:submit',
+  ROUND_SUBMITTED: 'round:submitted',
+  ROUND_RESULT: 'round:result',
+  MATCH_RESULT: 'match:result',
   CHAT_SEND: 'chat:send',
   CHAT_MESSAGE: 'chat:message',
+  REACTION_SEND: 'reaction:send',
+  REACTION_RECEIVED: 'reaction:received',
+  REMATCH_REQUEST: 'rematch:request',
+  REMATCH_UPDATED: 'rematch:updated',
   ERROR: 'error',
+} as const;
+
+export const SOCKET_EVENT_GROUPS = {
+  room: {
+    clientToServer: [
+      SOCKET_EVENTS.ROOM_CREATE,
+      SOCKET_EVENTS.ROOM_JOIN,
+      SOCKET_EVENTS.ROOM_LEAVE,
+    ],
+    serverToClient: [
+      SOCKET_EVENTS.ROOM_CREATED,
+      SOCKET_EVENTS.ROOM_JOINED,
+      SOCKET_EVENTS.ROOM_UPDATED,
+    ],
+  },
+  lobby: {
+    clientToServer: [SOCKET_EVENTS.PLAYER_READY],
+    serverToClient: [SOCKET_EVENTS.PLAYER_UPDATED],
+  },
+  game: {
+    clientToServer: [SOCKET_EVENTS.GAME_START],
+    serverToClient: [
+      SOCKET_EVENTS.GAME_COUNTDOWN,
+      SOCKET_EVENTS.GAME_STARTED,
+      SOCKET_EVENTS.ROUND_ENDED,
+    ],
+  },
+  drawing: {
+    clientToServer: [
+      SOCKET_EVENTS.DRAWING_OPERATION,
+      SOCKET_EVENTS.DRAWING_SYNC,
+    ],
+    serverToClient: [
+      SOCKET_EVENTS.DRAWING_OPERATION,
+      SOCKET_EVENTS.DRAWING_SNAPSHOT,
+    ],
+  },
+  submission: {
+    clientToServer: [SOCKET_EVENTS.ROUND_SUBMIT],
+    serverToClient: [SOCKET_EVENTS.ROUND_SUBMITTED],
+  },
+  results: {
+    clientToServer: [],
+    serverToClient: [SOCKET_EVENTS.ROUND_RESULT, SOCKET_EVENTS.MATCH_RESULT],
+  },
+  social: {
+    clientToServer: [SOCKET_EVENTS.CHAT_SEND, SOCKET_EVENTS.REACTION_SEND],
+    serverToClient: [
+      SOCKET_EVENTS.CHAT_MESSAGE,
+      SOCKET_EVENTS.REACTION_RECEIVED,
+    ],
+  },
+  rematch: {
+    clientToServer: [SOCKET_EVENTS.REMATCH_REQUEST],
+    serverToClient: [SOCKET_EVENTS.REMATCH_UPDATED],
+  },
 } as const;

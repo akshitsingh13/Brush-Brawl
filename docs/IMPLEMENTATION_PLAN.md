@@ -450,7 +450,7 @@ Milestones can overlap where dependencies permit, but do not skip their exit con
 
 - [ ] Authenticate Socket.IO connections using guest sessions.
 - [ ] Join/leave Socket.IO rooms only after backend authorization.
-- [ ] Define shared, typed event names and Zod payload schemas.
+- [x] Define shared, typed event names and Zod payload schemas.
 - [ ] Add acknowledgements or explicit error events for client commands.
 - [ ] Validate room membership, player role and game state for every event.
 - [ ] Add rate and payload limits.

@@ -1,10 +1,22 @@
 import { z } from 'zod';
-import { CHAT_MESSAGE_MAX_LENGTH, SOCKET_EVENTS } from '../constants/index.js';
+import {
+  CHAT_MESSAGE_MAX_LENGTH,
+  MAX_PLAYERS_PER_ROOM,
+  MAX_ROUND_SCORE,
+  PRESET_REACTIONS,
+  REMATCH_STATUSES,
+  SOCKET_EVENTS,
+} from '../constants/index.js';
+import {
+  drawingOperationSchema,
+  drawingOperationsArraySchema,
+} from './drawing.js';
 import type { ApiErrorResponse } from './error.js';
 import {
   hostTransferResolutionSchema,
   joinRequestResolutionSchema,
   lobbyChatMessageSchema,
+  matchStatusSchema,
   pendingHostTransferSchema,
   pendingJoinRequestSchema,
   playerStateSchema,
@@ -12,6 +24,8 @@ import {
   roomSettingsSchema,
   roomStateSchema,
 } from './room.js';
+
+const nonEmptyIdSchema = z.string().trim().min(1);
 
 export const roomCreatePayloadSchema = z.object({
   settings: roomSettingsSchema.optional(),
@@ -151,6 +165,219 @@ export const chatMessagePayloadSchema = z.object({
 
 export type ChatMessagePayload = z.infer<typeof chatMessagePayloadSchema>;
 
+// --- Game lifecycle contracts ---
+
+export const gameStartPayloadSchema = z.object({
+  roomId: nonEmptyIdSchema,
+});
+
+export type GameStartPayload = z.infer<typeof gameStartPayloadSchema>;
+
+export const gameCountdownPayloadSchema = z.object({
+  roomId: nonEmptyIdSchema,
+  matchId: nonEmptyIdSchema,
+  secondsRemaining: z.number().int().min(0).max(5),
+  endsAt: z.iso.datetime(),
+  cancelled: z.boolean(),
+});
+
+export type GameCountdownPayload = z.infer<typeof gameCountdownPayloadSchema>;
+
+export const gameStartedPayloadSchema = z.object({
+  roomId: nonEmptyIdSchema,
+  matchId: nonEmptyIdSchema,
+  roundId: nonEmptyIdSchema,
+  roundNumber: z.number().int().min(1),
+  totalRegularRounds: z.number().int().min(1),
+  isSuddenDeath: z.boolean(),
+  targetWord: z.string().trim().min(1),
+  startedAt: z.iso.datetime(),
+  endsAt: z.iso.datetime(),
+});
+
+export type GameStartedPayload = z.infer<typeof gameStartedPayloadSchema>;
+
+export const roundEndedReasonSchema = z.enum([
+  'both_submitted',
+  'timer_expired',
+  'forfeit',
+  'interrupted',
+]);
+
+export type RoundEndedReason = z.infer<typeof roundEndedReasonSchema>;
+
+export const roundEndedPayloadSchema = z.object({
+  roomId: nonEmptyIdSchema,
+  matchId: nonEmptyIdSchema,
+  roundId: nonEmptyIdSchema,
+  roundNumber: z.number().int().min(1),
+  reason: roundEndedReasonSchema,
+  endedAt: z.iso.datetime(),
+});
+
+export type RoundEndedPayload = z.infer<typeof roundEndedPayloadSchema>;
+
+// --- Drawing synchronization contracts ---
+
+export const drawingOperationPayloadSchema = z.object({
+  roomId: nonEmptyIdSchema,
+  roundId: nonEmptyIdSchema,
+  operation: drawingOperationSchema,
+});
+
+export type DrawingOperationPayload = z.infer<
+  typeof drawingOperationPayloadSchema
+>;
+
+export const drawingOperationEventPayloadSchema = z.object({
+  roomId: nonEmptyIdSchema,
+  roundId: nonEmptyIdSchema,
+  guestId: nonEmptyIdSchema,
+  operation: drawingOperationSchema,
+});
+
+export type DrawingOperationEventPayload = z.infer<
+  typeof drawingOperationEventPayloadSchema
+>;
+
+export const drawingSyncPayloadSchema = z.object({
+  roomId: nonEmptyIdSchema,
+  roundId: nonEmptyIdSchema,
+  lastKnownSequence: z.number().int().min(-1).optional(),
+  operations: drawingOperationsArraySchema,
+});
+
+export type DrawingSyncPayload = z.infer<typeof drawingSyncPayloadSchema>;
+
+export const drawingSnapshotPayloadSchema = z.object({
+  roomId: nonEmptyIdSchema,
+  roundId: nonEmptyIdSchema,
+  guestId: nonEmptyIdSchema,
+  lastSequence: z.number().int().min(-1),
+  operations: drawingOperationsArraySchema,
+});
+
+export type DrawingSnapshotPayload = z.infer<
+  typeof drawingSnapshotPayloadSchema
+>;
+
+// --- Submission contracts ---
+
+export const roundSubmitPayloadSchema = z.object({
+  roomId: nonEmptyIdSchema,
+  roundId: nonEmptyIdSchema,
+  isBlank: z.boolean().optional(),
+  operations: drawingOperationsArraySchema.optional(),
+});
+
+export type RoundSubmitPayload = z.infer<typeof roundSubmitPayloadSchema>;
+
+export const roundSubmittedPayloadSchema = z.object({
+  roomId: nonEmptyIdSchema,
+  roundId: nonEmptyIdSchema,
+  guestId: nonEmptyIdSchema,
+  submittedAt: z.iso.datetime(),
+  allSubmitted: z.boolean(),
+});
+
+export type RoundSubmittedPayload = z.infer<typeof roundSubmittedPayloadSchema>;
+
+// --- Results contracts ---
+
+export const playerRoundScoreSchema = z.object({
+  guestId: nonEmptyIdSchema,
+  roundScore: z.number().int().min(0).max(MAX_ROUND_SCORE),
+  cumulativeScore: z.number().int().min(0),
+  isBlank: z.boolean(),
+  imageUrl: z.string().trim().min(1).nullable().optional(),
+});
+
+export type PlayerRoundScore = z.infer<typeof playerRoundScoreSchema>;
+
+export const roundResultPayloadSchema = z.object({
+  roomId: nonEmptyIdSchema,
+  matchId: nonEmptyIdSchema,
+  roundId: nonEmptyIdSchema,
+  roundNumber: z.number().int().min(1),
+  isSuddenDeath: z.boolean(),
+  targetWord: z.string().trim().min(1),
+  results: z.array(playerRoundScoreSchema).min(1).max(MAX_PLAYERS_PER_ROOM),
+  nextMatchStatus: matchStatusSchema,
+});
+
+export type RoundResultPayload = z.infer<typeof roundResultPayloadSchema>;
+
+export const matchResultPlayerSchema = z.object({
+  guestId: nonEmptyIdSchema,
+  totalScore: z.number().int().min(0),
+});
+
+export type MatchResultPlayer = z.infer<typeof matchResultPlayerSchema>;
+
+export const matchResultPayloadSchema = z.object({
+  roomId: nonEmptyIdSchema,
+  matchId: nonEmptyIdSchema,
+  status: z.enum(['MATCH_COMPLETED', 'INTERRUPTED']),
+  winnerGuestId: nonEmptyIdSchema.nullable(),
+  players: z.array(matchResultPlayerSchema).min(1).max(MAX_PLAYERS_PER_ROOM),
+  completedAt: z.iso.datetime(),
+});
+
+export type MatchResultPayload = z.infer<typeof matchResultPayloadSchema>;
+
+// --- Reaction contracts ---
+
+export const reactionEmojiSchema = z.enum(PRESET_REACTIONS);
+
+export type ReactionEmoji = z.infer<typeof reactionEmojiSchema>;
+
+export const reactionSendPayloadSchema = z.object({
+  roomId: nonEmptyIdSchema,
+  targetGuestId: nonEmptyIdSchema,
+  emoji: reactionEmojiSchema,
+});
+
+export type ReactionSendPayload = z.infer<typeof reactionSendPayloadSchema>;
+
+export const reactionReceivedPayloadSchema = z.object({
+  roomId: nonEmptyIdSchema,
+  fromGuestId: nonEmptyIdSchema,
+  targetGuestId: nonEmptyIdSchema,
+  emoji: reactionEmojiSchema,
+  sentAt: z.iso.datetime(),
+});
+
+export type ReactionReceivedPayload = z.infer<
+  typeof reactionReceivedPayloadSchema
+>;
+
+// --- Rematch contracts ---
+
+export const rematchActionSchema = z.enum(['request', 'accept', 'decline']);
+
+export type RematchAction = z.infer<typeof rematchActionSchema>;
+
+export const rematchStatusSchema = z.enum(REMATCH_STATUSES);
+
+export type RematchStatus = z.infer<typeof rematchStatusSchema>;
+
+export const rematchRequestPayloadSchema = z.object({
+  roomId: nonEmptyIdSchema,
+  action: rematchActionSchema,
+});
+
+export type RematchRequestPayload = z.infer<typeof rematchRequestPayloadSchema>;
+
+export const rematchUpdatedPayloadSchema = z.object({
+  roomId: nonEmptyIdSchema,
+  status: rematchStatusSchema,
+  requestedByGuestId: nonEmptyIdSchema.nullable(),
+  acceptedGuestIds: z.array(nonEmptyIdSchema).max(MAX_PLAYERS_PER_ROOM),
+  expiresAt: z.iso.datetime().nullable(),
+});
+
+export type RematchUpdatedPayload = z.infer<typeof rematchUpdatedPayloadSchema>;
+
 export type SocketAck<T = void> =
   | (T extends void ? { ok: true } : { ok: true; data: T })
   | ({ ok: false } & ApiErrorResponse);
@@ -169,9 +396,33 @@ export interface ClientToServerEvents {
     payload: PlayerReadyPayload,
     ack?: (response: SocketAck<PlayerUpdatedPayload>) => void,
   ) => void;
+  [SOCKET_EVENTS.GAME_START]: (
+    payload: GameStartPayload,
+    ack?: (response: SocketAck) => void,
+  ) => void;
+  [SOCKET_EVENTS.DRAWING_OPERATION]: (
+    payload: DrawingOperationPayload,
+    ack?: (response: SocketAck) => void,
+  ) => void;
+  [SOCKET_EVENTS.DRAWING_SYNC]: (
+    payload: DrawingSyncPayload,
+    ack?: (response: SocketAck<DrawingSnapshotPayload>) => void,
+  ) => void;
+  [SOCKET_EVENTS.ROUND_SUBMIT]: (
+    payload: RoundSubmitPayload,
+    ack?: (response: SocketAck<RoundSubmittedPayload>) => void,
+  ) => void;
   [SOCKET_EVENTS.CHAT_SEND]: (
     payload: ChatSendPayload,
     ack?: (response: SocketAck<ChatMessagePayload>) => void,
+  ) => void;
+  [SOCKET_EVENTS.REACTION_SEND]: (
+    payload: ReactionSendPayload,
+    ack?: (response: SocketAck<ReactionReceivedPayload>) => void,
+  ) => void;
+  [SOCKET_EVENTS.REMATCH_REQUEST]: (
+    payload: RematchRequestPayload,
+    ack?: (response: SocketAck<RematchUpdatedPayload>) => void,
   ) => void;
 }
 
@@ -207,6 +458,18 @@ export interface ServerToClientEvents {
     payload: RoomHostTransferExpiredPayload,
   ) => void;
   [SOCKET_EVENTS.PLAYER_UPDATED]: (payload: PlayerUpdatedPayload) => void;
+  [SOCKET_EVENTS.GAME_COUNTDOWN]: (payload: GameCountdownPayload) => void;
+  [SOCKET_EVENTS.GAME_STARTED]: (payload: GameStartedPayload) => void;
+  [SOCKET_EVENTS.ROUND_ENDED]: (payload: RoundEndedPayload) => void;
+  [SOCKET_EVENTS.DRAWING_OPERATION]: (
+    payload: DrawingOperationEventPayload,
+  ) => void;
+  [SOCKET_EVENTS.DRAWING_SNAPSHOT]: (payload: DrawingSnapshotPayload) => void;
+  [SOCKET_EVENTS.ROUND_SUBMITTED]: (payload: RoundSubmittedPayload) => void;
+  [SOCKET_EVENTS.ROUND_RESULT]: (payload: RoundResultPayload) => void;
+  [SOCKET_EVENTS.MATCH_RESULT]: (payload: MatchResultPayload) => void;
   [SOCKET_EVENTS.CHAT_MESSAGE]: (payload: ChatMessagePayload) => void;
+  [SOCKET_EVENTS.REACTION_RECEIVED]: (payload: ReactionReceivedPayload) => void;
+  [SOCKET_EVENTS.REMATCH_UPDATED]: (payload: RematchUpdatedPayload) => void;
   [SOCKET_EVENTS.ERROR]: (payload: ApiErrorResponse) => void;
 }
