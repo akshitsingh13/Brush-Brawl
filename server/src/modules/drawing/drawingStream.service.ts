@@ -6,20 +6,29 @@ import {
   DRAWING_RATE_LIMIT_WINDOW_MS,
   DRAWING_READ_ALLOWED_MATCH_STATUSES,
   DRAWING_READ_ALLOWED_ROOM_STATUSES,
+  DRAWING_SNAPSHOT_OP_INTERVAL,
+  DRAWING_SNAPSHOT_VERSION,
   drawingBatchAckSchema,
   drawingBatchPayloadSchema,
   drawingOperationAckSchema,
   drawingOperationPayloadSchema,
+  drawingSnapshotSchema,
+  drawingSyncPayloadSchema,
+  drawingSyncResponseSchema,
   IN_ROUND_ALLOWED_STATUSES,
   MAX_DRAWING_BATCH_BYTES,
   MAX_DRAWING_COMMANDS_PER_ROUND,
   MAX_DRAWING_OPERATIONS_REPLAY,
+  MAX_DRAWING_SNAPSHOT_BYTES,
   type DrawingBatchAck,
   type DrawingCommandOperation,
   type DrawingOperation,
   type DrawingOperationAck,
+  type DrawingSnapshot,
+  type DrawingSyncResponse,
   type GuestIdentity,
   type NormalizedPoint,
+  type StoredCommandEntry,
   type StoredDrawableEntry,
 } from '@draw-battle/shared';
 import { getPrismaClient } from '../../database/prisma.js';
@@ -195,6 +204,8 @@ interface PrivateDrawingStream {
   baseOperations: StoredDrawableEntry[];
   undoableOperations: StoredDrawableEntry[];
   redoOperations: StoredDrawableEntry[];
+  recentCommands: StoredCommandEntry[];
+  snapshots: DrawingSnapshot[];
   byClientOpId: Map<string, StoredOperationMeta>;
   locked: boolean;
 }
@@ -341,6 +352,88 @@ function assertBatchByteLimit(rawPayload: unknown): void {
   }
 }
 
+function createEmptySnapshot(
+  roomId: string,
+  roundId: string,
+  guestId: string,
+  now: Date,
+): DrawingSnapshot {
+  return drawingSnapshotSchema.parse({
+    version: DRAWING_SNAPSHOT_VERSION,
+    roomId,
+    roundId,
+    guestId,
+    lastSequence: -1,
+    baseOperations: [],
+    undoableOperations: [],
+    redoOperations: [],
+    createdAt: now.toISOString(),
+  });
+}
+
+function isSnapshotUsable(
+  snapshot: unknown,
+  expectedRoomId: string,
+  expectedRoundId: string,
+  expectedGuestId: string,
+): snapshot is DrawingSnapshot {
+  const parsed = drawingSnapshotSchema.safeParse(snapshot);
+  if (!parsed.success) {
+    return false;
+  }
+  const snap = parsed.data;
+  if (
+    snap.roomId !== expectedRoomId ||
+    snap.roundId !== expectedRoundId ||
+    snap.guestId !== expectedGuestId
+  ) {
+    return false;
+  }
+  if (
+    snap.baseOperations.length + snap.undoableOperations.length >
+    MAX_DRAWING_OPERATIONS_REPLAY
+  ) {
+    return false;
+  }
+  try {
+    return (
+      Buffer.byteLength(JSON.stringify(snap), 'utf8') <=
+      MAX_DRAWING_SNAPSHOT_BYTES
+    );
+  } catch {
+    return false;
+  }
+}
+
+function collectContiguousCommandsAfter(
+  commands: ReadonlyArray<StoredCommandEntry>,
+  afterSequence: number,
+  headSequence: number,
+): StoredCommandEntry[] | null {
+  if (afterSequence === headSequence) {
+    return [];
+  }
+  const expectedStart = afterSequence + 1;
+  const collected: StoredCommandEntry[] = [];
+  let expectedNext = expectedStart;
+
+  for (const entry of commands) {
+    if (entry.sequence < expectedStart) {
+      continue;
+    }
+    if (entry.sequence !== expectedNext) {
+      return null;
+    }
+    collected.push(entry);
+    expectedNext++;
+  }
+
+  if (expectedNext !== headSequence + 1) {
+    return null;
+  }
+  return collected;
+}
+
 export interface DrawingStreamServiceDeps {
   prisma?: Partial<RoundAuthorizationPrismaClient>;
   roundAuth?: RoundAuthorizationContext;
@@ -371,6 +464,8 @@ export class DrawingStreamService {
         baseOperations: [],
         undoableOperations: [],
         redoOperations: [],
+        recentCommands: [],
+        snapshots: [],
         byClientOpId: new Map(),
         locked: false,
       };
@@ -405,6 +500,7 @@ export class DrawingStreamService {
       ? [...existingStream.redoOperations]
       : [];
     const seenInBatch = new Map<string, StoredOperationMeta>();
+    const newCommandEntries: StoredCommandEntry[] = [];
     const ackItems: DrawingOperationAck[] = [];
     let newOpsCount = 0;
 
@@ -482,6 +578,11 @@ export class DrawingStreamService {
             virtualBase.push(evicted);
           }
         }
+        newCommandEntries.push({
+          clientOperationId: item.clientOperationId,
+          sequence,
+          operation: canonicalOperation,
+        });
       } else if (item.operation.type === 'undo') {
         const topUndoable = virtualUndoable[virtualUndoable.length - 1];
         if (
@@ -497,6 +598,11 @@ export class DrawingStreamService {
         }
         virtualUndoable.pop();
         virtualRedo.push(topUndoable);
+        newCommandEntries.push({
+          clientOperationId: item.clientOperationId,
+          sequence,
+          operation: { ...item.operation, sequence },
+        });
       } else {
         const topRedo = virtualRedo[virtualRedo.length - 1];
         if (
@@ -511,6 +617,11 @@ export class DrawingStreamService {
         }
         virtualRedo.pop();
         virtualUndoable.push(topRedo);
+        newCommandEntries.push({
+          clientOperationId: item.clientOperationId,
+          sequence,
+          operation: { ...item.operation, sequence },
+        });
       }
 
       seenInBatch.set(item.clientOperationId, { sequence, payloadHash });
@@ -542,9 +653,11 @@ export class DrawingStreamService {
       stream.baseOperations = virtualBase;
       stream.undoableOperations = virtualUndoable;
       stream.redoOperations = virtualRedo;
+      stream.recentCommands.push(...newCommandEntries);
       for (const [clientOpId, meta] of seenInBatch.entries()) {
         stream.byClientOpId.set(clientOpId, meta);
       }
+      this.maybeCreateSnapshotCheckpoint(stream, new Date(params.nowMs));
     }
 
     return drawingBatchAckSchema.parse({
@@ -684,6 +797,233 @@ export class DrawingStreamService {
       consumeRateLimit: true,
       items: parsed.operations,
     });
+  }
+
+  private maybeCreateSnapshotCheckpoint(
+    stream: PrivateDrawingStream,
+    now: Date,
+  ): void {
+    const lastSnapshotSeq =
+      stream.snapshots.length > 0
+        ? stream.snapshots[stream.snapshots.length - 1]!.lastSequence
+        : -1;
+    const opsSinceLastSnapshot = stream.nextSequence - 1 - lastSnapshotSeq;
+    if (opsSinceLastSnapshot < DRAWING_SNAPSHOT_OP_INTERVAL) {
+      return;
+    }
+
+    const candidate: DrawingSnapshot = {
+      version: DRAWING_SNAPSHOT_VERSION,
+      roomId: stream.roomId,
+      roundId: stream.roundId,
+      guestId: stream.guestId,
+      lastSequence: stream.nextSequence - 1,
+      baseOperations: stream.baseOperations.map((entry) => ({ ...entry })),
+      undoableOperations: stream.undoableOperations.map((entry) => ({
+        ...entry,
+      })),
+      redoOperations: stream.redoOperations.map((entry) => ({ ...entry })),
+      createdAt: now.toISOString(),
+    };
+
+    if (
+      !isSnapshotUsable(
+        candidate,
+        stream.roomId,
+        stream.roundId,
+        stream.guestId,
+      )
+    ) {
+      return;
+    }
+
+    stream.snapshots.push(candidate);
+    if (stream.snapshots.length > 2) {
+      const evictedSnapshot = stream.snapshots.shift();
+      if (evictedSnapshot) {
+        const minRetainedSeq = stream.snapshots[0]!.lastSequence;
+        stream.recentCommands = stream.recentCommands.filter(
+          (cmd) => cmd.sequence > minRetainedSeq,
+        );
+      }
+    }
+  }
+
+  /**
+   * Authorizes and recovers the authenticated player's own private drawing stream
+   * using contiguous delta operations or the latest valid snapshot + subsequent ops.
+   */
+  async recoverStream(
+    guest: GuestIdentity,
+    rawPayload: unknown,
+    deps: DrawingStreamServiceDeps = {},
+  ): Promise<DrawingSyncResponse> {
+    const parsed = drawingSyncPayloadSchema.parse(rawPayload);
+    const roundAuth =
+      deps.roundAuth ?? createPrismaRoundAuthorizationContext(deps.prisma);
+    const now = deps.now ? deps.now() : new Date();
+
+    if (roundAuth.authorizeDrawingRoundForRead) {
+      await roundAuth.authorizeDrawingRoundForRead(
+        guest,
+        parsed.roomId,
+        parsed.roundId,
+        now,
+      );
+    } else {
+      await roundAuth.authorizeDrawingRound(
+        guest,
+        parsed.roomId,
+        parsed.roundId,
+        now,
+      );
+    }
+
+    const stream = this.streams.get(
+      streamKey(parsed.roomId, parsed.roundId, guest.guestId),
+    );
+    const headSequence = stream ? stream.nextSequence - 1 : -1;
+
+    if (parsed.lastKnownSequence > headSequence) {
+      throw new AppError(
+        409,
+        'CONFLICT',
+        'Cannot sync from a future sequence number ahead of the server stream.',
+      );
+    }
+
+    if (!stream || headSequence === -1) {
+      return drawingSyncResponseSchema.parse({
+        mode: 'delta',
+        roomId: parsed.roomId,
+        roundId: parsed.roundId,
+        lastSequence: -1,
+        operations: [],
+      });
+    }
+
+    if (parsed.lastKnownSequence === headSequence) {
+      return drawingSyncResponseSchema.parse({
+        mode: 'delta',
+        roomId: parsed.roomId,
+        roundId: parsed.roundId,
+        lastSequence: headSequence,
+        operations: [],
+      });
+    }
+
+    // Try contiguous delta recovery when client already has a valid sequence >= 0
+    if (parsed.lastKnownSequence >= 0) {
+      const deltaOps = collectContiguousCommandsAfter(
+        stream.recentCommands,
+        parsed.lastKnownSequence,
+        headSequence,
+      );
+      if (
+        deltaOps !== null &&
+        deltaOps.length <= MAX_DRAWING_OPERATIONS_REPLAY
+      ) {
+        return drawingSyncResponseSchema.parse({
+          mode: 'delta',
+          roomId: parsed.roomId,
+          roundId: parsed.roundId,
+          lastSequence: headSequence,
+          operations: deltaOps,
+        });
+      }
+    }
+
+    // Try snapshots from newest to oldest, verifying schema, size, and contiguous subsequent ops
+    for (let i = stream.snapshots.length - 1; i >= 0; i--) {
+      const candidate = stream.snapshots[i];
+      if (
+        !isSnapshotUsable(
+          candidate,
+          parsed.roomId,
+          parsed.roundId,
+          guest.guestId,
+        )
+      ) {
+        continue;
+      }
+      const subsequentOps = collectContiguousCommandsAfter(
+        stream.recentCommands,
+        candidate.lastSequence,
+        headSequence,
+      );
+      if (subsequentOps === null) {
+        continue;
+      }
+      if (subsequentOps.length > MAX_DRAWING_OPERATIONS_REPLAY) {
+        throw new AppError(
+          409,
+          'CONFLICT',
+          'Recovery replay limit exceeded for subsequent operations.',
+        );
+      }
+      return drawingSyncResponseSchema.parse({
+        mode: 'snapshot',
+        roomId: parsed.roomId,
+        roundId: parsed.roundId,
+        snapshot: candidate,
+        subsequentOperations: subsequentOps,
+      });
+    }
+
+    // Fallback to full replay from -1 when no valid snapshot exists
+    const fullReplayOps = collectContiguousCommandsAfter(
+      stream.recentCommands,
+      -1,
+      headSequence,
+    );
+    if (fullReplayOps === null) {
+      throw new AppError(
+        409,
+        'CONFLICT',
+        'Drawing stream history is non-contiguous and cannot be safely recovered.',
+      );
+    }
+    if (fullReplayOps.length > MAX_DRAWING_OPERATIONS_REPLAY) {
+      throw new AppError(
+        409,
+        'CONFLICT',
+        'Drawing stream exceeds maximum replay limit without a valid snapshot.',
+      );
+    }
+
+    return drawingSyncResponseSchema.parse({
+      mode: 'snapshot',
+      roomId: parsed.roomId,
+      roundId: parsed.roundId,
+      snapshot: createEmptySnapshot(
+        parsed.roomId,
+        parsed.roundId,
+        guest.guestId,
+        now,
+      ),
+      subsequentOperations: fullReplayOps,
+    });
+  }
+
+  /**
+   * Returns the latest valid snapshot for the player's own private stream, if any.
+   */
+  getLatestOwnSnapshot(
+    roomId: string,
+    roundId: string,
+    guestId: string,
+  ): DrawingSnapshot | null {
+    const stream = this.streams.get(streamKey(roomId, roundId, guestId));
+    if (!stream) {
+      return null;
+    }
+    for (let i = stream.snapshots.length - 1; i >= 0; i--) {
+      const snap = stream.snapshots[i];
+      if (isSnapshotUsable(snap, roomId, roundId, guestId)) {
+        return snap;
+      }
+    }
+    return null;
   }
 
   /**

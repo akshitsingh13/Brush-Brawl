@@ -365,6 +365,27 @@ export function createSocketServer(
       }
     });
 
+    socket.on(SOCKET_EVENTS.DRAWING_SYNC, async (payload, ack) => {
+      try {
+        const guest = getAuthenticatedSocketGuest(socket);
+        const result = await drawingStreamService.recoverStream(
+          guest,
+          payload,
+          {
+            prisma: options.prisma,
+            roundAuth,
+          },
+        );
+        if (result.mode === 'delta') {
+          ack?.({ ok: true, data: result });
+        } else {
+          ack?.({ ok: true, data: result });
+        }
+      } catch (error) {
+        ack?.(toSocketErrorResponse(error, 'Unable to recover drawing state.'));
+      }
+    });
+
     await socket.join(guestChannel(guestId));
 
     try {
