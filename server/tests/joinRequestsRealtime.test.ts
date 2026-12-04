@@ -19,6 +19,7 @@ import {
   JOIN_REQUEST_TTL_MS,
   JoinRequestStore,
 } from '../dist/modules/rooms/joinRequests.store.js';
+import { RoomLifecycleManager } from '../dist/modules/rooms/roomLifecycle.manager.js';
 import type { RoomsPrismaClient } from '../dist/modules/rooms/rooms.service.js';
 import {
   createSocketServer,
@@ -219,7 +220,11 @@ function createInMemoryRealtimePrisma() {
         include,
       }: {
         where: { id: string };
-        data: { lastActivityAt?: Date };
+        data: {
+          lastActivityAt?: Date;
+          closedAt?: Date | null;
+          hostId?: string;
+        };
         include?: {
           memberships?: {
             where?: { leftAt?: null };
@@ -233,6 +238,12 @@ function createInMemoryRealtimePrisma() {
         }
         if (data.lastActivityAt) {
           room.lastActivityAt = data.lastActivityAt;
+        }
+        if (data.closedAt !== undefined) {
+          room.closedAt = data.closedAt;
+        }
+        if (data.hostId !== undefined) {
+          room.hostId = data.hostId;
         }
         room.updatedAt = new Date();
         return {
@@ -307,6 +318,28 @@ function createInMemoryRealtimePrisma() {
         };
         memberships.set(key, created);
         return { ...created };
+      },
+    ),
+    update: vi.fn(
+      async ({
+        where,
+        data,
+      }: {
+        where: { roomId_guestId: { roomId: string; guestId: string } };
+        data: { leftAt?: Date | null; isReady?: boolean };
+      }) => {
+        const key = `${where.roomId_guestId.roomId}:${where.roomId_guestId.guestId}`;
+        const existing = memberships.get(key);
+        if (!existing) {
+          throw new Error(`Membership ${key} not found`);
+        }
+        if (data.leftAt !== undefined) {
+          existing.leftAt = data.leftAt;
+        }
+        if (data.isReady !== undefined) {
+          existing.isReady = data.isReady;
+        }
+        return { ...existing };
       },
     ),
   };
@@ -475,7 +508,7 @@ describe('joinRequests real-time Socket.IO integration', () => {
     }
   });
 
-  async function startRealtimeServer() {
+  async function startRealtimeServer(lifecycleManager?: RoomLifecycleManager) {
     const prisma = createInMemoryRealtimePrisma();
     const ioRef: { current?: TypedSocketServer } = {};
     const app = createApp({
@@ -483,12 +516,14 @@ describe('joinRequests real-time Socket.IO integration', () => {
       prisma: prisma as unknown as GuestPrismaClient &
         Partial<RoomsPrismaClient>,
       joinRequestStore: store,
+      lifecycleManager,
       getSocketServer: () => ioRef.current,
     });
     httpServer = createServer(app);
     const socketServer = createSocketServer(httpServer, {
       prisma: prisma as unknown as GuestPrismaClient,
       joinRequestStore: store,
+      lifecycleManager,
     });
     ioRef.current = socketServer;
     io = socketServer;
@@ -846,5 +881,67 @@ describe('joinRequests real-time Socket.IO integration', () => {
     const approved = await approvedPromise;
     expect(approved.joinRequest.requestId).toBe(req2.requestId);
     expect(approved.joinRequest.status).toBe('APPROVED');
+  });
+
+  it('marks room membership as left without transaction errors when grace period expires', async () => {
+    const consoleErrorSpy = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => {});
+    const lifecycleManager = new RoomLifecycleManager();
+
+    try {
+      const { baseUrl, prisma } = await startRealtimeServer(lifecycleManager);
+      const host = await createGuestSession(baseUrl, 'GraceHost', 'brush');
+      const hostSocket = await connectClient(baseUrl, host.cookie);
+
+      const createRes = await fetch(`${baseUrl}/api/rooms`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: host.cookie },
+        body: JSON.stringify({}),
+      });
+      const { room } = (await createRes.json()) as {
+        room: { id: string; code: string; hostId: string };
+      };
+
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        hostSocket.disconnect();
+        await expect.poll(() => lifecycleManager.getGraceCount()).toBe(1);
+
+        await vi.advanceTimersByTimeAsync(30_000);
+      } finally {
+        vi.useRealTimers();
+      }
+
+      await expect
+        .poll(async () => {
+          const active = await prisma.roomMembership.findMany({
+            where: {
+              guestId: room.hostId,
+              leftAt: null,
+              room: { closedAt: null },
+            },
+          });
+          return active.length;
+        })
+        .toBe(0);
+
+      expect(prisma.roomMembership.update).toHaveBeenCalledWith({
+        where: {
+          roomId_guestId: {
+            roomId: room.id,
+            guestId: room.hostId,
+          },
+        },
+        data: {
+          leftAt: expect.any(Date),
+          isReady: false,
+        },
+      });
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+    } finally {
+      lifecycleManager.clearAll();
+      consoleErrorSpy.mockRestore();
+    }
   });
 });
