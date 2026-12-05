@@ -317,13 +317,89 @@ describe('M3.7.1 session:replaced handling', () => {
     expect(onSocketError).toHaveBeenLastCalledWith(
       'This session is now active in another tab.',
     );
+    expect(onSessionReplaced).toHaveBeenCalledTimes(1);
     expect(onSessionReplaced).toHaveBeenCalledWith('duplicate_tab');
 
-    // Subsequent connect / connect_error events on superseded socket are ignored
+    // Duplicate session:replaced and subsequent connect / connect_error events are ignored
+    socket.emitLocal(SOCKET_EVENTS.SESSION_REPLACED, {
+      reason: 'duplicate_tab',
+    });
     socket.emitLocal('connect');
     socket.emitLocal('connect_error', new Error('Should be ignored'));
+    expect(onSessionReplaced).toHaveBeenCalledTimes(1);
     expect(loadCurrentRoom).not.toHaveBeenCalled();
     expect(onConnectionState).toHaveBeenLastCalledWith('disconnected');
+
+    cleanup();
+  });
+
+  it('does not trigger onReconnectRoomSynced when loadCurrentRoom fails or resolves stale after a newer reconnect or cleanup', async () => {
+    const socket = createMockSocket();
+    let rejectFirst!: (err: Error) => void;
+    let resolveSecond!: (room: RoomState | null) => void;
+    let callCount = 0;
+
+    const loadCurrentRoom = vi.fn(() => {
+      callCount += 1;
+      if (callCount === 1) {
+        return new Promise<RoomState | null>((_, reject) => {
+          rejectFirst = reject;
+        });
+      }
+      if (callCount === 2) {
+        return new Promise<RoomState | null>((resolve) => {
+          resolveSecond = resolve;
+        });
+      }
+      return Promise.resolve({ ...sampleRoom, id: 'room_latest' });
+    });
+
+    const onRoomChange = vi.fn();
+    const onReconnectRoomSynced = vi.fn();
+
+    const cleanup = bindRoomSocket(socket as unknown as TypedClientSocket, {
+      onConnectionState: vi.fn(),
+      onSocketError: vi.fn(),
+      onRoomChange,
+      onJoinRequested: vi.fn(),
+      onJoinApproved: vi.fn(),
+      onJoinRejected: vi.fn(),
+      onJoinExpired: vi.fn(),
+      onHostTransferRequested: vi.fn(),
+      onHostTransferAccepted: vi.fn(),
+      onHostTransferNotice: vi.fn(),
+      onRoomClosed: vi.fn(),
+      onRoomKicked: vi.fn(),
+      onReconnectRoomSynced,
+      loadCurrentRoom,
+    });
+
+    // Initial connect
+    socket.emitLocal('connect');
+    expect(loadCurrentRoom).not.toHaveBeenCalled();
+
+    // First reconnect fails
+    socket.emitLocal('disconnect');
+    socket.emitLocal('connect');
+    rejectFirst(new Error('Network error'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onReconnectRoomSynced).not.toHaveBeenCalled();
+
+    // Second reconnect starts, then third reconnect supersedes it before second resolves
+    socket.emitLocal('disconnect');
+    socket.emitLocal('connect');
+    socket.emitLocal('disconnect');
+    socket.emitLocal('connect');
+    await Promise.resolve();
+    expect(onReconnectRoomSynced).toHaveBeenCalledTimes(1);
+    expect(onReconnectRoomSynced).toHaveBeenCalledWith('room_latest');
+
+    // Late resolution of second reconnect must be ignored
+    resolveSecond(sampleRoom);
+    await Promise.resolve();
+    expect(onReconnectRoomSynced).toHaveBeenCalledTimes(1);
+    expect(onRoomChange).not.toHaveBeenCalledWith(sampleRoom);
 
     cleanup();
   });

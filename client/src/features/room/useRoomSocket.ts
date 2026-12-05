@@ -64,6 +64,8 @@ export interface UseRoomSocketOptions {
   initialRoom?: RoomState | null;
   createSocket?: () => TypedClientSocket;
   loadCurrentRoom?: () => Promise<RoomState | null>;
+  onReconnectRoomSynced?: (roomId: string) => void;
+  onSessionReplaced?: (reason: 'duplicate_tab') => void;
 }
 
 export interface UseRoomSocketResult {
@@ -71,6 +73,7 @@ export interface UseRoomSocketResult {
   setRoom: (room: RoomState | null) => void;
   connectionState: SocketConnectionState;
   socketError: string | null;
+  replaced: boolean;
   pendingJoinRequests: PendingJoinRequest[];
   removePendingJoinRequest: (requestId: string) => void;
   outgoingJoinOutcome: OutgoingJoinOutcome | null;
@@ -145,6 +148,7 @@ export function bindRoomSocket(
   let cancelled = false;
   let replaced = false;
   let hasConnectedOnce = false;
+  let reconnectEpoch = 0;
 
   handlers.onConnectionState('connecting');
   handlers.onSocketError(null);
@@ -157,10 +161,11 @@ export function bindRoomSocket(
     handlers.onSocketError(null);
 
     if (hasConnectedOnce) {
+      const currentEpoch = ++reconnectEpoch;
       void handlers
         .loadCurrentRoom()
         .then((latestRoom) => {
-          if (!cancelled && !replaced) {
+          if (!cancelled && !replaced && currentEpoch === reconnectEpoch) {
             handlers.onRoomChange(latestRoom);
             if (latestRoom) {
               handlers.onReconnectRoomSynced?.(latestRoom.id);
@@ -193,6 +198,7 @@ export function bindRoomSocket(
       return;
     }
     replaced = true;
+    reconnectEpoch++;
     if (socket.io) {
       socket.io.reconnection(false);
       if (socket.io.opts) {
@@ -391,6 +397,7 @@ export function bindRoomSocket(
 
   return () => {
     cancelled = true;
+    reconnectEpoch++;
     socket.off('connect', handleConnect);
     socket.off('disconnect', handleDisconnect);
     socket.off('connect_error', handleConnectError);
@@ -444,6 +451,8 @@ export function useRoomSocket(
     initialRoom = null,
     createSocket = createClientSocket,
     loadCurrentRoom = fetchCurrentRoom,
+    onReconnectRoomSynced,
+    onSessionReplaced,
   } = options;
 
   const [room, setRoom] = useState<RoomState | null>(initialRoom);
@@ -451,6 +460,7 @@ export function useRoomSocket(
     guest ? 'connecting' : 'disconnected',
   );
   const [socketError, setSocketError] = useState<string | null>(null);
+  const [replaced, setReplaced] = useState(false);
   const [pendingJoinRequests, setPendingJoinRequests] = useState<
     PendingJoinRequest[]
   >([]);
@@ -471,6 +481,10 @@ export function useRoomSocket(
   const activeRoomIdRef = useRef<string | null>(activeRoomId);
   activeRoomIdRef.current = activeRoomId;
   const sessionReplacedRef = useRef(false);
+  const onReconnectRoomSyncedRef = useRef(onReconnectRoomSynced);
+  onReconnectRoomSyncedRef.current = onReconnectRoomSynced;
+  const onSessionReplacedRef = useRef(onSessionReplaced);
+  onSessionReplacedRef.current = onSessionReplaced;
 
   useEffect(() => {
     setRoom(initialRoom);
@@ -525,6 +539,7 @@ export function useRoomSocket(
   useEffect(() => {
     if (!guestId) {
       sessionReplacedRef.current = false;
+      setReplaced(false);
       setConnectionState('disconnected');
       setSocketError(null);
       setPendingJoinRequests([]);
@@ -662,10 +677,16 @@ export function useRoomSocket(
           .catch(() => {
             // Keep existing messages if reconnect chat backfill fails transiently.
           });
+        onReconnectRoomSyncedRef.current?.(roomId);
       },
-      onSessionReplaced: () => {
+      onSessionReplaced: (reason) => {
+        if (sessionReplacedRef.current) {
+          return;
+        }
         sessionReplacedRef.current = true;
+        setReplaced(true);
         setNotice({ type: 'session_replaced' });
+        onSessionReplacedRef.current?.(reason);
       },
       loadCurrentRoom,
     });
@@ -676,6 +697,7 @@ export function useRoomSocket(
     setRoom,
     connectionState,
     socketError,
+    replaced,
     pendingJoinRequests,
     removePendingJoinRequest,
     outgoingJoinOutcome,

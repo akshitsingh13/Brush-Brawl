@@ -56,7 +56,18 @@ export {
 export {
   useDrawingSync,
   type UseDrawingSyncOptions,
+  type UseDrawingSyncResult,
 } from './hooks/useDrawingSync';
+export {
+  DrawingRecoveryCoordinator,
+  type DraftRecoveryStatus,
+  type DrawingRecoveryCoordinatorDeps,
+  type DrawingRecoveryResult,
+  type DrawingRecoveryScope,
+  type DrawingRecoveryState,
+  type DrawingRecoveryStatus,
+  type DrawingRecoveryTransport,
+} from './sync/DrawingRecoveryCoordinator';
 export {
   DrawingSyncController,
   type DrawingRoundContext,
