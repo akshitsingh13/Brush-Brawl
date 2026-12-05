@@ -623,4 +623,424 @@ describe('M3.6.3 DrawingSyncController & DrawingEngine integration', () => {
 
     engine.destroy();
   });
+
+  it('M3.7.2c: handoffs restored sequence from DrawingEngine without emitting restored ops and assigns next local sequence', () => {
+    const socket = createMockSocket(true);
+    const displayCanvas = {
+      width: 600,
+      height: 450,
+      clientWidth: 600,
+      clientHeight: 450,
+      getContext: vi.fn(() => null),
+      getBoundingClientRect: () => ({
+        left: 0,
+        top: 0,
+        width: 600,
+        height: 450,
+        right: 600,
+        bottom: 450,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }),
+    } as unknown as HTMLCanvasElement;
+    const engine = new DrawingEngine({ surface: createMockSurface() });
+    const detachDisplay = engine.attach(displayCanvas);
+    engine.resize(600, 450, 1);
+    const controller = new DrawingSyncController({
+      socket,
+      roomId: 'room_1',
+      roundId: 'round_1',
+      batchDelayMs: 50,
+    });
+    const detach = controller.attachEngine(engine);
+
+    const restored = engine.loadSnapshotState(
+      {
+        version: 1,
+        roomId: 'room_1',
+        roundId: 'round_1',
+        guestId: 'guest_1',
+        lastSequence: 2,
+        baseOperations: [
+          {
+            clientOperationId: 'base_0',
+            sequence: 0,
+            operation: makeStroke(0),
+          },
+        ],
+        undoableOperations: [
+          { clientOperationId: 'u_1', sequence: 1, operation: makeStroke(1) },
+        ],
+        redoOperations: [
+          { clientOperationId: 'r_2', sequence: 2, operation: makeStroke(2) },
+        ],
+        createdAt: '2026-12-06T00:00:00.000Z',
+      },
+      [
+        {
+          clientOperationId: 'sub_3',
+          sequence: 3,
+          operation: makeStroke(3),
+        },
+      ],
+    );
+
+    expect(socket.emitted).toHaveLength(0);
+    expect(controller.getPendingCommands()).toHaveLength(0);
+
+    controller.applyRestoredSnapshotState({
+      roomId: 'room_1',
+      roundId: 'round_1',
+      lastSequence: restored.lastSequence,
+      knownAcceptedOperations: restored.knownAcceptedOperations,
+    });
+
+    expect(controller.getState()).toEqual({
+      status: 'idle',
+      pendingCount: 0,
+      lastKnownSequence: 3,
+      lastError: null,
+    });
+
+    // Re-enqueuing an already-known restored ID is ignored
+    expect(
+      controller.enqueue({
+        clientOperationId: 'u_1',
+        operation: makeStroke(1),
+      }),
+    ).toBe(false);
+
+    // Next local stroke gets sequence 4 and flushes cleanly
+    engine.beginStroke(1, 100, 100);
+    engine.endStroke(1);
+    expect(controller.getPendingCommands()[0]!.operation.sequence).toBe(4);
+    expect(controller.flush()).toBe(true);
+    expect(socket.emitted).toHaveLength(1);
+
+    detach();
+    detachDisplay();
+    controller.stop();
+    engine.destroy();
+  });
+
+  it('M3.7.2c: reconciles known accepted identities, preserves unmatched pending ops in FIFO order, and keeps historical undo/redo unreconciled', () => {
+    const socket = createMockSocket(true);
+    const controller = new DrawingSyncController({
+      socket,
+      roomId: 'room_1',
+      roundId: 'round_1',
+      batchDelayMs: 50,
+    });
+
+    // Client has: stroke_1 (lost ack, in snapshot at seq 0), undo_1 (lost ack, NOT in snapshot), offline_2 (unacked)
+    controller.enqueue({
+      clientOperationId: 'stroke_1',
+      operation: makeStroke(0),
+    });
+    controller.enqueue({
+      clientOperationId: 'undo_1',
+      operation: {
+        type: 'undo',
+        sequence: 0,
+        targetClientOperationId: 'stroke_1',
+      },
+    });
+    controller.enqueue({
+      clientOperationId: 'offline_2',
+      operation: makeStroke(1),
+    });
+
+    controller.applyRestoredSnapshotState({
+      roomId: 'room_1',
+      roundId: 'round_1',
+      lastSequence: 1,
+      knownAcceptedOperations: [{ clientOperationId: 'stroke_1', sequence: 0 }],
+    });
+
+    // stroke_1 is reconciled; undo_1 (absent from snapshot) and offline_2 remain in FIFO order
+    expect(
+      controller.getPendingCommands().map((c) => c.clientOperationId),
+    ).toEqual(['undo_1', 'offline_2']);
+    expect(controller.getState().pendingCount).toBe(2);
+    expect(controller.getState().lastKnownSequence).toBe(1);
+
+    // Subsequent command appends after existing pending items in FIFO order
+    controller.enqueue({
+      clientOperationId: 'new_3',
+      operation: makeStroke(2),
+    });
+    expect(
+      controller.getPendingCommands().map((c) => c.clientOperationId),
+    ).toEqual(['undo_1', 'offline_2', 'new_3']);
+
+    controller.stop();
+  });
+
+  it('M3.7.2c: rejects pre-handoff late acknowledgements using epoch invalidation', () => {
+    const socket = createMockSocket(true);
+    const controller = new DrawingSyncController({
+      socket,
+      roomId: 'room_1',
+      roundId: 'round_1',
+      batchDelayMs: 50,
+    });
+
+    controller.enqueue({
+      clientOperationId: 'op_0',
+      operation: makeStroke(0),
+    });
+    expect(controller.flush()).toBe(true);
+    const staleAck = socket.emitted[0]!.ack!;
+
+    controller.applyRestoredSnapshotState({
+      roomId: 'room_1',
+      roundId: 'round_1',
+      lastSequence: 5,
+      knownAcceptedOperations: [{ clientOperationId: 'snap_5', sequence: 5 }],
+    });
+
+    // Late ack from pre-handoff batch must be ignored
+    staleAck({
+      ok: true,
+      data: {
+        lastAcceptedSequence: 99,
+        accepted: [{ clientOperationId: 'op_0', sequence: 99 }],
+      },
+    });
+
+    expect(controller.getState().lastKnownSequence).toBe(5);
+    expect(
+      controller.getPendingCommands().map((c) => c.clientOperationId),
+    ).toEqual(['op_0']);
+
+    controller.stop();
+  });
+
+  it('M3.7.2c: enforces validation atomically for stopped controller, wrong room/round, stale sequence, conflicting IDs/sequences, and repeated handoffs', () => {
+    const socket = createMockSocket(true);
+    const controller = new DrawingSyncController({
+      socket,
+      roomId: 'room_1',
+      roundId: 'round_1',
+      batchDelayMs: 50,
+    });
+
+    controller.applyRestoredSnapshotState({
+      roomId: 'room_1',
+      roundId: 'round_1',
+      lastSequence: 2,
+      knownAcceptedOperations: [
+        { clientOperationId: 'op_0', sequence: 0 },
+        { clientOperationId: 'op_2', sequence: 2 },
+      ],
+    });
+
+    // Repeated identical handoff is idempotent
+    controller.applyRestoredSnapshotState({
+      roomId: 'room_1',
+      roundId: 'round_1',
+      lastSequence: 2,
+      knownAcceptedOperations: [
+        { clientOperationId: 'op_0', sequence: 0 },
+        { clientOperationId: 'op_2', sequence: 2 },
+      ],
+    });
+
+    // Enqueue pending op and start an in-flight batch to verify atomicity on error
+    controller.enqueue({
+      clientOperationId: 'pending_3',
+      operation: makeStroke(3),
+    });
+    expect(controller.flush()).toBe(true);
+
+    // Wrong room/round
+    expect(() =>
+      controller.applyRestoredSnapshotState({
+        roomId: 'room_other',
+        roundId: 'round_1',
+        lastSequence: 3,
+      }),
+    ).toThrow(/does not match/i);
+
+    // Stale sequence (< lastKnownSequence)
+    expect(() =>
+      controller.applyRestoredSnapshotState({
+        roomId: 'room_1',
+        roundId: 'round_1',
+        lastSequence: 1,
+      }),
+    ).toThrow(/stale snapshot/i);
+
+    // Conflicting sequence for existing ID
+    expect(() =>
+      controller.applyRestoredSnapshotState({
+        roomId: 'room_1',
+        roundId: 'round_1',
+        lastSequence: 3,
+        knownAcceptedOperations: [{ clientOperationId: 'op_0', sequence: 1 }],
+      }),
+    ).toThrow(/Conflicting sequence/i);
+
+    // Conflicting ID for existing sequence
+    expect(() =>
+      controller.applyRestoredSnapshotState({
+        roomId: 'room_1',
+        roundId: 'round_1',
+        lastSequence: 3,
+        knownAcceptedOperations: [
+          { clientOperationId: 'other_id', sequence: 2 },
+        ],
+      }),
+    ).toThrow(/Conflicting clientOperationId/i);
+
+    // Out-of-range sequence > lastSequence
+    expect(() =>
+      controller.applyRestoredSnapshotState({
+        roomId: 'room_1',
+        roundId: 'round_1',
+        lastSequence: 3,
+        knownAcceptedOperations: [{ clientOperationId: 'op_9', sequence: 9 }],
+      }),
+    ).toThrow(/invalid sequence/i);
+
+    // Controller state and in-flight batch must remain untouched after failed validations
+    expect(controller.getState().lastKnownSequence).toBe(2);
+    expect(controller.getState().status).toBe('syncing');
+    expect(controller.getPendingCommands()).toHaveLength(1);
+
+    // Original in-flight ack still succeeds (epoch was NOT bumped on failed validations)
+    socket.emitted[0]!.ack?.({
+      ok: true,
+      data: {
+        lastAcceptedSequence: 3,
+        accepted: [{ clientOperationId: 'pending_3', sequence: 3 }],
+      },
+    });
+    expect(controller.getState().lastKnownSequence).toBe(3);
+    expect(controller.getState().pendingCount).toBe(0);
+
+    // Stopped controller rejects; resume() restores ability to hand off and switch sockets
+    controller.stop();
+    expect(() =>
+      controller.applyRestoredSnapshotState({
+        roomId: 'room_1',
+        roundId: 'round_1',
+        lastSequence: 4,
+      }),
+    ).toThrow(/stopped/i);
+
+    controller.resume();
+    const socket2 = createMockSocket(true);
+    controller.setSocket(socket2);
+    controller.applyRestoredSnapshotState({
+      roomId: 'room_1',
+      roundId: 'round_1',
+      lastSequence: 4,
+      knownAcceptedOperations: [{ clientOperationId: 'op_4', sequence: 4 }],
+    });
+    expect(controller.getState().lastKnownSequence).toBe(4);
+
+    controller.stop();
+  });
+
+  it('M3.7.2c: schedules batch flush for remaining pending commands after handoff and respects locked, disconnected, and no-duplicate-timer guards', () => {
+    vi.useFakeTimers();
+    const socket = createMockSocket(true);
+    const controller = new DrawingSyncController({
+      socket,
+      roomId: 'room_1',
+      roundId: 'round_1',
+      batchDelayMs: 50,
+      syncIntervalMs: 10_000,
+    });
+
+    controller.enqueue({
+      clientOperationId: 'op_0',
+      operation: makeStroke(0),
+    });
+    controller.enqueue({
+      clientOperationId: 'op_1',
+      operation: makeStroke(1),
+    });
+    controller.enqueue({
+      clientOperationId: 'op_2',
+      operation: makeStroke(2),
+    });
+    expect(controller.flush()).toBe(true);
+    expect(socket.emitted).toHaveLength(1);
+
+    // Handoff reconciles op_0, returns op_1 & op_2 to pending, and schedules batch flush
+    controller.applyRestoredSnapshotState({
+      roomId: 'room_1',
+      roundId: 'round_1',
+      lastSequence: 0,
+      knownAcceptedOperations: [{ clientOperationId: 'op_0', sequence: 0 }],
+    });
+    // Repeated handoff must not create duplicate batch timers
+    controller.applyRestoredSnapshotState({
+      roomId: 'room_1',
+      roundId: 'round_1',
+      lastSequence: 0,
+      knownAcceptedOperations: [{ clientOperationId: 'op_0', sequence: 0 }],
+    });
+
+    expect(
+      controller.getPendingCommands().map((c) => c.clientOperationId),
+    ).toEqual(['op_1', 'op_2']);
+    expect(socket.emitted).toHaveLength(1);
+
+    // Advance by batchDelayMs (50ms): emits exactly one batch with ['op_1', 'op_2'] in FIFO order
+    vi.advanceTimersByTime(50);
+    expect(socket.emitted).toHaveLength(2);
+    expect(
+      socket.emitted[1]!.payload.operations.map((o) => o.clientOperationId),
+    ).toEqual(['op_1', 'op_2']);
+
+    socket.emitted[1]!.ack?.({
+      ok: true,
+      data: {
+        lastAcceptedSequence: 2,
+        accepted: [
+          { clientOperationId: 'op_1', sequence: 1 },
+          { clientOperationId: 'op_2', sequence: 2 },
+        ],
+      },
+    });
+    expect(controller.getState()).toEqual({
+      status: 'idle',
+      pendingCount: 0,
+      lastKnownSequence: 2,
+      lastError: null,
+    });
+
+    // Disconnected socket: handoff preserves pending ops without scheduling flush
+    socket.connected = false;
+    controller.enqueue({
+      clientOperationId: 'op_3',
+      operation: makeStroke(3),
+    });
+    controller.applyRestoredSnapshotState({
+      roomId: 'room_1',
+      roundId: 'round_1',
+      lastSequence: 2,
+    });
+    expect(controller.getState().status).toBe('disconnected');
+    vi.advanceTimersByTime(100);
+    expect(socket.emitted).toHaveLength(2);
+
+    // Locked controller: handoff preserves pending ops without scheduling flush
+    socket.connected = true;
+    controller.markLocked();
+    controller.applyRestoredSnapshotState({
+      roomId: 'room_1',
+      roundId: 'round_1',
+      lastSequence: 2,
+    });
+    expect(controller.getState().status).toBe('locked');
+    vi.advanceTimersByTime(100);
+    expect(socket.emitted).toHaveLength(2);
+
+    controller.stop();
+  });
 });

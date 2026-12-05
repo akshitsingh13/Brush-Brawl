@@ -222,6 +222,10 @@ describe('M3.7.2b DrawingEngine.loadSnapshotState()', () => {
       baseCount: 2,
       undoableCount: 0,
       redoCount: 0,
+      knownAcceptedOperations: [
+        { clientOperationId: 'base_1', sequence: 0 },
+        { clientOperationId: 'base_2', sequence: 1 },
+      ],
     });
     expect(emitted).toHaveLength(0);
     expect(engine.canUndo()).toBe(false);
@@ -273,6 +277,13 @@ describe('M3.7.2b DrawingEngine.loadSnapshotState()', () => {
       baseCount: 1,
       undoableCount: 2,
       redoCount: 2,
+      knownAcceptedOperations: [
+        { clientOperationId: 'op_base', sequence: 0 },
+        { clientOperationId: 'op_u1', sequence: 1 },
+        { clientOperationId: 'op_u2', sequence: 2 },
+        { clientOperationId: 'op_r1', sequence: 3 },
+        { clientOperationId: 'op_r2', sequence: 4 },
+      ],
     });
     expect(emitted).toHaveLength(0);
     expect(engine.getHistoryCounts()).toEqual({ undo: 2, redo: 2 });
@@ -383,6 +394,14 @@ describe('M3.7.2b DrawingEngine.loadSnapshotState()', () => {
       baseCount: 0,
       undoableCount: 4,
       redoCount: 0,
+      knownAcceptedOperations: [
+        { clientOperationId: 'op_0', sequence: 0 },
+        { clientOperationId: 'op_1', sequence: 1 },
+        { clientOperationId: 'cmd_undo_1', sequence: 2 },
+        { clientOperationId: 'cmd_redo_1', sequence: 3 },
+        { clientOperationId: 'op_4', sequence: 4 },
+        { clientOperationId: 'op_5', sequence: 5 },
+      ],
     });
 
     // Clear left canvas empty, and undoing clear restores prior artwork
@@ -405,6 +424,7 @@ describe('M3.7.2b DrawingEngine.loadSnapshotState()', () => {
       baseCount: 0,
       undoableCount: 0,
       redoCount: 0,
+      knownAcceptedOperations: [],
     });
     expect(artwork.ctx.getLog()).toEqual([]);
     expect(engine.canUndo()).toBe(false);
@@ -446,12 +466,15 @@ describe('M3.7.2b DrawingEngine.loadSnapshotState()', () => {
       ],
     );
 
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       lastSequence: DEFAULT_HISTORY_LIMIT,
       baseCount: 1,
       undoableCount: DEFAULT_HISTORY_LIMIT,
       redoCount: 0,
     });
+    expect(result.knownAcceptedOperations).toHaveLength(
+      DEFAULT_HISTORY_LIMIT + 1,
+    );
     expect(engine.getHistoryCounts()).toEqual({
       undo: DEFAULT_HISTORY_LIMIT,
       redo: 0,

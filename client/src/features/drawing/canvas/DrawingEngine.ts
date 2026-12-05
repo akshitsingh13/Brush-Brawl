@@ -43,11 +43,22 @@ import { downloadBlobAsFile } from './export';
 import { HistoryManager, type HistoryAvailability } from './HistoryManager';
 import { renderDrawingOperation, replayDrawingOperations } from './replay';
 
+export interface KnownAcceptedOperation {
+  readonly clientOperationId: string;
+  readonly sequence: number;
+}
+
 export interface RestoredSnapshotState {
   readonly lastSequence: number;
   readonly baseCount: number;
   readonly undoableCount: number;
   readonly redoCount: number;
+  /**
+   * Partial set of accepted operation identities directly represented in
+   * snapshot drawable arrays and subsequent recovery commands. Does not
+   * include historical undo/redo command IDs at sequence <= snapshot.lastSequence.
+   */
+  readonly knownAcceptedOperations: ReadonlyArray<KnownAcceptedOperation>;
 }
 
 const subsequentCommandsArraySchema = z
@@ -431,6 +442,7 @@ export class DrawingEngine {
     }
 
     const seenClientOpIds = new Set<string>();
+    const knownAcceptedOperations: KnownAcceptedOperation[] = [];
     const registerSnapshotEntries = (
       entries: ReadonlyArray<StoredDrawableEntry>,
       label: string,
@@ -447,6 +459,10 @@ export class DrawingEngine {
           );
         }
         seenClientOpIds.add(entry.clientOperationId);
+        knownAcceptedOperations.push({
+          clientOperationId: entry.clientOperationId,
+          sequence: entry.sequence,
+        });
         return { ...entry };
       });
 
@@ -486,6 +502,10 @@ export class DrawingEngine {
         );
       }
       seenClientOpIds.add(entry.clientOperationId);
+      knownAcceptedOperations.push({
+        clientOperationId: entry.clientOperationId,
+        sequence: entry.sequence,
+      });
 
       if (
         entry.operation.type === 'stroke' ||
@@ -654,6 +674,7 @@ export class DrawingEngine {
       baseCount: workingBase.length,
       undoableCount: workingUndoable.length,
       redoCount: workingRedo.length,
+      knownAcceptedOperations,
     };
   }
 

@@ -18,6 +18,7 @@ import type { Socket } from 'socket.io-client';
 import type {
   CommittedDrawingCommand,
   DrawingEngine,
+  KnownAcceptedOperation,
 } from '../canvas/DrawingEngine';
 
 export type DrawingSyncStatus =
@@ -33,6 +34,13 @@ export interface DrawingSyncState {
 export interface DrawingRoundContext {
   readonly roomId: string;
   readonly roundId: string;
+}
+
+export interface ApplyRestoredSnapshotParams {
+  readonly roomId: string;
+  readonly roundId: string;
+  readonly lastSequence: number;
+  readonly knownAcceptedOperations?: ReadonlyArray<KnownAcceptedOperation>;
 }
 
 export type DrawingSyncSocket = Pick<
@@ -323,6 +331,157 @@ export class DrawingSyncController {
     active.locked = true;
     active.status = 'locked';
     this.clearBatchAndRetryTimers();
+    this.notifyState();
+  }
+
+  /**
+   * Atomically applies restored server sequence state and optional partial
+   * known-accepted operation identities for the active round.
+   *
+   * - Rejects when stopped, when room/round does not match the active round,
+   *   when lastSequence regresses, or when any operation identity conflicts.
+   * - Reconciles only identities explicitly present in `knownAcceptedOperations`
+   *   using their exact server sequences (safe under unique clientOperationId
+   *   generation and server idempotency-hash enforcement); preserves all other
+   *   pending outbox entries in FIFO order and schedules a batch flush when
+   *   unlocked and connected.
+   * - Invalidates any pre-handoff in-flight ack/retry callbacks via `epoch`.
+   */
+  applyRestoredSnapshotState(params: ApplyRestoredSnapshotParams): void {
+    if (this.stopped) {
+      throw new Error(
+        'Cannot apply restored snapshot state while DrawingSyncController is stopped.',
+      );
+    }
+    if (
+      typeof params.roomId !== 'string' ||
+      params.roomId.trim().length === 0 ||
+      typeof params.roundId !== 'string' ||
+      params.roundId.trim().length === 0
+    ) {
+      throw new Error('Restored snapshot handoff requires roomId and roundId.');
+    }
+    if (!Number.isInteger(params.lastSequence) || params.lastSequence < -1) {
+      throw new RangeError(
+        `Invalid restored lastSequence (${params.lastSequence}).`,
+      );
+    }
+    if (
+      this.activeRoomId !== params.roomId ||
+      this.activeRoundId !== params.roundId
+    ) {
+      throw new Error(
+        'Restored snapshot roomId/roundId does not match the active round context.',
+      );
+    }
+
+    const active = this.getActiveRound()!;
+    if (params.lastSequence < active.lastKnownSequence) {
+      throw new RangeError(
+        `Cannot apply stale snapshot sequence (${params.lastSequence}) behind lastKnownSequence (${active.lastKnownSequence}).`,
+      );
+    }
+
+    const idByExistingSequence = new Map<number, string>();
+    for (const [existingId, existingSeq] of active.acknowledgedIds.entries()) {
+      idByExistingSequence.set(existingSeq, existingId);
+    }
+
+    const supplied = params.knownAcceptedOperations ?? [];
+    const seenBatchIds = new Set<string>();
+    const seenBatchSequences = new Set<number>();
+    const validatedEntries: KnownAcceptedOperation[] = [];
+
+    for (const op of supplied) {
+      if (
+        !op ||
+        typeof op.clientOperationId !== 'string' ||
+        op.clientOperationId.trim().length === 0
+      ) {
+        throw new Error(
+          'knownAcceptedOperations contains an invalid clientOperationId.',
+        );
+      }
+      if (
+        !Number.isInteger(op.sequence) ||
+        op.sequence < 0 ||
+        op.sequence > params.lastSequence
+      ) {
+        throw new RangeError(
+          `Operation "${op.clientOperationId}" has invalid sequence (${op.sequence}) for lastSequence (${params.lastSequence}).`,
+        );
+      }
+      if (seenBatchIds.has(op.clientOperationId)) {
+        throw new Error(
+          `Duplicate clientOperationId "${op.clientOperationId}" in knownAcceptedOperations.`,
+        );
+      }
+      if (seenBatchSequences.has(op.sequence)) {
+        throw new Error(
+          `Duplicate sequence (${op.sequence}) in knownAcceptedOperations.`,
+        );
+      }
+
+      const existingSeqForId = active.acknowledgedIds.get(op.clientOperationId);
+      if (existingSeqForId !== undefined && existingSeqForId !== op.sequence) {
+        throw new Error(
+          `Conflicting sequence (${op.sequence}) for already-acknowledged operation "${op.clientOperationId}" (existing: ${existingSeqForId}).`,
+        );
+      }
+
+      const existingIdForSeq = idByExistingSequence.get(op.sequence);
+      if (
+        existingIdForSeq !== undefined &&
+        existingIdForSeq !== op.clientOperationId
+      ) {
+        throw new Error(
+          `Conflicting clientOperationId "${op.clientOperationId}" for already-acknowledged sequence (${op.sequence}) (existing: "${existingIdForSeq}").`,
+        );
+      }
+
+      seenBatchIds.add(op.clientOperationId);
+      seenBatchSequences.add(op.sequence);
+      validatedEntries.push({
+        clientOperationId: op.clientOperationId,
+        sequence: op.sequence,
+      });
+    }
+
+    // All validation passed — apply atomically
+    this.clearAckTimer();
+    this.clearRetryTimer();
+    active.epoch++;
+    this.resetInFlightState(active);
+
+    for (const op of validatedEntries) {
+      active.acknowledgedIds.set(op.clientOperationId, op.sequence);
+      active.pendingIds.delete(op.clientOperationId);
+    }
+
+    if (seenBatchIds.size > 0) {
+      active.outbox = active.outbox.filter(
+        (entry) => !seenBatchIds.has(entry.clientOperationId),
+      );
+    }
+
+    if (active.outbox.length === 0) {
+      this.clearBatchTimer();
+    }
+
+    active.lastKnownSequence = params.lastSequence;
+    active.retryAttempt = 0;
+    active.lastError = null;
+    if (!active.locked) {
+      active.status =
+        active.outbox.length > 0 && !this.socket?.connected
+          ? 'disconnected'
+          : 'idle';
+    }
+
+    if (active.outbox.length > 0 && !active.locked && this.socket?.connected) {
+      this.scheduleBatchFlush();
+    }
+
     this.notifyState();
   }
 
