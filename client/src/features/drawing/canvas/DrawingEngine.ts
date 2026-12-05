@@ -5,11 +5,16 @@ import {
   DEFAULT_HISTORY_LIMIT,
   DEFAULT_SHAPE_MODE,
   DEFAULT_SHAPE_THICKNESS,
+  drawingSnapshotSchema,
   MAX_DRAWING_OPERATION_POINTS,
+  MAX_DRAWING_OPERATIONS_REPLAY,
+  storedCommandEntrySchema,
   type DrawingCommandOperation,
   type DrawingOperation,
+  type StoredCommandEntry,
   type StoredDrawableEntry,
 } from '@draw-battle/shared';
+import { z } from 'zod';
 import {
   clampBrushOpacity,
   clampBrushSize,
@@ -36,7 +41,18 @@ import {
 } from './coordinates';
 import { downloadBlobAsFile } from './export';
 import { HistoryManager, type HistoryAvailability } from './HistoryManager';
-import { replayDrawingOperations } from './replay';
+import { renderDrawingOperation, replayDrawingOperations } from './replay';
+
+export interface RestoredSnapshotState {
+  readonly lastSequence: number;
+  readonly baseCount: number;
+  readonly undoableCount: number;
+  readonly redoCount: number;
+}
+
+const subsequentCommandsArraySchema = z
+  .array(storedCommandEntrySchema)
+  .max(MAX_DRAWING_OPERATIONS_REPLAY);
 
 export interface DrawingEngineOptions {
   surface?: CanvasSurface;
@@ -370,6 +386,275 @@ export class DrawingEngine {
     this.history.clearAll();
     this.notifyHistoryListeners();
     return ordered;
+  }
+
+  /**
+   * Atomically validates and restores a server-provided snapshot and
+   * contiguous subsequent commands onto the canvas and history stacks
+   * without emitting synchronization commands.
+   *
+   * On success, any previously active pointer gesture is cancelled.
+   * On failure, both the previous surface (artwork + preview) and any
+   * previously active pointer gesture state are restored.
+   */
+  loadSnapshotState(
+    rawSnapshot: unknown,
+    rawSubsequentOperations: unknown = [],
+  ): RestoredSnapshotState {
+    if (this.destroyed) {
+      throw new Error(
+        'Cannot restore snapshot into a destroyed DrawingEngine.',
+      );
+    }
+
+    const snapshot = drawingSnapshotSchema.parse(rawSnapshot);
+    const subsequentOperations: StoredCommandEntry[] =
+      subsequentCommandsArraySchema.parse(rawSubsequentOperations ?? []);
+
+    if (snapshot.undoableOperations.length > this.history.maxEntries) {
+      throw new RangeError(
+        `Snapshot undoableOperations length (${snapshot.undoableOperations.length}) exceeds engine history limit (${this.history.maxEntries}).`,
+      );
+    }
+    if (snapshot.redoOperations.length > this.history.maxEntries) {
+      throw new RangeError(
+        `Snapshot redoOperations length (${snapshot.redoOperations.length}) exceeds engine history limit (${this.history.maxEntries}).`,
+      );
+    }
+    if (
+      snapshot.baseOperations.length + snapshot.undoableOperations.length >
+      MAX_DRAWING_OPERATIONS_REPLAY
+    ) {
+      throw new RangeError(
+        'Snapshot drawable operations exceed maximum replay limit.',
+      );
+    }
+
+    const seenClientOpIds = new Set<string>();
+    const registerSnapshotEntries = (
+      entries: ReadonlyArray<StoredDrawableEntry>,
+      label: string,
+    ): StoredDrawableEntry[] =>
+      entries.map((entry) => {
+        if (entry.operation.sequence !== entry.sequence) {
+          throw new Error(
+            `${label} entry sequence (${entry.sequence}) does not match operation sequence (${entry.operation.sequence}).`,
+          );
+        }
+        if (seenClientOpIds.has(entry.clientOperationId)) {
+          throw new Error(
+            `Duplicate clientOperationId "${entry.clientOperationId}" in snapshot ${label}.`,
+          );
+        }
+        seenClientOpIds.add(entry.clientOperationId);
+        return { ...entry };
+      });
+
+    const workingBase = registerSnapshotEntries(
+      snapshot.baseOperations,
+      'baseOperations',
+    );
+    const workingUndoable = registerSnapshotEntries(
+      snapshot.undoableOperations,
+      'undoableOperations',
+    );
+    let workingRedo = registerSnapshotEntries(
+      snapshot.redoOperations,
+      'redoOperations',
+    );
+
+    let expectedNextSequence = snapshot.lastSequence + 1;
+    for (const entry of subsequentOperations) {
+      if (entry.sequence < expectedNextSequence) {
+        throw new Error(
+          `Duplicate or out-of-order subsequent sequence ${entry.sequence}; expected ${expectedNextSequence}.`,
+        );
+      }
+      if (entry.sequence > expectedNextSequence) {
+        throw new Error(
+          `Subsequent operation sequence gap: expected ${expectedNextSequence}, received ${entry.sequence}.`,
+        );
+      }
+      if (entry.operation.sequence !== entry.sequence) {
+        throw new Error(
+          `Subsequent entry sequence (${entry.sequence}) does not match operation sequence (${entry.operation.sequence}).`,
+        );
+      }
+      if (seenClientOpIds.has(entry.clientOperationId)) {
+        throw new Error(
+          `Duplicate clientOperationId "${entry.clientOperationId}" in subsequentOperations.`,
+        );
+      }
+      seenClientOpIds.add(entry.clientOperationId);
+
+      if (
+        entry.operation.type === 'stroke' ||
+        entry.operation.type === 'shape' ||
+        entry.operation.type === 'clear'
+      ) {
+        if (
+          workingBase.length + workingUndoable.length >=
+          MAX_DRAWING_OPERATIONS_REPLAY
+        ) {
+          throw new RangeError(
+            'Restored drawable operations exceed maximum replay limit.',
+          );
+        }
+        workingUndoable.push({
+          clientOperationId: entry.clientOperationId,
+          sequence: entry.sequence,
+          operation: entry.operation,
+        });
+        workingRedo = [];
+        if (workingUndoable.length > this.history.maxEntries) {
+          const evicted = workingUndoable.shift();
+          if (evicted) {
+            workingBase.push(evicted);
+          }
+        }
+      } else if (entry.operation.type === 'undo') {
+        const topUndoable = workingUndoable[workingUndoable.length - 1];
+        if (
+          !topUndoable ||
+          topUndoable.clientOperationId !==
+            entry.operation.targetClientOperationId
+        ) {
+          throw new Error(
+            `Subsequent undo target "${entry.operation.targetClientOperationId}" does not match top undoable operation.`,
+          );
+        }
+        workingUndoable.pop();
+        workingRedo.push(topUndoable);
+      } else {
+        const topRedo = workingRedo[workingRedo.length - 1];
+        if (
+          !topRedo ||
+          topRedo.clientOperationId !== entry.operation.targetClientOperationId
+        ) {
+          throw new Error(
+            `Subsequent redo target "${entry.operation.targetClientOperationId}" does not match top redoable operation.`,
+          );
+        }
+        workingRedo.pop();
+        workingUndoable.push(topRedo);
+      }
+
+      expectedNextSequence++;
+    }
+
+    const needsHistorySnapshots =
+      workingUndoable.length > 0 || workingRedo.length > 0;
+    const previousSurfaceSnapshot = this.surface.captureArtworkSnapshot();
+    if (needsHistorySnapshots && !previousSurfaceSnapshot) {
+      throw new Error(
+        'Cannot capture canvas ImageData snapshots for history restoration.',
+      );
+    }
+    const previousPreviewSnapshot = this.surface.capturePreviewSnapshot();
+    const savedActiveGesture =
+      this.activePointerId !== null
+        ? {
+            activePointerId: this.activePointerId,
+            activeStrokeStyle: this.activeStrokeStyle
+              ? { ...this.activeStrokeStyle }
+              : null,
+            pendingBeforeSnapshot: this.pendingBeforeSnapshot,
+            points: this.points.map((point) => ({ ...point })),
+            lastLivePoint: this.lastLivePoint
+              ? { ...this.lastLivePoint }
+              : null,
+            lastMidpoint: this.lastMidpoint ? { ...this.lastMidpoint } : null,
+            shapeStart: this.shapeStart ? { ...this.shapeStart } : null,
+            shapeEnd: this.shapeEnd ? { ...this.shapeEnd } : null,
+          }
+        : null;
+
+    const undoSnapshots: ImageData[] = [];
+    let redoSnapshots: ImageData[] = [];
+
+    try {
+      this.cancelStroke();
+      this.surface.clearPreview();
+      this.surface.clearArtwork();
+
+      for (const entry of workingBase) {
+        renderDrawingOperation(this.surface, entry.operation);
+      }
+
+      for (const entry of workingUndoable) {
+        const beforeSnapshot = this.surface.captureArtworkSnapshot();
+        if (!beforeSnapshot) {
+          throw new Error(
+            'Failed to capture undo ImageData snapshot during restoration.',
+          );
+        }
+        undoSnapshots.push(beforeSnapshot);
+        renderDrawingOperation(this.surface, entry.operation);
+      }
+
+      if (workingRedo.length > 0) {
+        const currentArtwork = this.surface.captureArtworkSnapshot();
+        if (!currentArtwork) {
+          throw new Error(
+            'Failed to capture current artwork ImageData snapshot during restoration.',
+          );
+        }
+        const tempRedo: ImageData[] = [];
+        for (let i = workingRedo.length - 1; i >= 0; i--) {
+          const redoEntry = workingRedo[i]!;
+          renderDrawingOperation(this.surface, redoEntry.operation);
+          const afterRedoSnapshot = this.surface.captureArtworkSnapshot();
+          if (!afterRedoSnapshot) {
+            throw new Error(
+              'Failed to capture redo ImageData snapshot during restoration.',
+            );
+          }
+          tempRedo.push(afterRedoSnapshot);
+        }
+        redoSnapshots = tempRedo.reverse();
+        this.surface.restoreArtworkSnapshot(currentArtwork);
+      }
+
+      this.surface.render();
+      this.history.restoreStacks(undoSnapshots, redoSnapshots);
+    } catch (error) {
+      if (previousPreviewSnapshot) {
+        this.surface.restorePreviewSnapshot(previousPreviewSnapshot);
+      } else {
+        this.surface.clearPreview();
+      }
+      if (previousSurfaceSnapshot) {
+        this.surface.restoreArtworkSnapshot(previousSurfaceSnapshot);
+      }
+      if (savedActiveGesture) {
+        this.activePointerId = savedActiveGesture.activePointerId;
+        this.activeStrokeStyle = savedActiveGesture.activeStrokeStyle;
+        this.pendingBeforeSnapshot = savedActiveGesture.pendingBeforeSnapshot;
+        this.points = savedActiveGesture.points;
+        this.lastLivePoint = savedActiveGesture.lastLivePoint;
+        this.lastMidpoint = savedActiveGesture.lastMidpoint;
+        this.shapeStart = savedActiveGesture.shapeStart;
+        this.shapeEnd = savedActiveGesture.shapeEnd;
+      }
+      this.surface.render();
+      throw error;
+    }
+
+    this.committedEntries = [...workingBase, ...workingUndoable];
+    this.committedOperations = this.committedEntries.map(
+      (entry) => entry.operation,
+    );
+    this.undoneEntries = [...workingRedo];
+    this.undoneOperations = this.undoneEntries.map((entry) => entry.operation);
+    this.nextSequence = expectedNextSequence;
+    this.notifyHistoryListeners();
+
+    return {
+      lastSequence: expectedNextSequence - 1,
+      baseCount: workingBase.length,
+      undoableCount: workingUndoable.length,
+      redoCount: workingRedo.length,
+    };
   }
 
   subscribeCommands(

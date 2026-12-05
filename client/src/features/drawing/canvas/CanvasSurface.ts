@@ -337,6 +337,47 @@ export class CanvasSurface {
     this.previewAlpha = 1;
   }
 
+  capturePreviewSnapshot(): { imageData: ImageData; alpha: number } | null {
+    if (this.destroyed || !this.previewCtx) {
+      return null;
+    }
+    if (typeof this.previewCtx.getImageData !== 'function') {
+      return null;
+    }
+    return {
+      imageData: this.previewCtx.getImageData(
+        0,
+        0,
+        this.logicalWidth,
+        this.logicalHeight,
+      ),
+      alpha: this.previewAlpha,
+    };
+  }
+
+  restorePreviewSnapshot(snapshot: {
+    imageData: ImageData;
+    alpha: number;
+  }): boolean {
+    if (this.destroyed) {
+      return false;
+    }
+    this.ensurePreviewSurface();
+    if (
+      !this.previewCtx ||
+      typeof this.previewCtx.putImageData !== 'function'
+    ) {
+      return false;
+    }
+    this.previewCtx.save();
+    this.previewCtx.setTransform(1, 0, 0, 1, 0, 0);
+    this.previewCtx.clearRect(0, 0, this.logicalWidth, this.logicalHeight);
+    this.previewCtx.putImageData(snapshot.imageData, 0, 0);
+    this.previewCtx.restore();
+    this.setPreviewAlpha(snapshot.alpha);
+    return true;
+  }
+
   /**
    * Composites the active preview layer onto the canonical artwork layer at alpha, then clears preview.
    */
