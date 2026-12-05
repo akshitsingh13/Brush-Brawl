@@ -993,3 +993,437 @@ describe('M3.7.2b DrawingEngine.loadSnapshotState()', () => {
     engine.destroy();
   });
 });
+
+describe('M3.7.3a DrawingEngine delta restoration', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('restores a cold-start delta from sequence -1 without command emissions', () => {
+    const { artwork, engine, detach } = setupEngine();
+    const emitted: CommittedDrawingCommand[] = [];
+    engine.subscribeCommands((cmd) => emitted.push(cmd));
+
+    const result = engine.loadColdStartDelta([
+      {
+        clientOperationId: 'cold_0',
+        sequence: 0,
+        operation: makeStrokeOp(0, 0.1),
+      },
+      {
+        clientOperationId: 'cold_1',
+        sequence: 1,
+        operation: makeShapeOp(1),
+      },
+      {
+        clientOperationId: 'cold_undo_1',
+        sequence: 2,
+        operation: {
+          type: 'undo',
+          sequence: 2,
+          targetClientOperationId: 'cold_1',
+        },
+      },
+    ]);
+
+    expect(result).toEqual({
+      lastSequence: 2,
+      baseCount: 0,
+      undoableCount: 1,
+      redoCount: 1,
+      knownAcceptedOperations: [
+        { clientOperationId: 'cold_0', sequence: 0 },
+        { clientOperationId: 'cold_1', sequence: 1 },
+        { clientOperationId: 'cold_undo_1', sequence: 2 },
+      ],
+    });
+    expect(engine.getCanonicalSequence()).toBe(2);
+    expect(engine.hasPendingLocalCommands()).toBe(false);
+    expect(engine.getHistoryCounts()).toEqual({ undo: 1, redo: 1 });
+    expect(artwork.ctx.getLog().length).toBeGreaterThan(0);
+    expect(emitted).toHaveLength(0);
+
+    // Next local stroke gets sequence 3
+    engine.beginStroke(1, 100, 100);
+    engine.endStroke(1);
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0]!.operation.sequence).toBe(3);
+
+    detach();
+    engine.destroy();
+  });
+
+  it('applies incremental stroke, shape, undo, redo, and clear delta operations contiguously without command emissions', () => {
+    const { artwork, engine, detach } = setupEngine();
+    const emitted: CommittedDrawingCommand[] = [];
+    engine.subscribeCommands((cmd) => emitted.push(cmd));
+
+    engine.loadSnapshotState(
+      makeSnapshot({
+        lastSequence: 0,
+        undoableOperations: [
+          makeDrawableEntry('op_0', 0, makeStrokeOp(0, 0.1)),
+        ],
+      }),
+    );
+
+    const delta1 = engine.applyDeltaOperations([
+      {
+        clientOperationId: 'op_1',
+        sequence: 1,
+        operation: makeShapeOp(1),
+      },
+      {
+        clientOperationId: 'op_undo_1',
+        sequence: 2,
+        operation: {
+          type: 'undo',
+          sequence: 2,
+          targetClientOperationId: 'op_1',
+        },
+      },
+      {
+        clientOperationId: 'op_redo_1',
+        sequence: 3,
+        operation: {
+          type: 'redo',
+          sequence: 3,
+          targetClientOperationId: 'op_1',
+        },
+      },
+    ]);
+
+    expect(delta1).toEqual({
+      lastSequence: 3,
+      baseCount: 0,
+      undoableCount: 2,
+      redoCount: 0,
+      knownAcceptedOperations: [
+        { clientOperationId: 'op_1', sequence: 1 },
+        { clientOperationId: 'op_undo_1', sequence: 2 },
+        { clientOperationId: 'op_redo_1', sequence: 3 },
+      ],
+    });
+    expect(engine.getCanonicalSequence()).toBe(3);
+    expect(engine.getHistoryCounts()).toEqual({ undo: 2, redo: 0 });
+    expect(emitted).toHaveLength(0);
+
+    // Incremental clear operation is undoable
+    const delta2 = engine.applyDeltaOperations([
+      {
+        clientOperationId: 'op_clear_4',
+        sequence: 4,
+        operation: makeClearOp(4),
+      },
+    ]);
+    expect(delta2.lastSequence).toBe(4);
+    expect(artwork.ctx.getLog()).toEqual([]);
+    expect(emitted).toHaveLength(0);
+
+    expect(engine.undo()).toBe(true);
+    expect(artwork.ctx.getLog().length).toBeGreaterThan(0);
+    expect(emitted[0]!.operation).toEqual({
+      type: 'undo',
+      sequence: 0,
+      targetClientOperationId: 'op_clear_4',
+    });
+
+    detach();
+    engine.destroy();
+  });
+
+  it('rejects sequence gaps, duplicate sequences/IDs, and invalid undo/redo targets atomically', () => {
+    const { artwork, engine, detach } = setupEngine();
+
+    engine.loadSnapshotState(
+      makeSnapshot({
+        lastSequence: 1,
+        undoableOperations: [
+          makeDrawableEntry('op_0', 0, makeStrokeOp(0, 0.1)),
+          makeDrawableEntry('op_1', 1, makeShapeOp(1)),
+        ],
+      }),
+    );
+    const beforeLog = artwork.ctx.getLog();
+    const beforeOps = engine.getOperations();
+
+    // Sequence gap (expects 2, receives 3)
+    expect(() =>
+      engine.applyDeltaOperations([
+        { clientOperationId: 'op_3', sequence: 3, operation: makeStrokeOp(3) },
+      ]),
+    ).toThrow(/sequence gap/i);
+
+    // Duplicate / out-of-order sequence
+    expect(() =>
+      engine.applyDeltaOperations([
+        {
+          clientOperationId: 'op_dup_seq',
+          sequence: 1,
+          operation: makeStrokeOp(1),
+        },
+      ]),
+    ).toThrow(/out-of-order/i);
+
+    // Duplicate clientOperationId already in engine
+    expect(() =>
+      engine.applyDeltaOperations([
+        { clientOperationId: 'op_1', sequence: 2, operation: makeStrokeOp(2) },
+      ]),
+    ).toThrow(/Duplicate clientOperationId/i);
+
+    // Invalid undo target
+    expect(() =>
+      engine.applyDeltaOperations([
+        {
+          clientOperationId: 'bad_undo',
+          sequence: 2,
+          operation: {
+            type: 'undo',
+            sequence: 2,
+            targetClientOperationId: 'op_0',
+          },
+        },
+      ]),
+    ).toThrow(/undo target/i);
+
+    // Invalid redo target
+    expect(() =>
+      engine.applyDeltaOperations([
+        {
+          clientOperationId: 'bad_redo',
+          sequence: 2,
+          operation: {
+            type: 'redo',
+            sequence: 2,
+            targetClientOperationId: 'op_1',
+          },
+        },
+      ]),
+    ).toThrow(/redo target/i);
+
+    expect(artwork.ctx.getLog()).toEqual(beforeLog);
+    expect(engine.getOperations()).toEqual(beforeOps);
+    expect(engine.getCanonicalSequence()).toBe(1);
+    expect(engine.getHistoryCounts()).toEqual({ undo: 2, redo: 0 });
+
+    detach();
+    engine.destroy();
+  });
+
+  it('rolls back surface and preserves canonical state when surface.render() throws during applyDeltaOperations()', () => {
+    const { artwork, surface, engine, detach } = setupEngine();
+
+    engine.loadSnapshotState(
+      makeSnapshot({
+        lastSequence: 0,
+        undoableOperations: [
+          makeDrawableEntry('op_0', 0, makeStrokeOp(0, 0.1)),
+        ],
+      }),
+    );
+    const beforeLog = artwork.ctx.getLog();
+    const beforeOps = engine.getOperations();
+
+    const renderSpy = vi.spyOn(surface, 'render').mockImplementationOnce(() => {
+      throw new Error('simulated delta render failure');
+    });
+
+    expect(() =>
+      engine.applyDeltaOperations([
+        {
+          clientOperationId: 'op_1',
+          sequence: 1,
+          operation: makeShapeOp(1),
+        },
+      ]),
+    ).toThrow('simulated delta render failure');
+
+    renderSpy.mockRestore();
+
+    expect(artwork.ctx.getLog()).toEqual(beforeLog);
+    expect(engine.getOperations()).toEqual(beforeOps);
+    expect(engine.getCanonicalSequence()).toBe(0);
+    expect(engine.getHistoryCounts()).toEqual({ undo: 1, redo: 0 });
+
+    detach();
+    engine.destroy();
+  });
+
+  it('refuses to mix unconfirmed local pending commands into canonical applyDeltaOperations() until confirmed by valid batch acks', () => {
+    const { engine, detach } = setupEngine();
+    const emitted: CommittedDrawingCommand[] = [];
+    engine.subscribeCommands((cmd) => emitted.push(cmd));
+
+    engine.loadSnapshotState(
+      makeSnapshot({
+        lastSequence: 0,
+        undoableOperations: [
+          makeDrawableEntry('op_0', 0, makeStrokeOp(0, 0.1)),
+        ],
+      }),
+    );
+
+    // Draw two local strokes (emitted[0] and emitted[1])
+    engine.beginStroke(1, 200, 200);
+    engine.endStroke(1);
+    engine.beginStroke(2, 260, 260);
+    engine.endStroke(2);
+    expect(engine.hasPendingLocalCommands()).toBe(true);
+    expect(emitted).toHaveLength(2);
+
+    // 1. Cannot apply canonical delta while local commands are unconfirmed
+    expect(() =>
+      engine.applyDeltaOperations([
+        {
+          clientOperationId: 'server_3',
+          sequence: 3,
+          operation: makeShapeOp(3),
+        },
+      ]),
+    ).toThrow(/unconfirmed local commands/i);
+
+    // 2. Arbitrary / unknown operation ID or sequence gap cannot confirm local state
+    expect(() =>
+      engine.confirmAcceptedBatch({
+        lastAcceptedSequence: 1,
+        accepted: [{ clientOperationId: 'fabricated_id', sequence: 1 }],
+      }),
+    ).toThrow(/unknown or non-pending/i);
+    expect(() =>
+      engine.confirmAcceptedBatch({
+        lastAcceptedSequence: 2,
+        accepted: [
+          { clientOperationId: emitted[0]!.clientOperationId, sequence: 2 },
+        ],
+      }),
+    ).toThrow(/sequence gap/i);
+    expect(engine.getCanonicalSequence()).toBe(0);
+    expect(engine.hasPendingLocalCommands()).toBe(true);
+
+    // 3. Partial valid ack confirms only the first stroke; second stroke remains pending
+    const allConfirmedAfterFirst = engine.confirmAcceptedBatch({
+      lastAcceptedSequence: 1,
+      accepted: [
+        { clientOperationId: emitted[0]!.clientOperationId, sequence: 1 },
+      ],
+    });
+    expect(allConfirmedAfterFirst).toBe(false);
+    expect(engine.getCanonicalSequence()).toBe(1);
+    expect(engine.hasPendingLocalCommands()).toBe(true);
+
+    expect(() =>
+      engine.applyDeltaOperations([
+        {
+          clientOperationId: 'server_2',
+          sequence: 2,
+          operation: makeShapeOp(2),
+        },
+      ]),
+    ).toThrow(/unconfirmed local commands/i);
+
+    // 4. Valid ack for second stroke clears pending state and allows delta from 3
+    const allConfirmedAfterSecond = engine.confirmAcceptedBatch({
+      lastAcceptedSequence: 2,
+      accepted: [
+        { clientOperationId: emitted[1]!.clientOperationId, sequence: 2 },
+      ],
+    });
+    expect(allConfirmedAfterSecond).toBe(true);
+    expect(engine.getCanonicalSequence()).toBe(2);
+    expect(engine.hasPendingLocalCommands()).toBe(false);
+
+    const applied = engine.applyDeltaOperations([
+      {
+        clientOperationId: 'server_3',
+        sequence: 3,
+        operation: makeShapeOp(3),
+      },
+    ]);
+    expect(applied.lastSequence).toBe(3);
+    expect(engine.getCanonicalSequence()).toBe(3);
+
+    detach();
+    engine.destroy();
+  });
+
+  it('does not establish canonical server sequence state when loadOperations() replays non-server data', () => {
+    const { engine, detach } = setupEngine();
+
+    engine.loadSnapshotState(
+      makeSnapshot({
+        lastSequence: 2,
+        undoableOperations: [
+          makeDrawableEntry('op_0', 0, makeStrokeOp(0, 0.1)),
+          makeDrawableEntry('op_1', 1, makeStrokeOp(1, 0.3)),
+          makeDrawableEntry('op_2', 2, makeShapeOp(2)),
+        ],
+      }),
+    );
+    expect(engine.getCanonicalSequence()).toBe(2);
+
+    const replayed = engine.loadOperations([
+      makeStrokeOp(0, 0.2),
+      makeStrokeOp(5, 0.4),
+    ]);
+
+    expect(replayed).toHaveLength(2);
+    expect(engine.getOperations()).toHaveLength(2);
+    expect(engine.canUndo()).toBe(false);
+    expect(engine.canRedo()).toBe(false);
+    expect(engine.getCanonicalSequence()).toBe(-1);
+    expect(engine.hasPendingLocalCommands()).toBe(false);
+
+    detach();
+    engine.destroy();
+  });
+
+  it('handles duplicate-only retry ACKs and mixed duplicate+new ACKs cleanly in confirmAcceptedBatch()', () => {
+    const { engine, detach } = setupEngine();
+    const emitted: CommittedDrawingCommand[] = [];
+    engine.subscribeCommands((cmd) => emitted.push(cmd));
+
+    // Draw op_0 and confirm it
+    engine.beginStroke(1, 100, 100);
+    engine.endStroke(1);
+    const op0Id = emitted[0]!.clientOperationId;
+    expect(
+      engine.confirmAcceptedBatch({
+        lastAcceptedSequence: 0,
+        accepted: [{ clientOperationId: op0Id, sequence: 0 }],
+      }),
+    ).toBe(true);
+    expect(engine.getCanonicalSequence()).toBe(0);
+
+    // Duplicate-only retry ACK for op_0 when canonicalSequence is already 0
+    expect(
+      engine.confirmAcceptedBatch({
+        lastAcceptedSequence: 0,
+        accepted: [{ clientOperationId: op0Id, sequence: 0 }],
+      }),
+    ).toBe(true);
+    expect(engine.getCanonicalSequence()).toBe(0);
+    expect(engine.hasPendingLocalCommands()).toBe(false);
+
+    // Draw op_1, then receive a mixed ACK containing already-confirmed op_0 + new op_1
+    engine.beginStroke(2, 160, 160);
+    engine.endStroke(2);
+    const op1Id = emitted[1]!.clientOperationId;
+    expect(engine.hasPendingLocalCommands()).toBe(true);
+
+    expect(
+      engine.confirmAcceptedBatch({
+        lastAcceptedSequence: 1,
+        accepted: [
+          { clientOperationId: op0Id, sequence: 0 },
+          { clientOperationId: op1Id, sequence: 1 },
+        ],
+      }),
+    ).toBe(true);
+    expect(engine.getCanonicalSequence()).toBe(1);
+    expect(engine.hasPendingLocalCommands()).toBe(false);
+
+    detach();
+    engine.destroy();
+  });
+});

@@ -5,12 +5,15 @@ import {
   DEFAULT_HISTORY_LIMIT,
   DEFAULT_SHAPE_MODE,
   DEFAULT_SHAPE_THICKNESS,
+  DRAWING_SNAPSHOT_VERSION,
+  drawingBatchAckSchema,
   drawingSnapshotSchema,
   MAX_DRAWING_OPERATION_POINTS,
   MAX_DRAWING_OPERATIONS_REPLAY,
   storedCommandEntrySchema,
   type DrawingCommandOperation,
   type DrawingOperation,
+  type DrawingSnapshot,
   type StoredCommandEntry,
   type StoredDrawableEntry,
 } from '@draw-battle/shared';
@@ -131,6 +134,8 @@ export class DrawingEngine {
   private undoneOperations: DrawingOperation[] = [];
   private committedEntries: StoredDrawableEntry[] = [];
   private undoneEntries: StoredDrawableEntry[] = [];
+  private canonicalSequence = -1;
+  private readonly pendingLocalCommandIds = new Set<string>();
   private nextSequence = 0;
   private points: LogicalPoint[] = [];
   private lastLivePoint: LogicalPoint | null = null;
@@ -374,6 +379,101 @@ export class DrawingEngine {
     return [...this.committedOperations];
   }
 
+  getCanonicalSequence(): number {
+    return this.canonicalSequence;
+  }
+
+  hasPendingLocalCommands(): boolean {
+    return this.pendingLocalCommandIds.size > 0;
+  }
+
+  /**
+   * Confirms locally created commands using a validated server `drawing:batch`
+   * acknowledgement. Only advances `canonicalSequence` when the accepted
+   * entries contiguously cover `canonicalSequence + 1 .. lastAcceptedSequence`
+   * and every newly accepted `clientOperationId` matches a pending local command.
+   * Returns `true` when no unconfirmed local commands remain.
+   */
+  confirmAcceptedBatch(rawAck: unknown): boolean {
+    if (this.destroyed) {
+      throw new Error(
+        'Cannot confirm batch acknowledgement on a destroyed DrawingEngine.',
+      );
+    }
+
+    const ack = drawingBatchAckSchema.parse(rawAck);
+    if (ack.lastAcceptedSequence < this.canonicalSequence) {
+      throw new RangeError(
+        `Cannot regress canonical sequence (${ack.lastAcceptedSequence}) behind (${this.canonicalSequence}).`,
+      );
+    }
+
+    const seenIds = new Set<string>();
+    const seenSequences = new Set<number>();
+    const newSequences: number[] = [];
+    const confirmedIds: string[] = [];
+
+    for (const item of ack.accepted) {
+      if (seenIds.has(item.clientOperationId)) {
+        throw new Error(
+          `Duplicate clientOperationId "${item.clientOperationId}" in batch acknowledgement.`,
+        );
+      }
+      if (seenSequences.has(item.sequence)) {
+        throw new Error(
+          `Duplicate sequence (${item.sequence}) in batch acknowledgement.`,
+        );
+      }
+      if (item.sequence > ack.lastAcceptedSequence) {
+        throw new RangeError(
+          `Accepted sequence (${item.sequence}) exceeds lastAcceptedSequence (${ack.lastAcceptedSequence}).`,
+        );
+      }
+      seenIds.add(item.clientOperationId);
+      seenSequences.add(item.sequence);
+
+      if (item.sequence > this.canonicalSequence) {
+        if (!this.pendingLocalCommandIds.has(item.clientOperationId)) {
+          throw new Error(
+            `Batch acknowledgement references unknown or non-pending local command "${item.clientOperationId}".`,
+          );
+        }
+        newSequences.push(item.sequence);
+        confirmedIds.push(item.clientOperationId);
+      }
+    }
+
+    if (ack.lastAcceptedSequence > this.canonicalSequence) {
+      newSequences.sort((a, b) => a - b);
+      let expected = this.canonicalSequence + 1;
+      for (const seq of newSequences) {
+        if (seq !== expected) {
+          throw new Error(
+            `Batch acknowledgement sequence gap: expected ${expected}, received ${seq}.`,
+          );
+        }
+        expected++;
+      }
+      if (expected - 1 !== ack.lastAcceptedSequence) {
+        throw new Error(
+          `Batch acknowledgement does not cover lastAcceptedSequence (${ack.lastAcceptedSequence}).`,
+        );
+      }
+    }
+
+    for (const id of confirmedIds) {
+      this.pendingLocalCommandIds.delete(id);
+    }
+    if (ack.lastAcceptedSequence > this.canonicalSequence) {
+      this.canonicalSequence = ack.lastAcceptedSequence;
+    }
+    if (this.nextSequence <= this.canonicalSequence) {
+      this.nextSequence = this.canonicalSequence + 1;
+    }
+
+    return this.pendingLocalCommandIds.size === 0;
+  }
+
   /**
    * Validates and replays normalized operations onto the canonical canvas,
    * replacing current artwork and resetting snapshot undo/redo stacks.
@@ -394,9 +494,89 @@ export class DrawingEngine {
       -1,
     );
     this.nextSequence = maxSeq + 1;
+    this.canonicalSequence = -1;
+    this.pendingLocalCommandIds.clear();
     this.history.clearAll();
     this.notifyHistoryListeners();
     return ordered;
+  }
+
+  /**
+   * Restores a cold-start `drawing:sync` delta response beginning at sequence -1
+   * by delegating to `loadSnapshotState()` with an empty initial snapshot.
+   */
+  loadColdStartDelta(
+    rawOperations: unknown,
+    metadata?: { roomId?: string; roundId?: string; guestId?: string },
+  ): RestoredSnapshotState {
+    const emptySnapshot: DrawingSnapshot = {
+      version: DRAWING_SNAPSHOT_VERSION,
+      roomId: metadata?.roomId?.trim() || 'cold-start',
+      roundId: metadata?.roundId?.trim() || 'cold-start',
+      guestId: metadata?.guestId?.trim() || 'cold-start',
+      lastSequence: -1,
+      baseOperations: [],
+      undoableOperations: [],
+      redoOperations: [],
+      createdAt: new Date().toISOString(),
+    };
+    return this.loadSnapshotState(emptySnapshot, rawOperations);
+  }
+
+  /**
+   * Atomically validates and applies incremental canonical server delta
+   * operations strictly contiguous after `this.canonicalSequence`.
+   * Rejects if the engine currently has unconfirmed local commands.
+   */
+  applyDeltaOperations(rawOperations: unknown): RestoredSnapshotState {
+    if (this.destroyed) {
+      throw new Error(
+        'Cannot apply delta operations into a destroyed DrawingEngine.',
+      );
+    }
+    if (this.pendingLocalCommandIds.size > 0) {
+      throw new Error(
+        'Cannot apply canonical delta operations while engine has unconfirmed local commands.',
+      );
+    }
+
+    const deltaOperations: StoredCommandEntry[] =
+      subsequentCommandsArraySchema.parse(rawOperations ?? []);
+
+    const undoCount = this.history.getUndoCount();
+    const baseCount = Math.max(0, this.committedEntries.length - undoCount);
+    const workingBase = this.committedEntries
+      .slice(0, baseCount)
+      .map((entry) => ({ ...entry }));
+    const workingUndoable = this.committedEntries
+      .slice(baseCount)
+      .map((entry) => ({ ...entry }));
+    const workingRedo = this.undoneEntries.map((entry) => ({ ...entry }));
+
+    if (deltaOperations.length === 0) {
+      return {
+        lastSequence: this.canonicalSequence,
+        baseCount: workingBase.length,
+        undoableCount: workingUndoable.length,
+        redoCount: workingRedo.length,
+        knownAcceptedOperations: [],
+      };
+    }
+
+    const seenClientOpIds = new Set<string>();
+    for (const entry of [...workingBase, ...workingUndoable, ...workingRedo]) {
+      seenClientOpIds.add(entry.clientOperationId);
+    }
+
+    return this.applyCommandsAndRebuildState({
+      workingBase,
+      workingUndoable,
+      workingRedo,
+      startingSequence: this.canonicalSequence,
+      subsequentOperations: deltaOperations,
+      seenClientOpIds,
+      initialKnownAcceptedOperations: [],
+    });
   }
 
   /**
@@ -474,13 +654,39 @@ export class DrawingEngine {
       snapshot.undoableOperations,
       'undoableOperations',
     );
-    let workingRedo = registerSnapshotEntries(
+    const workingRedo = registerSnapshotEntries(
       snapshot.redoOperations,
       'redoOperations',
     );
 
-    let expectedNextSequence = snapshot.lastSequence + 1;
-    for (const entry of subsequentOperations) {
+    return this.applyCommandsAndRebuildState({
+      workingBase,
+      workingUndoable,
+      workingRedo,
+      startingSequence: snapshot.lastSequence,
+      subsequentOperations,
+      seenClientOpIds,
+      initialKnownAcceptedOperations: knownAcceptedOperations,
+    });
+  }
+
+  private applyCommandsAndRebuildState(params: {
+    workingBase: StoredDrawableEntry[];
+    workingUndoable: StoredDrawableEntry[];
+    workingRedo: StoredDrawableEntry[];
+    startingSequence: number;
+    subsequentOperations: ReadonlyArray<StoredCommandEntry>;
+    seenClientOpIds: Set<string>;
+    initialKnownAcceptedOperations: KnownAcceptedOperation[];
+  }): RestoredSnapshotState {
+    const workingBase = params.workingBase;
+    const workingUndoable = params.workingUndoable;
+    let workingRedo = params.workingRedo;
+    const seenClientOpIds = params.seenClientOpIds;
+    const knownAcceptedOperations = [...params.initialKnownAcceptedOperations];
+
+    let expectedNextSequence = params.startingSequence + 1;
+    for (const entry of params.subsequentOperations) {
       if (entry.sequence < expectedNextSequence) {
         throw new Error(
           `Duplicate or out-of-order subsequent sequence ${entry.sequence}; expected ${expectedNextSequence}.`,
@@ -666,6 +872,8 @@ export class DrawingEngine {
     );
     this.undoneEntries = [...workingRedo];
     this.undoneOperations = this.undoneEntries.map((entry) => entry.operation);
+    this.canonicalSequence = expectedNextSequence - 1;
+    this.pendingLocalCommandIds.clear();
     this.nextSequence = expectedNextSequence;
     this.notifyHistoryListeners();
 
@@ -985,6 +1193,7 @@ export class DrawingEngine {
       });
       this.undoneOperations = [];
       this.undoneEntries = [];
+      this.pendingLocalCommandIds.add(clientOperationId);
       this.notifyCommandListeners({ clientOperationId, operation: op });
     } else if (
       (style.tool === 'brush' || style.tool === 'eraser') &&
@@ -1012,6 +1221,7 @@ export class DrawingEngine {
       });
       this.undoneOperations = [];
       this.undoneEntries = [];
+      this.pendingLocalCommandIds.add(clientOperationId);
       this.notifyCommandListeners({ clientOperationId, operation: op });
     }
 
@@ -1080,9 +1290,11 @@ export class DrawingEngine {
     }
     const undoneEntry = this.committedEntries.pop();
     if (undoneEntry) {
+      const undoOpId = generateClientOperationId();
       this.undoneEntries.push(undoneEntry);
+      this.pendingLocalCommandIds.add(undoOpId);
       this.notifyCommandListeners({
-        clientOperationId: generateClientOperationId(),
+        clientOperationId: undoOpId,
         operation: {
           type: 'undo',
           sequence: 0,
@@ -1117,9 +1329,11 @@ export class DrawingEngine {
     }
     const redoneEntry = this.undoneEntries.pop();
     if (redoneEntry) {
+      const redoOpId = generateClientOperationId();
       this.committedEntries.push(redoneEntry);
+      this.pendingLocalCommandIds.add(redoOpId);
       this.notifyCommandListeners({
-        clientOperationId: generateClientOperationId(),
+        clientOperationId: redoOpId,
         operation: {
           type: 'redo',
           sequence: 0,
@@ -1159,6 +1373,7 @@ export class DrawingEngine {
     this.surface.clearPreview();
     this.surface.clearArtwork();
     this.surface.render();
+    this.pendingLocalCommandIds.add(clientOperationId);
     this.notifyHistoryListeners();
     this.notifyCommandListeners({ clientOperationId, operation: op });
     return true;
