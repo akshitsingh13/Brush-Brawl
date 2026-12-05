@@ -468,6 +468,14 @@ export const rematchUpdatedPayloadSchema = z.object({
 
 export type RematchUpdatedPayload = z.infer<typeof rematchUpdatedPayloadSchema>;
 
+export const sessionReplacedPayloadSchema = z.object({
+  reason: z.literal('duplicate_tab'),
+});
+
+export type SessionReplacedPayload = z.infer<
+  typeof sessionReplacedPayloadSchema
+>;
+
 export type SocketAck<T = void> =
   | (T extends void ? { ok: true } : { ok: true; data: T })
   | ({ ok: false } & ApiErrorResponse);
@@ -570,5 +578,6 @@ export interface ServerToClientEvents {
   [SOCKET_EVENTS.PRESET_MESSAGE]: (payload: PresetMessagePayload) => void;
   [SOCKET_EVENTS.REACTION_RECEIVED]: (payload: ReactionReceivedPayload) => void;
   [SOCKET_EVENTS.REMATCH_UPDATED]: (payload: RematchUpdatedPayload) => void;
+  [SOCKET_EVENTS.SESSION_REPLACED]: (payload: SessionReplacedPayload) => void;
   [SOCKET_EVENTS.ERROR]: (payload: ApiErrorResponse) => void;
 }

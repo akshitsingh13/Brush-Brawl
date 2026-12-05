@@ -16,6 +16,7 @@ import {
   roomJoinRequestedPayloadSchema,
   roomKickedPayloadSchema,
   roomUpdatedPayloadSchema,
+  sessionReplacedPayloadSchema,
   type ClientToServerEvents,
   type GuestIdentity,
   type LobbyChatMessage,
@@ -41,7 +42,8 @@ export type RoomTransientNotice =
   | { type: 'host_transfer_accepted'; roomId: string; toGuestId: string }
   | { type: 'host_transfer_declined'; roomId: string }
   | { type: 'host_transfer_cancelled'; roomId: string }
-  | { type: 'host_transfer_expired'; roomId: string };
+  | { type: 'host_transfer_expired'; roomId: string }
+  | { type: 'session_replaced' };
 
 export type OutgoingJoinOutcome =
   | {
@@ -103,6 +105,7 @@ export interface BindRoomSocketHandlers {
   onPresetMessage?: (message: PresetMessagePayload) => void;
   onReactionReceived?: (reaction: ReactionReceivedPayload) => void;
   onReconnectRoomSynced?: (roomId: string) => void;
+  onSessionReplaced?: (reason: 'duplicate_tab') => void;
   loadCurrentRoom: () => Promise<RoomState | null>;
 }
 
@@ -140,13 +143,14 @@ export function bindRoomSocket(
   handlers: BindRoomSocketHandlers,
 ): () => void {
   let cancelled = false;
+  let replaced = false;
   let hasConnectedOnce = false;
 
   handlers.onConnectionState('connecting');
   handlers.onSocketError(null);
 
   const handleConnect = () => {
-    if (cancelled) {
+    if (cancelled || replaced) {
       return;
     }
     handlers.onConnectionState('connected');
@@ -156,7 +160,7 @@ export function bindRoomSocket(
       void handlers
         .loadCurrentRoom()
         .then((latestRoom) => {
-          if (!cancelled) {
+          if (!cancelled && !replaced) {
             handlers.onRoomChange(latestRoom);
             if (latestRoom) {
               handlers.onReconnectRoomSynced?.(latestRoom.id);
@@ -171,16 +175,34 @@ export function bindRoomSocket(
   };
 
   const handleDisconnect = () => {
-    if (!cancelled) {
+    if (!cancelled && !replaced) {
       handlers.onConnectionState('disconnected');
     }
   };
 
   const handleConnectError = (error: Error) => {
-    if (!cancelled) {
+    if (!cancelled && !replaced) {
       handlers.onConnectionState('error');
       handlers.onSocketError(error.message || 'Socket connection failed.');
     }
+  };
+
+  const handleSessionReplaced = (raw: unknown) => {
+    const parsed = sessionReplacedPayloadSchema.safeParse(raw);
+    if (!parsed.success || cancelled || replaced) {
+      return;
+    }
+    replaced = true;
+    if (socket.io) {
+      socket.io.reconnection(false);
+      if (socket.io.opts) {
+        socket.io.opts.reconnection = false;
+      }
+    }
+    socket.disconnect();
+    handlers.onConnectionState('disconnected');
+    handlers.onSocketError('This session is now active in another tab.');
+    handlers.onSessionReplaced?.(parsed.data.reason);
   };
 
   const handleRoomStateEvent = (raw: unknown) => {
@@ -363,6 +385,7 @@ export function bindRoomSocket(
   socket.on(SOCKET_EVENTS.CHAT_MESSAGE, handleChatMessage);
   socket.on(SOCKET_EVENTS.PRESET_MESSAGE, handlePresetMessage);
   socket.on(SOCKET_EVENTS.REACTION_RECEIVED, handleReactionReceived);
+  socket.on(SOCKET_EVENTS.SESSION_REPLACED, handleSessionReplaced);
 
   socket.connect();
 
@@ -404,6 +427,7 @@ export function bindRoomSocket(
     socket.off(SOCKET_EVENTS.CHAT_MESSAGE, handleChatMessage);
     socket.off(SOCKET_EVENTS.PRESET_MESSAGE, handlePresetMessage);
     socket.off(SOCKET_EVENTS.REACTION_RECEIVED, handleReactionReceived);
+    socket.off(SOCKET_EVENTS.SESSION_REPLACED, handleSessionReplaced);
     socket.disconnect();
   };
 }
@@ -446,6 +470,7 @@ export function useRoomSocket(
   const activeRoomId = room?.id ?? null;
   const activeRoomIdRef = useRef<string | null>(activeRoomId);
   activeRoomIdRef.current = activeRoomId;
+  const sessionReplacedRef = useRef(false);
 
   useEffect(() => {
     setRoom(initialRoom);
@@ -494,11 +519,12 @@ export function useRoomSocket(
   }, []);
 
   const clearNotice = useCallback(() => {
-    setNotice(null);
+    setNotice((prev) => (prev?.type === 'session_replaced' ? prev : null));
   }, []);
 
   useEffect(() => {
     if (!guestId) {
+      sessionReplacedRef.current = false;
       setConnectionState('disconnected');
       setSocketError(null);
       setPendingJoinRequests([]);
@@ -508,6 +534,10 @@ export function useRoomSocket(
       setPresetMessages([]);
       setReactions([]);
       setNotice(null);
+      return;
+    }
+
+    if (sessionReplacedRef.current) {
       return;
     }
 
@@ -632,6 +662,10 @@ export function useRoomSocket(
           .catch(() => {
             // Keep existing messages if reconnect chat backfill fails transiently.
           });
+      },
+      onSessionReplaced: () => {
+        sessionReplacedRef.current = true;
+        setNotice({ type: 'session_replaced' });
       },
       loadCurrentRoom,
     });

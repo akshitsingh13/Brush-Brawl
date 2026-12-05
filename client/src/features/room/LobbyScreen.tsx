@@ -60,6 +60,8 @@ function describeLobbyNotice(
       return 'Pending host transfer was cancelled.';
     case 'host_transfer_expired':
       return 'Pending host transfer request expired.';
+    case 'session_replaced':
+      return 'This session is now active in another tab.';
     default:
       return null;
   }

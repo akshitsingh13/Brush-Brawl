@@ -14,6 +14,12 @@ function createMockSocket() {
   const disconnect = vi.fn();
 
   const socket = {
+    io: {
+      reconnection: vi.fn(),
+      opts: {
+        reconnection: true,
+      },
+    },
     on: vi.fn((event: string, fn: Listener) => {
       let set = listeners.get(event);
       if (!set) {
@@ -268,5 +274,57 @@ describe('bindRoomSocket', () => {
     expect(
       applyPlayerUpdatedToRoom(null, twoPlayerRoom.players[0]!),
     ).toBeNull();
+  });
+});
+
+describe('M3.7.1 session:replaced handling', () => {
+  it('disables reconnection, disconnects superseded socket, surfaces persistent notice, and ignores subsequent reconnect events', () => {
+    const socket = createMockSocket();
+    const onConnectionState = vi.fn();
+    const onSocketError = vi.fn();
+    const onSessionReplaced = vi.fn();
+    const loadCurrentRoom = vi.fn().mockResolvedValue(sampleRoom);
+
+    const cleanup = bindRoomSocket(socket as unknown as TypedClientSocket, {
+      onConnectionState,
+      onSocketError,
+      onRoomChange: vi.fn(),
+      onJoinRequested: vi.fn(),
+      onJoinApproved: vi.fn(),
+      onJoinRejected: vi.fn(),
+      onJoinExpired: vi.fn(),
+      onHostTransferRequested: vi.fn(),
+      onHostTransferAccepted: vi.fn(),
+      onHostTransferNotice: vi.fn(),
+      onRoomClosed: vi.fn(),
+      onRoomKicked: vi.fn(),
+      onSessionReplaced,
+      loadCurrentRoom,
+    });
+
+    socket.emitLocal('connect');
+    expect(onConnectionState).toHaveBeenLastCalledWith('connected');
+
+    // Server sends session:replaced
+    socket.emitLocal(SOCKET_EVENTS.SESSION_REPLACED, {
+      reason: 'duplicate_tab',
+    });
+
+    expect(socket.io.reconnection).toHaveBeenCalledWith(false);
+    expect(socket.io.opts.reconnection).toBe(false);
+    expect(socket.disconnect).toHaveBeenCalledTimes(1);
+    expect(onConnectionState).toHaveBeenLastCalledWith('disconnected');
+    expect(onSocketError).toHaveBeenLastCalledWith(
+      'This session is now active in another tab.',
+    );
+    expect(onSessionReplaced).toHaveBeenCalledWith('duplicate_tab');
+
+    // Subsequent connect / connect_error events on superseded socket are ignored
+    socket.emitLocal('connect');
+    socket.emitLocal('connect_error', new Error('Should be ignored'));
+    expect(loadCurrentRoom).not.toHaveBeenCalled();
+    expect(onConnectionState).toHaveBeenLastCalledWith('disconnected');
+
+    cleanup();
   });
 });

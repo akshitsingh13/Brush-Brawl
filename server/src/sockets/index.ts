@@ -171,47 +171,59 @@ export function createSocketServer(
         const guest = getAuthenticatedSocketGuest(socket);
         const parsed = playerReadyPayloadSchema.parse(payload);
         const roomsPrisma = lifecyclePrisma as RoomsPrismaClient | undefined;
-        let targetRoomId = parsed.roomId;
 
-        if (!targetRoomId) {
-          const currentRoom = await getCurrentRoom(guest, {
-            prisma: roomsPrisma,
-            lifecycleManager,
-          });
-          if (!currentRoom) {
-            throw new AppError(
-              404,
-              'NOT_FOUND',
-              'You are not currently in an active room.',
+        const updatedPlayer = await lifecycleManager.runWithGuestLock(
+          guest.guestId,
+          async () => {
+            const assertActiveSocket = () =>
+              lifecycleManager.assertActiveSocket(guest.guestId, socket.id);
+            assertActiveSocket();
+
+            let targetRoomId = parsed.roomId;
+            if (!targetRoomId) {
+              const currentRoom = await getCurrentRoom(guest, {
+                prisma: roomsPrisma,
+                lifecycleManager,
+              });
+              if (!currentRoom) {
+                throw new AppError(
+                  404,
+                  'NOT_FOUND',
+                  'You are not currently in an active room.',
+                );
+              }
+              targetRoomId = currentRoom.id;
+            }
+
+            await authorizeRoomMember(roomsPrisma, guest, targetRoomId, {
+              allowedStatuses: ['LOBBY'],
+            });
+            assertActiveSocket();
+
+            const updatedRoom = await setPlayerReady(
+              guest,
+              targetRoomId,
+              parsed.isReady,
+              {
+                prisma: roomsPrisma,
+                lifecycleManager,
+                assertActiveSocket,
+                io,
+              },
             );
-          }
-          targetRoomId = currentRoom.id;
-        }
-
-        await authorizeRoomMember(roomsPrisma, guest, targetRoomId, {
-          allowedStatuses: ['LOBBY'],
-        });
-
-        const updatedRoom = await setPlayerReady(
-          guest,
-          targetRoomId,
-          parsed.isReady,
-          {
-            prisma: roomsPrisma,
-            lifecycleManager,
-            io,
+            const player = updatedRoom.players.find(
+              (entry) => entry.guestId === guest.guestId,
+            );
+            if (!player) {
+              throw new AppError(
+                403,
+                'FORBIDDEN',
+                'Only active room members can change readiness.',
+              );
+            }
+            return player;
           },
         );
-        const updatedPlayer = updatedRoom.players.find(
-          (player) => player.guestId === guest.guestId,
-        );
-        if (!updatedPlayer) {
-          throw new AppError(
-            403,
-            'FORBIDDEN',
-            'Only active room members can change readiness.',
-          );
-        }
 
         ack?.({
           ok: true,
@@ -228,28 +240,38 @@ export function createSocketServer(
       try {
         const guest = getAuthenticatedSocketGuest(socket);
         const roomsPrisma = lifecyclePrisma as RoomsPrismaClient | undefined;
-        const currentRoom = await getCurrentRoom(guest, {
-          prisma: roomsPrisma,
-          lifecycleManager,
-        });
-        if (!currentRoom) {
-          throw new AppError(
-            404,
-            'NOT_FOUND',
-            'You are not currently in an active room.',
-          );
-        }
 
-        await authorizeRoomMember(roomsPrisma, guest, currentRoom.id);
-        await leaveRoom(guest, currentRoom.id, {
-          prisma: roomsPrisma,
-          joinRequestStore,
-          hostTransferStore,
-          lobbyChatStore,
-          socialRateLimitStore,
-          drawingStreamService,
-          lifecycleManager,
-          io,
+        await lifecycleManager.runWithGuestLock(guest.guestId, async () => {
+          const assertActiveSocket = () =>
+            lifecycleManager.assertActiveSocket(guest.guestId, socket.id);
+          assertActiveSocket();
+
+          const currentRoom = await getCurrentRoom(guest, {
+            prisma: roomsPrisma,
+            lifecycleManager,
+          });
+          if (!currentRoom) {
+            throw new AppError(
+              404,
+              'NOT_FOUND',
+              'You are not currently in an active room.',
+            );
+          }
+
+          await authorizeRoomMember(roomsPrisma, guest, currentRoom.id);
+          assertActiveSocket();
+
+          await leaveRoom(guest, currentRoom.id, {
+            prisma: roomsPrisma,
+            joinRequestStore,
+            hostTransferStore,
+            lobbyChatStore,
+            socialRateLimitStore,
+            drawingStreamService,
+            lifecycleManager,
+            assertActiveSocket,
+            io,
+          });
         });
         ack?.({ ok: true });
       } catch (error) {
@@ -259,6 +281,8 @@ export function createSocketServer(
 
     socket.on(SOCKET_EVENTS.CHAT_SEND, async (payload, ack) => {
       try {
+        const initialGuest = getAuthenticatedSocketGuest(socket);
+        lifecycleManager.assertActiveSocket(initialGuest.guestId, socket.id);
         const { guest, data } = await authorizeSocketRoomCommand(
           socket,
           chatSendPayloadSchema,
@@ -268,6 +292,7 @@ export function createSocketServer(
             allowedStatuses: ['LOBBY'],
           },
         );
+        lifecycleManager.assertActiveSocket(guest.guestId, socket.id);
         const result = await sendLobbyChatMessage(
           guest,
           data.roomId,
@@ -275,6 +300,8 @@ export function createSocketServer(
           {
             prisma: lifecyclePrisma as RoomsPrismaClient | undefined,
             lobbyChatStore,
+            assertActiveSocket: () =>
+              lifecycleManager.assertActiveSocket(guest.guestId, socket.id),
             io,
           },
         );
@@ -286,6 +313,8 @@ export function createSocketServer(
 
     socket.on(SOCKET_EVENTS.PRESET_SEND, async (payload, ack) => {
       try {
+        const initialGuest = getAuthenticatedSocketGuest(socket);
+        lifecycleManager.assertActiveSocket(initialGuest.guestId, socket.id);
         const { guest, data } = await authorizeSocketRoomCommand(
           socket,
           presetSendPayloadSchema,
@@ -295,6 +324,7 @@ export function createSocketServer(
             allowedStatuses: IN_ROUND_ALLOWED_STATUSES,
           },
         );
+        lifecycleManager.assertActiveSocket(guest.guestId, socket.id);
         const result = await sendInRoundPreset(
           guest,
           data.roomId,
@@ -302,6 +332,8 @@ export function createSocketServer(
           {
             prisma: lifecyclePrisma as RoomsPrismaClient | undefined,
             socialRateLimitStore,
+            assertActiveSocket: () =>
+              lifecycleManager.assertActiveSocket(guest.guestId, socket.id),
             io,
           },
         );
@@ -313,6 +345,8 @@ export function createSocketServer(
 
     socket.on(SOCKET_EVENTS.REACTION_SEND, async (payload, ack) => {
       try {
+        const initialGuest = getAuthenticatedSocketGuest(socket);
+        lifecycleManager.assertActiveSocket(initialGuest.guestId, socket.id);
         const { guest, data } = await authorizeSocketRoomCommand(
           socket,
           reactionSendPayloadSchema,
@@ -322,9 +356,12 @@ export function createSocketServer(
             allowedStatuses: REACTION_ALLOWED_STATUSES,
           },
         );
+        lifecycleManager.assertActiveSocket(guest.guestId, socket.id);
         const result = await sendMatchReaction(guest, data.roomId, data.emoji, {
           prisma: lifecyclePrisma as RoomsPrismaClient | undefined,
           socialRateLimitStore,
+          assertActiveSocket: () =>
+            lifecycleManager.assertActiveSocket(guest.guestId, socket.id),
           io,
         });
         ack?.({ ok: true, data: result });
@@ -336,12 +373,16 @@ export function createSocketServer(
     socket.on(SOCKET_EVENTS.DRAWING_OPERATION, async (payload, ack) => {
       try {
         const guest = getAuthenticatedSocketGuest(socket);
+        const assertActiveSocket = () =>
+          lifecycleManager.assertActiveSocket(guest.guestId, socket.id);
+        assertActiveSocket();
         const result = await drawingStreamService.acceptOperation(
           guest,
           payload,
           {
             prisma: options.prisma,
             roundAuth,
+            assertActiveSocket,
           },
         );
         ack?.({ ok: true, data: result });
@@ -355,9 +396,13 @@ export function createSocketServer(
     socket.on(SOCKET_EVENTS.DRAWING_BATCH, async (payload, ack) => {
       try {
         const guest = getAuthenticatedSocketGuest(socket);
+        const assertActiveSocket = () =>
+          lifecycleManager.assertActiveSocket(guest.guestId, socket.id);
+        assertActiveSocket();
         const result = await drawingStreamService.acceptBatch(guest, payload, {
           prisma: options.prisma,
           roundAuth,
+          assertActiveSocket,
         });
         ack?.({ ok: true, data: result });
       } catch (error) {
@@ -368,12 +413,16 @@ export function createSocketServer(
     socket.on(SOCKET_EVENTS.DRAWING_SYNC, async (payload, ack) => {
       try {
         const guest = getAuthenticatedSocketGuest(socket);
+        const assertActiveSocket = () =>
+          lifecycleManager.assertActiveSocket(guest.guestId, socket.id);
+        assertActiveSocket();
         const result = await drawingStreamService.recoverStream(
           guest,
           payload,
           {
             prisma: options.prisma,
             roundAuth,
+            assertActiveSocket,
           },
         );
         if (result.mode === 'delta') {

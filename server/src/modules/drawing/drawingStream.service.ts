@@ -438,6 +438,7 @@ export interface DrawingStreamServiceDeps {
   prisma?: Partial<RoundAuthorizationPrismaClient>;
   roundAuth?: RoundAuthorizationContext;
   now?: () => Date;
+  assertActiveSocket?: () => void;
 }
 
 /**
@@ -729,6 +730,8 @@ export class DrawingStreamService {
       );
     }
 
+    deps.assertActiveSocket?.();
+
     const ack = this.applyBatchSync({
       roomId: parsed.roomId,
       roundId: parsed.roundId,
@@ -787,6 +790,8 @@ export class DrawingStreamService {
         now,
       );
     }
+
+    deps.assertActiveSocket?.();
 
     return this.applyBatchSync({
       roomId: parsed.roomId,
@@ -878,6 +883,8 @@ export class DrawingStreamService {
         now,
       );
     }
+
+    deps.assertActiveSocket?.();
 
     const stream = this.streams.get(
       streamKey(parsed.roomId, parsed.roundId, guest.guestId),

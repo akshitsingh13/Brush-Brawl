@@ -28,6 +28,8 @@ function describeNotice(notice: RoomTransientNotice): string | null {
       return notice.reason === 'inactive'
         ? 'The lobby closed after 15 minutes of inactivity.'
         : 'The room closed because all players left.';
+    case 'session_replaced':
+      return 'This session is now active in another tab.';
     default:
       return null;
   }

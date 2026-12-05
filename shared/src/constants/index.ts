@@ -180,6 +180,7 @@ export const SOCKET_EVENTS = {
   REACTION_RECEIVED: 'reaction:received',
   REMATCH_REQUEST: 'rematch:request',
   REMATCH_UPDATED: 'rematch:updated',
+  SESSION_REPLACED: 'session:replaced',
   ERROR: 'error',
 } as const;
 

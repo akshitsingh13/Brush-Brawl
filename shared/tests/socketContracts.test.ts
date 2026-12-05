@@ -35,6 +35,7 @@ import {
   roundResultPayloadSchema,
   roundSubmitPayloadSchema,
   roundSubmittedPayloadSchema,
+  sessionReplacedPayloadSchema,
   undoDrawingOperationSchema,
   type ClientToServerEvents,
   type ServerToClientEvents,
@@ -145,10 +146,18 @@ describe('M3.1 shared socket event names and groups', () => {
       SOCKET_EVENTS.PRESET_MESSAGE,
       SOCKET_EVENTS.REACTION_RECEIVED,
       SOCKET_EVENTS.REMATCH_UPDATED,
+      SOCKET_EVENTS.SESSION_REPLACED,
       SOCKET_EVENTS.ERROR,
     ];
     expect(clientKeys).toHaveLength(13);
-    expect(serverKeys).toHaveLength(17);
+    expect(serverKeys).toHaveLength(18);
+    expect(
+      sessionReplacedPayloadSchema.safeParse({ reason: 'duplicate_tab' })
+        .success,
+    ).toBe(true);
+    expect(
+      sessionReplacedPayloadSchema.safeParse({ reason: 'other' }).success,
+    ).toBe(false);
   });
 });
 
@@ -428,6 +437,13 @@ describe('M3.1 socket payload Zod schemas', () => {
           points: [{ x: 1.5, y: 0.5 }],
         },
       }).success,
+    ).toBe(false);
+    expect(
+      sessionReplacedPayloadSchema.safeParse({ reason: 'duplicate_tab' })
+        .success,
+    ).toBe(true);
+    expect(
+      sessionReplacedPayloadSchema.safeParse({ reason: 'other' }).success,
     ).toBe(false);
   });
 });
@@ -754,5 +770,12 @@ describe('M3.6 drawing batch, undo/redo, snapshot, and sync contracts', () => {
         subsequentOperations: [],
       }).success,
     ).toBe(true);
+    expect(
+      sessionReplacedPayloadSchema.safeParse({ reason: 'duplicate_tab' })
+        .success,
+    ).toBe(true);
+    expect(
+      sessionReplacedPayloadSchema.safeParse({ reason: 'other' }).success,
+    ).toBe(false);
   });
 });

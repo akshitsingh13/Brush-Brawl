@@ -103,6 +103,7 @@ export const defaultSocialRateLimitStore = new SocialRateLimitStore();
 export interface SocialServiceDeps {
   prisma?: RoomAuthorizationPrismaClient;
   socialRateLimitStore?: SocialRateLimitStore;
+  assertActiveSocket?: () => void;
   io?: TypedSocketServer;
   now?: () => Date;
 }
@@ -129,6 +130,8 @@ export async function sendInRoundPreset(
   await authorizeRoomMember(prisma, sender, roomId, {
     allowedStatuses: IN_ROUND_ALLOWED_STATUSES,
   });
+
+  deps.assertActiveSocket?.();
 
   rateLimitStore.consume(roomId, sender.guestId, 'preset', now.getTime());
 
@@ -171,6 +174,8 @@ export async function sendMatchReaction(
   await authorizeRoomMember(prisma, sender, roomId, {
     allowedStatuses: REACTION_ALLOWED_STATUSES,
   });
+
+  deps.assertActiveSocket?.();
 
   rateLimitStore.consume(roomId, sender.guestId, 'reaction', now.getTime());
 

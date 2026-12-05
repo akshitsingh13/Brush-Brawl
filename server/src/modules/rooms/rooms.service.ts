@@ -141,6 +141,7 @@ export interface RoomMutationDeps {
   socialRateLimitStore?: SocialRateLimitStore;
   drawingStreamService?: DrawingStreamService;
   lifecycleManager?: RoomLifecycleManager;
+  assertActiveSocket?: () => void;
   now?: () => Date;
   io?: TypedSocketServer;
 }
@@ -692,6 +693,7 @@ export async function leaveRoom(
   const { roomId } = roomIdParamsSchema.parse({ roomId: rawRoomId });
 
   const txResult = await prisma.$transaction(async (tx) => {
+    deps.assertActiveSocket?.();
     await lockRoomForUpdate(tx, roomId);
 
     const txRoom = await tx.room.findUnique({
@@ -735,6 +737,8 @@ export async function leaveRoom(
       };
     }
 
+    deps.assertActiveSocket?.();
+
     await tx.roomMembership.update({
       where: {
         roomId_guestId: {
@@ -760,6 +764,7 @@ export async function leaveRoom(
           lastActivityAt: now,
         },
       });
+      deps.assertActiveSocket?.();
       return { closed: true, room: null, wasActiveMember: true };
     }
 
@@ -776,6 +781,8 @@ export async function leaveRoom(
       },
       include: ACTIVE_MEMBERSHIPS_INCLUDE,
     });
+
+    deps.assertActiveSocket?.();
 
     return {
       closed: false,
@@ -1639,6 +1646,7 @@ export async function setPlayerReady(
   });
 
   const { roomState, changed } = await prisma.$transaction(async (tx) => {
+    deps.assertActiveSocket?.();
     await lockRoomForUpdate(tx, roomId);
 
     const txRoom = await tx.room.findUnique({
@@ -1678,6 +1686,8 @@ export async function setPlayerReady(
       };
     }
 
+    deps.assertActiveSocket?.();
+
     await tx.roomMembership.update({
       where: {
         roomId_guestId: {
@@ -1697,6 +1707,8 @@ export async function setPlayerReady(
       },
       include: ACTIVE_MEMBERSHIPS_INCLUDE,
     });
+
+    deps.assertActiveSocket?.();
 
     return {
       roomState: mapRoomToState(updatedRoom, (id) =>
@@ -1798,6 +1810,8 @@ export async function sendLobbyChatMessage(
       'Only active room members can send chat messages.',
     );
   }
+
+  deps.assertActiveSocket?.();
 
   const message: LobbyChatMessage = lobbyChatStore.addMessage(
     roomId,
