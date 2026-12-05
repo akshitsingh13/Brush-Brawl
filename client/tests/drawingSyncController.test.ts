@@ -1043,4 +1043,210 @@ describe('M3.6.3 DrawingSyncController & DrawingEngine integration', () => {
 
     controller.stop();
   });
+
+  it('M3.7.3c-1: hydrates persisted commands into empty outbox in FIFO order without auto-flushing and handles sequence-independent idempotency', () => {
+    const socket = createMockSocket(true);
+    const controller = new DrawingSyncController({
+      socket,
+      roomId: 'room_1',
+      roundId: 'round_1',
+      batchDelayMs: 50,
+      syncIntervalMs: 10_000,
+    });
+
+    // Hydrate into empty outbox preserves persisted FIFO order without auto-flushing
+    const batch26 = Array.from({ length: 26 }, (_, i) => ({
+      clientOperationId: `bulk_${i}`,
+      operation: makeStroke(i),
+    }));
+    controller.hydratePendingCommands(
+      { roomId: 'room_1', roundId: 'round_1' },
+      batch26,
+    );
+    vi.advanceTimersByTime(200);
+    expect(socket.emitted).toHaveLength(0);
+    expect(controller.getPendingCommands()).toHaveLength(26);
+    expect(controller.getPendingCommands()[0]!.clientOperationId).toBe(
+      'bulk_0',
+    );
+    expect(controller.getPendingCommands()[25]!.clientOperationId).toBe(
+      'bulk_25',
+    );
+
+    // Repeated hydration with same ID + same payload + different sequence is idempotent
+    controller.hydratePendingCommands(
+      { roomId: 'room_1', roundId: 'round_1' },
+      [{ clientOperationId: 'bulk_0', operation: makeStroke(99) }],
+    );
+    expect(controller.getPendingCommands()).toHaveLength(26);
+
+    // Flush bulk_0..24 and acknowledge them, then verify acknowledged-ID hydration semantics
+    expect(controller.flush()).toBe(true);
+    socket.emitted[0]!.ack?.({
+      ok: true,
+      data: {
+        lastAcceptedSequence: 24,
+        accepted: Array.from({ length: 25 }, (_, i) => ({
+          clientOperationId: `bulk_${i}`,
+          sequence: i,
+        })),
+      },
+    });
+    expect(controller.getPendingCommands()).toHaveLength(1);
+
+    // Hydrating already-acknowledged bulk_0 with identical payload + different sequence is idempotent
+    controller.hydratePendingCommands(
+      { roomId: 'room_1', roundId: 'round_1' },
+      [{ clientOperationId: 'bulk_0', operation: makeStroke(123) }],
+    );
+    expect(
+      controller.getPendingCommands().map((c) => c.clientOperationId),
+    ).toEqual(['bulk_25']);
+
+    // Hydrating already-acknowledged bulk_0 with conflicting payload rejects atomically
+    expect(() =>
+      controller.hydratePendingCommands(
+        { roomId: 'room_1', roundId: 'round_1' },
+        [{ clientOperationId: 'bulk_0', operation: makeStroke(0, 5) }],
+      ),
+    ).toThrow(/Conflicting payload/i);
+    expect(
+      controller.getPendingCommands().map((c) => c.clientOperationId),
+    ).toEqual(['bulk_25']);
+
+    controller.stop();
+  });
+
+  it('M3.7.3c-1: hydratePendingCommands rejects unrepresented commands when outbox is non-empty, conflicting payloads, wrong round, or stopped controller', () => {
+    const socket = createMockSocket(true);
+    const controller = new DrawingSyncController({
+      socket,
+      roomId: 'room_1',
+      roundId: 'round_1',
+      batchDelayMs: 50,
+    });
+
+    controller.enqueue({
+      clientOperationId: 'mem_0',
+      operation: makeStroke(0, 2),
+    });
+
+    // Already-present ID with different sequence & identical payload is idempotent even when outbox is non-empty
+    controller.hydratePendingCommands(
+      { roomId: 'room_1', roundId: 'round_1' },
+      [{ clientOperationId: 'mem_0', operation: makeStroke(42, 2) }],
+    );
+    expect(
+      controller.getPendingCommands().map((c) => c.clientOperationId),
+    ).toEqual(['mem_0']);
+
+    // New unrepresented persisted command into non-empty outbox must reject atomically
+    expect(() =>
+      controller.hydratePendingCommands(
+        { roomId: 'room_1', roundId: 'round_1' },
+        [
+          { clientOperationId: 'mem_0', operation: makeStroke(0, 2) },
+          { clientOperationId: 'idb_1', operation: makeStroke(1, 2) },
+        ],
+      ),
+    ).toThrow(/non-empty outbox/i);
+
+    // Conflicting payload for mem_0 must reject atomically
+    expect(() =>
+      controller.hydratePendingCommands(
+        { roomId: 'room_1', roundId: 'round_1' },
+        [{ clientOperationId: 'mem_0', operation: makeStroke(0, 5) }],
+      ),
+    ).toThrow(/Conflicting payload/i);
+
+    expect(
+      controller.getPendingCommands().map((c) => c.clientOperationId),
+    ).toEqual(['mem_0']);
+
+    // Wrong room/round
+    expect(() =>
+      controller.hydratePendingCommands(
+        { roomId: 'room_1', roundId: 'round_other' },
+        [{ clientOperationId: 'idb_1', operation: makeStroke(1) }],
+      ),
+    ).toThrow(/does not match/i);
+
+    // Stopped controller
+    controller.stop();
+    expect(() =>
+      controller.hydratePendingCommands(
+        { roomId: 'room_1', roundId: 'round_1' },
+        [{ clientOperationId: 'idb_1', operation: makeStroke(1) }],
+      ),
+    ).toThrow(/stopped/i);
+  });
+
+  it('M3.7.3c-1: server-restored acknowledged operations populate canonical payload identity for idempotency and conflict rejection', () => {
+    const socket = createMockSocket(true);
+    const controller = new DrawingSyncController({
+      socket,
+      roomId: 'room_1',
+      roundId: 'round_1',
+      batchDelayMs: 50,
+    });
+
+    // Server restored srv_0 (never in local outbox) with its canonical operation payload
+    controller.applyRestoredSnapshotState({
+      roomId: 'room_1',
+      roundId: 'round_1',
+      lastSequence: 0,
+      knownAcceptedOperations: [
+        {
+          clientOperationId: 'srv_0',
+          sequence: 0,
+          operation: makeStroke(0, 3),
+        },
+      ],
+    });
+
+    // Identical canonical payload with a different sequence is idempotent
+    controller.hydratePendingCommands(
+      { roomId: 'room_1', roundId: 'round_1' },
+      [
+        { clientOperationId: 'srv_0', operation: makeStroke(42, 3) },
+        { clientOperationId: 'local_1', operation: makeStroke(1, 4) },
+      ],
+    );
+    expect(
+      controller.getPendingCommands().map((c) => c.clientOperationId),
+    ).toEqual(['local_1']);
+
+    // Conflicting payload for server-restored srv_0 rejects atomically without mutating outbox
+    expect(() =>
+      controller.hydratePendingCommands(
+        { roomId: 'room_1', roundId: 'round_1' },
+        [
+          { clientOperationId: 'local_2', operation: makeStroke(2, 4) },
+          { clientOperationId: 'srv_0', operation: makeStroke(0, 5) },
+        ],
+      ),
+    ).toThrow(/Conflicting payload/i);
+
+    expect(
+      controller.getPendingCommands().map((c) => c.clientOperationId),
+    ).toEqual(['local_1']);
+
+    // Conflicting server-restored payload on subsequent restore also rejects atomically
+    expect(() =>
+      controller.applyRestoredSnapshotState({
+        roomId: 'room_1',
+        roundId: 'round_1',
+        lastSequence: 1,
+        knownAcceptedOperations: [
+          {
+            clientOperationId: 'srv_0',
+            sequence: 0,
+            operation: makeStroke(0, 5),
+          },
+        ],
+      }),
+    ).toThrow(/Conflicting payload/i);
+
+    controller.stop();
+  });
 });

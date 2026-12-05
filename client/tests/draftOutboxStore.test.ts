@@ -91,15 +91,16 @@ describe('M3.7.3b DraftOutboxStore', () => {
 
     expect(await store.saveBatch(SCOPE_A, [op1, op2])).toEqual({ ok: true });
 
-    // Re-writing op_1 with identical payload (even with uppercase hex) is idempotent
-    const op1SameUppercase = {
+    // Re-writing op_1 with identical payload (even with uppercase hex and different sequence) is idempotent
+    const op1SameDifferentSeq = {
       clientOperationId: 'op_1',
       operation: {
         ...op1.operation,
+        sequence: 99,
         color: '#242238'.toUpperCase(),
       },
     };
-    expect(await store.saveBatch(SCOPE_A, [op1SameUppercase, op2])).toEqual({
+    expect(await store.saveBatch(SCOPE_A, [op1SameDifferentSeq, op2])).toEqual({
       ok: true,
     });
 
@@ -574,6 +575,69 @@ describe('M3.7.3b DraftOutboxStore', () => {
     expect(await store.loadPendingCommands(SCOPE_A)).toEqual({
       ok: true,
       commands: [seed],
+    });
+  });
+
+  it('aborts pending removeConfirmedCommands transaction on AbortSignal and leaves records intact', async () => {
+    const idb = new IDBFactory();
+    const store = new DraftOutboxStore({
+      indexedDB: idb,
+      keyRange: IDBKeyRange,
+    });
+    storesToClose.push(store);
+
+    const cmd1 = {
+      clientOperationId: 'del_1',
+      operation: makeStroke(0, 0.1),
+    };
+    const cmd2 = {
+      clientOperationId: 'del_2',
+      operation: makeStroke(1, 0.2),
+    };
+    await store.saveBatch(SCOPE_A, [cmd1, cmd2]);
+
+    const abortController = new AbortController();
+    const origOpen = idb.open.bind(idb);
+    let interceptedTx = false;
+    vi.spyOn(idb, 'open').mockImplementationOnce((name, version) => {
+      const req = origOpen(name, version);
+      req.addEventListener('success', () => {
+        const db = req.result;
+        const origTx = db.transaction.bind(db);
+        vi.spyOn(db, 'transaction').mockImplementation((...args) => {
+          const tx = origTx(...args);
+          if (!interceptedTx && args[1] === 'readwrite') {
+            interceptedTx = true;
+            queueMicrotask(() => {
+              abortController.abort();
+            });
+          }
+          return tx;
+        });
+      });
+      return req;
+    });
+
+    const storeForAbort = new DraftOutboxStore({
+      indexedDB: idb,
+      keyRange: IDBKeyRange,
+    });
+    storesToClose.push(storeForAbort);
+
+    const removeRes = await storeForAbort.removeConfirmedCommands(
+      SCOPE_A,
+      ['del_1', 'del_2'],
+      { signal: abortController.signal },
+    );
+    expect(removeRes).toMatchObject({
+      ok: false,
+      reason: 'transaction_aborted',
+    });
+
+    // Records remain intact in IndexedDB because the transaction was aborted
+    expect(await store.loadPendingCommands(SCOPE_A)).toEqual({
+      ok: true,
+      commands: [cmd1, cmd2],
     });
   });
 });

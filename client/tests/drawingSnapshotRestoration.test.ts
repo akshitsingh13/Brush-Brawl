@@ -217,14 +217,22 @@ describe('M3.7.2b DrawingEngine.loadSnapshotState()', () => {
       }),
     );
 
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       lastSequence: 1,
       baseCount: 2,
       undoableCount: 0,
       redoCount: 0,
       knownAcceptedOperations: [
-        { clientOperationId: 'base_1', sequence: 0 },
-        { clientOperationId: 'base_2', sequence: 1 },
+        {
+          clientOperationId: 'base_1',
+          sequence: 0,
+          operation: baseEntries[0]!.operation,
+        },
+        {
+          clientOperationId: 'base_2',
+          sequence: 1,
+          operation: baseEntries[1]!.operation,
+        },
       ],
     });
     expect(emitted).toHaveLength(0);
@@ -272,7 +280,7 @@ describe('M3.7.2b DrawingEngine.loadSnapshotState()', () => {
       }),
     );
 
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       lastSequence: 4,
       baseCount: 1,
       undoableCount: 2,
@@ -389,7 +397,7 @@ describe('M3.7.2b DrawingEngine.loadSnapshotState()', () => {
     ];
 
     const result = engine.loadSnapshotState(snapshot, subsequent);
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       lastSequence: 5,
       baseCount: 0,
       undoableCount: 4,
@@ -1026,7 +1034,7 @@ describe('M3.7.3a DrawingEngine delta restoration', () => {
       },
     ]);
 
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       lastSequence: 2,
       baseCount: 0,
       undoableCount: 1,
@@ -1093,7 +1101,7 @@ describe('M3.7.3a DrawingEngine delta restoration', () => {
       },
     ]);
 
-    expect(delta1).toEqual({
+    expect(delta1).toMatchObject({
       lastSequence: 3,
       baseCount: 0,
       undoableCount: 2,

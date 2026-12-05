@@ -49,6 +49,7 @@ import { renderDrawingOperation, replayDrawingOperations } from './replay';
 export interface KnownAcceptedOperation {
   readonly clientOperationId: string;
   readonly sequence: number;
+  readonly operation?: DrawingCommandOperation;
 }
 
 export interface RestoredSnapshotState {
@@ -642,6 +643,7 @@ export class DrawingEngine {
         knownAcceptedOperations.push({
           clientOperationId: entry.clientOperationId,
           sequence: entry.sequence,
+          operation: entry.operation,
         });
         return { ...entry };
       });
@@ -711,6 +713,7 @@ export class DrawingEngine {
       knownAcceptedOperations.push({
         clientOperationId: entry.clientOperationId,
         sequence: entry.sequence,
+        operation: entry.operation,
       });
 
       if (

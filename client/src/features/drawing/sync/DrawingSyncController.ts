@@ -2,6 +2,7 @@ import {
   DRAWING_SYNC_INTERVAL_MS,
   drawingBatchAckSchema,
   drawingBatchPayloadSchema,
+  drawingCommandOperationSchema,
   MAX_DRAWING_BATCH_BYTES,
   MAX_DRAWING_BATCH_SIZE,
   MAX_DRAWING_COMMANDS_PER_ROUND,
@@ -11,6 +12,8 @@ import {
   type DrawingBatchAck,
   type DrawingBatchItem,
   type DrawingBatchPayload,
+  type DrawingCommandOperation,
+  type NormalizedPoint,
   type ServerToClientEvents,
   type SocketAck,
 } from '@draw-battle/shared';
@@ -71,6 +74,7 @@ interface RoundOutboxState {
   outbox: OutboxEntry[];
   readonly pendingIds: Set<string>;
   readonly acknowledgedIds: Map<string, number>;
+  readonly acknowledgedPayloads: Map<string, string>;
   inFlightIds: Set<string> | null;
   totalEnqueuedCount: number;
   lastKnownSequence: number;
@@ -95,6 +99,30 @@ function serializedByteLength(value: unknown): number {
   return textEncoder.encode(JSON.stringify(value)).length;
 }
 
+function normalizeNumber(value: number): number {
+  return value === 0 ? 0 : value;
+}
+
+function canonicalPoint(point: NormalizedPoint): string {
+  return `{"x":${normalizeNumber(point.x)},"y":${normalizeNumber(point.y)}}`;
+}
+
+function canonicalizeCommand(op: DrawingCommandOperation): string {
+  if (op.type === 'stroke') {
+    return `{"type":"stroke","tool":${JSON.stringify(op.tool)},"color":${JSON.stringify(op.color.toLowerCase())},"size":${normalizeNumber(op.size)},"opacity":${normalizeNumber(op.opacity)},"points":[${op.points.map(canonicalPoint).join(',')}]}`;
+  }
+  if (op.type === 'shape') {
+    return `{"type":"shape","tool":${JSON.stringify(op.tool)},"color":${JSON.stringify(op.color.toLowerCase())},"size":${normalizeNumber(op.size)},"opacity":${normalizeNumber(op.opacity)},"shapeMode":${JSON.stringify(op.shapeMode)},"shapeThickness":${normalizeNumber(op.shapeThickness)},"start":${canonicalPoint(op.start)},"end":${canonicalPoint(op.end)}}`;
+  }
+  if (op.type === 'clear') {
+    return '{"type":"clear"}';
+  }
+  if (op.type === 'undo') {
+    return `{"type":"undo","targetClientOperationId":${JSON.stringify(op.targetClientOperationId)}}`;
+  }
+  return `{"type":"redo","targetClientOperationId":${JSON.stringify(op.targetClientOperationId)}}`;
+}
+
 function roundKey(roomId: string, roundId: string): string {
   return `${roomId}:${roundId}`;
 }
@@ -109,6 +137,7 @@ function createRoundOutboxState(
     outbox: [],
     pendingIds: new Set(),
     acknowledgedIds: new Map(),
+    acknowledgedPayloads: new Map(),
     inFlightIds: null,
     totalEnqueuedCount: 0,
     lastKnownSequence: -1,
@@ -390,7 +419,11 @@ export class DrawingSyncController {
     const supplied = params.knownAcceptedOperations ?? [];
     const seenBatchIds = new Set<string>();
     const seenBatchSequences = new Set<number>();
-    const validatedEntries: KnownAcceptedOperation[] = [];
+    const validatedEntries: Array<{
+      clientOperationId: string;
+      sequence: number;
+      canonicalPayload?: string;
+    }> = [];
 
     for (const op of supplied) {
       if (
@@ -411,6 +444,16 @@ export class DrawingSyncController {
           `Operation "${op.clientOperationId}" has invalid sequence (${op.sequence}) for lastSequence (${params.lastSequence}).`,
         );
       }
+      let canonicalPayload: string | undefined;
+      if (op.operation !== undefined) {
+        const parsedOp = drawingCommandOperationSchema.safeParse(op.operation);
+        if (!parsedOp.success) {
+          throw new Error(
+            `knownAcceptedOperations contains an invalid operation payload for "${op.clientOperationId}".`,
+          );
+        }
+        canonicalPayload = canonicalizeCommand(parsedOp.data);
+      }
       if (seenBatchIds.has(op.clientOperationId)) {
         throw new Error(
           `Duplicate clientOperationId "${op.clientOperationId}" in knownAcceptedOperations.`,
@@ -429,6 +472,20 @@ export class DrawingSyncController {
         );
       }
 
+      if (canonicalPayload !== undefined) {
+        const existingPayloadForId = active.acknowledgedPayloads.get(
+          op.clientOperationId,
+        );
+        if (
+          existingPayloadForId !== undefined &&
+          existingPayloadForId !== canonicalPayload
+        ) {
+          throw new Error(
+            `Conflicting payload for already-acknowledged operation "${op.clientOperationId}".`,
+          );
+        }
+      }
+
       const existingIdForSeq = idByExistingSequence.get(op.sequence);
       if (
         existingIdForSeq !== undefined &&
@@ -444,6 +501,7 @@ export class DrawingSyncController {
       validatedEntries.push({
         clientOperationId: op.clientOperationId,
         sequence: op.sequence,
+        canonicalPayload,
       });
     }
 
@@ -455,13 +513,28 @@ export class DrawingSyncController {
 
     for (const op of validatedEntries) {
       active.acknowledgedIds.set(op.clientOperationId, op.sequence);
+      if (op.canonicalPayload !== undefined) {
+        active.acknowledgedPayloads.set(
+          op.clientOperationId,
+          op.canonicalPayload,
+        );
+      }
       active.pendingIds.delete(op.clientOperationId);
     }
 
     if (seenBatchIds.size > 0) {
-      active.outbox = active.outbox.filter(
-        (entry) => !seenBatchIds.has(entry.clientOperationId),
-      );
+      active.outbox = active.outbox.filter((entry) => {
+        if (seenBatchIds.has(entry.clientOperationId)) {
+          if (!active.acknowledgedPayloads.has(entry.clientOperationId)) {
+            active.acknowledgedPayloads.set(
+              entry.clientOperationId,
+              canonicalizeCommand(entry.operation),
+            );
+          }
+          return false;
+        }
+        return true;
+      });
     }
 
     if (active.outbox.length === 0) {
@@ -482,6 +555,151 @@ export class DrawingSyncController {
       this.scheduleBatchFlush();
     }
 
+    this.notifyState();
+  }
+
+  /**
+   * Atomically hydrates persisted pending commands into the active round's
+   * outbox in persisted FIFO order without triggering an automatic flush or
+   * batch timer.
+   *
+   * Merge contract:
+   * - Commands already present in `acknowledgedIds` or `outbox` with identical
+   *   canonical payloads are skipped idempotently (conflicts reject).
+   * - If `outbox` already contains unacknowledged in-memory commands, new
+   *   persisted commands not yet in `outbox` are rejected because no total
+   *   cross-source chronological order can be established safely.
+   */
+  hydratePendingCommands(
+    context: DrawingRoundContext,
+    commands: ReadonlyArray<CommittedDrawingCommand>,
+  ): void {
+    if (this.stopped) {
+      throw new Error(
+        'Cannot hydrate pending commands while DrawingSyncController is stopped.',
+      );
+    }
+    if (
+      !context ||
+      typeof context.roomId !== 'string' ||
+      context.roomId.trim().length === 0 ||
+      typeof context.roundId !== 'string' ||
+      context.roundId.trim().length === 0
+    ) {
+      throw new Error(
+        'Hydrating pending commands requires non-empty roomId and roundId.',
+      );
+    }
+    if (
+      this.activeRoomId !== context.roomId ||
+      this.activeRoundId !== context.roundId
+    ) {
+      throw new Error(
+        'Hydration roomId/roundId does not match the active round context.',
+      );
+    }
+    if (!Array.isArray(commands)) {
+      throw new TypeError('Hydrated commands must be an array.');
+    }
+
+    const active = this.getActiveRound()!;
+    const existingCanonicalById = new Map<string, string>();
+    for (const entry of active.outbox) {
+      existingCanonicalById.set(
+        entry.clientOperationId,
+        canonicalizeCommand(entry.operation),
+      );
+    }
+
+    const batchCanonicalById = new Map<string, string>();
+    const toInsert: OutboxEntry[] = [];
+
+    for (const command of commands) {
+      if (
+        !command ||
+        typeof command.clientOperationId !== 'string' ||
+        command.clientOperationId.trim().length === 0
+      ) {
+        throw new Error(
+          'Hydrated command requires a non-empty clientOperationId.',
+        );
+      }
+      const parsedOp = drawingCommandOperationSchema.safeParse(
+        command.operation,
+      );
+      if (!parsedOp.success) {
+        throw new Error(
+          `Invalid hydrated command payload for "${command.clientOperationId}".`,
+        );
+      }
+
+      const canonical = canonicalizeCommand(parsedOp.data);
+      const seenBatch = batchCanonicalById.get(command.clientOperationId);
+      if (seenBatch !== undefined) {
+        if (seenBatch !== canonical) {
+          throw new Error(
+            `Conflicting duplicate clientOperationId "${command.clientOperationId}" in hydrated commands.`,
+          );
+        }
+        continue;
+      }
+      batchCanonicalById.set(command.clientOperationId, canonical);
+
+      if (active.acknowledgedIds.has(command.clientOperationId)) {
+        const ackedCanonical = active.acknowledgedPayloads.get(
+          command.clientOperationId,
+        );
+        if (ackedCanonical !== undefined && ackedCanonical !== canonical) {
+          throw new Error(
+            `Conflicting payload for already-acknowledged command "${command.clientOperationId}".`,
+          );
+        }
+        continue;
+      }
+
+      const existingCanonical = existingCanonicalById.get(
+        command.clientOperationId,
+      );
+      if (existingCanonical !== undefined) {
+        if (existingCanonical !== canonical) {
+          throw new Error(
+            `Conflicting payload for existing pending command "${command.clientOperationId}".`,
+          );
+        }
+        continue;
+      }
+
+      toInsert.push({
+        clientOperationId: command.clientOperationId,
+        operation: parsedOp.data,
+        status: 'pending',
+      });
+    }
+
+    if (
+      active.totalEnqueuedCount + toInsert.length >
+      MAX_DRAWING_COMMANDS_PER_ROUND
+    ) {
+      throw new RangeError(
+        'Hydrated commands exceed maximum drawing command limit for this round.',
+      );
+    }
+
+    if (toInsert.length === 0) {
+      return;
+    }
+
+    if (active.outbox.length > 0) {
+      throw new Error(
+        'Cannot merge unrepresented persisted commands into a non-empty outbox without a total chronological ordering.',
+      );
+    }
+
+    for (const entry of toInsert) {
+      active.pendingIds.add(entry.clientOperationId);
+    }
+    active.outbox = [...toInsert];
+    active.totalEnqueuedCount += toInsert.length;
     this.notifyState();
   }
 
@@ -757,6 +975,10 @@ export class DrawingSyncController {
 
     round.outbox = round.outbox.filter((entry) => {
       if (ackedMap.has(entry.clientOperationId)) {
+        round.acknowledgedPayloads.set(
+          entry.clientOperationId,
+          canonicalizeCommand(entry.operation),
+        );
         return false;
       }
       if (sentIds.has(entry.clientOperationId)) {
@@ -885,6 +1107,30 @@ export class DrawingSyncController {
   private clearTimers(): void {
     this.clearBatchAndRetryTimers();
     this.clearAckTimer();
+  }
+
+  /**
+   * Cancels any active batch/retry/ack timers for the active round and reverts
+   * in-flight entries back to pending without discarding unconfirmed commands
+   * or detaching listeners/engine.
+   */
+  cancelPendingFlush(): void {
+    this.clearTimers();
+    const active = this.getActiveRound();
+    if (!active) {
+      return;
+    }
+    active.epoch++;
+    this.resetInFlightState(active);
+    active.retryAttempt = 0;
+    active.lastError = null;
+    if (!active.locked) {
+      active.status =
+        active.outbox.length > 0 && !this.socket?.connected
+          ? 'disconnected'
+          : 'idle';
+    }
+    this.notifyState();
   }
 
   /**

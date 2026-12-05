@@ -92,4 +92,43 @@ export class HistoryManager<T> {
     this.undoStack = [];
     this.redoStack = [];
   }
+
+  /**
+   * Atomically replaces both undo and redo stacks from externally
+   * reconstructed snapshots without truncating or sharing caller arrays.
+   *
+   * - `undoStack` is ordered chronologically (index 0 oldest, last next to undo).
+   * - `redoStack` is ordered in stack-pop order (last next to redo).
+   */
+  restoreStacks(
+    undoStack: ReadonlyArray<T>,
+    redoStack: ReadonlyArray<T>,
+  ): void {
+    const validatedUndo = this.validateStack(undoStack, 'undoStack');
+    const validatedRedo = this.validateStack(redoStack, 'redoStack');
+
+    this.undoStack = validatedUndo;
+    this.redoStack = validatedRedo;
+  }
+
+  private validateStack(stack: ReadonlyArray<T>, label: string): T[] {
+    if (!Array.isArray(stack)) {
+      throw new TypeError(`${label} must be an array.`);
+    }
+    if (stack.length > this.maxEntries) {
+      throw new RangeError(
+        `${label} length (${stack.length}) exceeds history limit (${this.maxEntries}).`,
+      );
+    }
+
+    const copy: T[] = [];
+    for (let i = 0; i < stack.length; i++) {
+      const entry = stack[i];
+      if (entry === undefined || entry === null) {
+        throw new TypeError(`${label} contains nullish entry at index ${i}.`);
+      }
+      copy.push(entry);
+    }
+    return copy;
+  }
 }

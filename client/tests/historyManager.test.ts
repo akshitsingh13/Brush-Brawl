@@ -104,6 +104,100 @@ describe('M2.5 HistoryManager', () => {
     expect(bounded.undo(3)).toBe(2);
     expect(bounded.undo(2)).toBeNull();
   });
+
+  it('restores undo and redo stacks with exact pop order and isolates caller arrays', () => {
+    const manager = new HistoryManager<string>(5);
+    const inputUndo = ['s0', 's1', 's2'];
+    const inputRedo = ['s5', 's4'];
+
+    manager.restoreStacks(inputUndo, inputRedo);
+
+    // Mutating caller arrays must not affect internal stacks
+    inputUndo.push('mutated_undo');
+    inputUndo[0] = 'corrupted';
+    inputRedo.pop();
+
+    expect(manager.getUndoCount()).toBe(3);
+    expect(manager.getRedoCount()).toBe(2);
+    expect(manager.canUndo()).toBe(true);
+    expect(manager.canRedo()).toBe(true);
+
+    // Undo pops from end of undoStack (s2 -> s1 -> s0)
+    expect(manager.undo('s3')).toBe('s2');
+    expect(manager.undo('s2')).toBe('s1');
+    expect(manager.undo('s1')).toBe('s0');
+    expect(manager.undo('s0')).toBeNull();
+
+    // Redo pops from end of redoStack: current redoStack is ['s5', 's4', 's3', 's2', 's1']
+    expect(manager.redo('s0')).toBe('s1');
+    expect(manager.redo('s1')).toBe('s2');
+    expect(manager.redo('s2')).toBe('s3');
+    expect(manager.redo('s3')).toBe('s4');
+    expect(manager.redo('s4')).toBe('s5');
+    expect(manager.redo('s5')).toBeNull();
+  });
+
+  it('clears both stacks when restored with empty arrays', () => {
+    const manager = new HistoryManager<string>(4);
+    manager.push('s0');
+    manager.push('s1');
+    expect(manager.undo('s2')).toBe('s1');
+    expect(manager.getUndoCount()).toBe(1);
+    expect(manager.getRedoCount()).toBe(1);
+
+    manager.restoreStacks([], []);
+
+    expect(manager.getUndoCount()).toBe(0);
+    expect(manager.getRedoCount()).toBe(0);
+    expect(manager.canUndo()).toBe(false);
+    expect(manager.canRedo()).toBe(false);
+    expect(manager.undo('s1')).toBeNull();
+    expect(manager.redo('s1')).toBeNull();
+  });
+
+  it('rejects non-arrays, nullish entries, and over-capacity stacks atomically without modifying existing stacks', () => {
+    const manager = new HistoryManager<string>(2);
+    manager.push('existing_undo');
+    manager.push('existing_undo_2');
+    expect(manager.undo('current')).toBe('existing_undo_2');
+    // State now: undoStack = ['existing_undo'], redoStack = ['current']
+
+    // Non-array inputs
+    expect(() =>
+      manager.restoreStacks('not-an-array' as unknown as string[], []),
+    ).toThrow(TypeError);
+    expect(() =>
+      manager.restoreStacks([], null as unknown as string[]),
+    ).toThrow(TypeError);
+
+    // Null / undefined / sparse hole entries
+    expect(() =>
+      manager.restoreStacks(['a', null as unknown as string], ['b']),
+    ).toThrow(TypeError);
+    expect(() =>
+      manager.restoreStacks(['a'], [undefined as unknown as string]),
+    ).toThrow(TypeError);
+    const sparse: string[] = [];
+    sparse[1] = 'b';
+    expect(() => manager.restoreStacks(sparse, [])).toThrow(TypeError);
+
+    // Over-capacity undoStack (valid redoStack)
+    expect(() => manager.restoreStacks(['u1', 'u2', 'u3'], ['r1'])).toThrow(
+      RangeError,
+    );
+
+    // Over-capacity redoStack (valid undoStack must NOT overwrite internal undoStack)
+    expect(() => manager.restoreStacks(['u1'], ['r1', 'r2', 'r3'])).toThrow(
+      RangeError,
+    );
+
+    // Previous stacks must remain completely untouched
+    expect(manager.getUndoCount()).toBe(1);
+    expect(manager.getRedoCount()).toBe(1);
+    expect(manager.undo('now')).toBe('existing_undo');
+    expect(manager.redo('existing_undo')).toBe('now');
+    expect(manager.redo('now')).toBe('current');
+  });
 });
 
 describe('M2.5 DrawingEngine undo, redo, clear, and limits', () => {

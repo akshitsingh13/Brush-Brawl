@@ -1,0 +1,2284 @@
+import {
+  DRAWING_FLUSH_TIMEOUT_MS,
+  drawingSyncResponseSchema,
+  type DrawingSyncPayload,
+  type DrawingSyncResponse,
+} from '@draw-battle/shared';
+import type {
+  DrawingEngine,
+  RestoredSnapshotState,
+} from '../canvas/DrawingEngine';
+import type { DraftOutboxStore } from './draftOutboxStore';
+import type {
+  DrawingSyncController,
+  DrawingSyncState,
+} from './DrawingSyncController';
+
+export type DrawingRecoveryStatus =
+  | 'idle'
+  | 'loading_drafts'
+  | 'syncing_initial'
+  | 'restoring_initial'
+  | 'reconciling'
+  | 'flushing_pending'
+  | 'syncing_final'
+  | 'restoring_final'
+  | 'verifying'
+  | 'completed'
+  | 'failed';
+
+export type DraftRecoveryStatus = 'loaded' | 'none' | 'unavailable';
+
+export interface DrawingRecoveryScope {
+  readonly guestId: string;
+  readonly roomId: string;
+  readonly roundId: string;
+}
+
+export interface DrawingRecoveryTransport {
+  syncDrawing(payload: DrawingSyncPayload): Promise<DrawingSyncResponse>;
+  isConnected(): boolean;
+}
+
+export interface DrawingRecoveryCoordinatorDeps {
+  readonly engine: DrawingEngine;
+  readonly controller: DrawingSyncController;
+  readonly draftStore: DraftOutboxStore;
+  readonly transport: DrawingRecoveryTransport;
+  readonly syncTimeoutMs?: number;
+  readonly flushTimeoutMs?: number;
+}
+
+export interface DrawingRecoveryState {
+  readonly status: DrawingRecoveryStatus;
+  readonly scope: DrawingRecoveryScope | null;
+  readonly isInteractionAllowed: boolean;
+  readonly pendingCount: number;
+  readonly lastSequence: number;
+  readonly error: string | null;
+  readonly retryable: boolean;
+  readonly storageWarning: string | null;
+  readonly draftRecoveryStatus: DraftRecoveryStatus | null;
+}
+
+export type DrawingRecoveryResult =
+  | {
+      readonly ok: true;
+      readonly lastSequence: number;
+      readonly draftRecoveryStatus: DraftRecoveryStatus;
+      readonly reconciledCount: number;
+      readonly flushedCount: number;
+      readonly storageWarning: string | null;
+    }
+  | {
+      readonly ok: false;
+      readonly reason: string;
+      readonly message: string;
+      readonly retryable: boolean;
+    };
+
+class RecoveryStepError extends Error {
+  readonly reason: string;
+  readonly retryable: boolean;
+
+  constructor(reason: string, message: string, retryable: boolean) {
+    super(message);
+    this.name = 'RecoveryStepError';
+    this.reason = reason;
+    this.retryable = retryable;
+  }
+}
+
+function isSameScope(
+  a: DrawingRecoveryScope | null,
+  b: DrawingRecoveryScope | null,
+): boolean {
+  if (!a || !b) {
+    return false;
+  }
+  return (
+    a.guestId === b.guestId && a.roomId === b.roomId && a.roundId === b.roundId
+  );
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+/**
+ * Framework-independent coordinator for reconnect and browser-refresh drawing
+ * state recovery, outbox reconciliation, and interaction gating.
+ */
+export class DrawingRecoveryCoordinator {
+  private readonly engine: DrawingEngine;
+  private readonly controller: DrawingSyncController;
+  private readonly draftStore: DraftOutboxStore;
+  private readonly transport: DrawingRecoveryTransport;
+  private readonly syncTimeoutMs: number;
+  private readonly flushTimeoutMs: number;
+
+  private readonly stateListeners = new Set<
+    (state: DrawingRecoveryState) => void
+  >();
+
+  private state: DrawingRecoveryState = {
+    status: 'idle',
+    scope: null,
+    isInteractionAllowed: false,
+    pendingCount: 0,
+    lastSequence: -1,
+    error: null,
+    retryable: false,
+    storageWarning: null,
+    draftRecoveryStatus: null,
+  };
+
+  private recoveryEpoch = 0;
+  private destroyed = false;
+  private inFlightPromise: Promise<DrawingRecoveryResult> | null = null;
+  private inFlightScope: DrawingRecoveryScope | null = null;
+  private cancelInFlightWait:
+    ((reason: string, message: string, retryable: boolean) => void) | null =
+    null;
+  private pendingCleanup: {
+    scope: DrawingRecoveryScope;
+    ids: string[];
+  } | null = null;
+
+  constructor(deps: DrawingRecoveryCoordinatorDeps) {
+    this.engine = deps.engine;
+    this.controller = deps.controller;
+    this.draftStore = deps.draftStore;
+    this.transport = deps.transport;
+    this.syncTimeoutMs = deps.syncTimeoutMs ?? DRAWING_FLUSH_TIMEOUT_MS;
+    this.flushTimeoutMs = deps.flushTimeoutMs ?? DRAWING_FLUSH_TIMEOUT_MS;
+  }
+
+  getState(): DrawingRecoveryState {
+    return { ...this.state };
+  }
+
+  subscribeState(listener: (state: DrawingRecoveryState) => void): () => void {
+    this.stateListeners.add(listener);
+    listener(this.getState());
+    return () => {
+      this.stateListeners.delete(listener);
+    };
+  }
+
+  private setState(next: Partial<DrawingRecoveryState>): void {
+    this.state = {
+      ...this.state,
+      ...next,
+    };
+    const snapshot = this.getState();
+    for (const listener of this.stateListeners) {
+      listener(snapshot);
+    }
+  }
+
+  cancel(
+    reason = 'cancelled',
+    message = 'Drawing recovery was cancelled.',
+    retryable = true,
+  ): void {
+    this.recoveryEpoch++;
+    this.inFlightPromise = null;
+    this.inFlightScope = null;
+    const cancelWait = this.cancelInFlightWait;
+    this.cancelInFlightWait = null;
+    cancelWait?.(reason, message, retryable);
+    if (!this.destroyed && this.state.status !== 'idle') {
+      this.setState({
+        status: reason === 'session_replaced' ? 'failed' : 'idle',
+        isInteractionAllowed: false,
+        error: reason === 'session_replaced' ? message : null,
+        retryable: reason === 'session_replaced' ? false : retryable,
+      });
+    }
+  }
+
+  handleSessionReplaced(): void {
+    this.controller.stop();
+    this.cancel(
+      'session_replaced',
+      'This session is now active in another tab.',
+      false,
+    );
+  }
+
+  async retryPendingCleanup(): Promise<boolean> {
+    if (!this.pendingCleanup) {
+      return true;
+    }
+    const { scope, ids } = this.pendingCleanup;
+    const res = await this.draftStore.removeConfirmedCommands(scope, ids);
+    if (res.ok) {
+      this.pendingCleanup = null;
+      this.setState({ storageWarning: null });
+      return true;
+    }
+    this.setState({ storageWarning: res.message });
+    return false;
+  }
+
+  destroy(): void {
+    this.destroyed = true;
+    this.cancel('destroyed', 'DrawingRecoveryCoordinator destroyed.', false);
+    this.stateListeners.clear();
+  }
+
+  recover(scope: DrawingRecoveryScope): Promise<DrawingRecoveryResult> {
+    if (this.destroyed) {
+      return Promise.resolve({
+        ok: false,
+        reason: 'destroyed',
+        message: 'DrawingRecoveryCoordinator is destroyed.',
+        retryable: false,
+      });
+    }
+
+    if (
+      !scope ||
+      !isNonEmptyString(scope.guestId) ||
+      !isNonEmptyString(scope.roomId) ||
+      !isNonEmptyString(scope.roundId)
+    ) {
+      const result: DrawingRecoveryResult = {
+        ok: false,
+        reason: 'validation_error',
+        message: 'Recovery requires non-empty guestId, roomId, and roundId.',
+        retryable: false,
+      };
+      this.setState({
+        status: 'failed',
+        isInteractionAllowed: false,
+        error: result.message,
+        retryable: false,
+      });
+      return Promise.resolve(result);
+    }
+
+    if (this.inFlightPromise && isSameScope(this.inFlightScope, scope)) {
+      return this.inFlightPromise;
+    }
+
+    // Cancel any previous different-scope recovery
+    if (this.inFlightPromise) {
+      const cancelPrev = this.cancelInFlightWait;
+      this.cancelInFlightWait = null;
+      cancelPrev?.('superseded', 'Recovery superseded by a new scope.', true);
+    }
+
+    const myEpoch = ++this.recoveryEpoch;
+    this.inFlightScope = { ...scope };
+
+    const promise = this.executeRecovery(scope, myEpoch).finally(() => {
+      if (this.recoveryEpoch === myEpoch) {
+        this.inFlightPromise = null;
+        this.inFlightScope = null;
+      }
+    });
+    this.inFlightPromise = promise;
+    return promise;
+  }
+
+  private async executeRecovery(
+    scope: DrawingRecoveryScope,
+    myEpoch: number,
+  ): Promise<DrawingRecoveryResult> {
+    const isStale = (): boolean =>
+      this.destroyed || this.recoveryEpoch !== myEpoch;
+
+    const assertActive = (): void => {
+      if (isStale()) {
+        throw new RecoveryStepError(
+          'cancelled',
+          'Recovery was cancelled or superseded.',
+          true,
+        );
+      }
+    };
+
+    let storageWarning: string | null = null;
+    let draftRecoveryStatus: DraftRecoveryStatus = 'none';
+
+    try {
+      this.setState({
+        status: 'loading_drafts',
+        scope: { ...scope },
+        isInteractionAllowed: false,
+        error: null,
+        retryable: false,
+        storageWarning: null,
+        draftRecoveryStatus: null,
+      });
+
+      // 1. Load persisted IndexedDB drafts for this exact scope
+      const draftResult = await this.draftStore.loadPendingCommands(scope);
+      assertActive();
+
+      const loadedDrafts = draftResult.ok ? draftResult.commands : [];
+      if (!draftResult.ok) {
+        if (draftResult.reason === 'unavailable') {
+          draftRecoveryStatus = 'unavailable';
+          storageWarning = draftResult.message;
+        } else {
+          throw new RecoveryStepError(
+            draftResult.reason,
+            draftResult.message,
+            draftResult.reason === 'open_failed' ||
+              draftResult.reason === 'transaction_aborted',
+          );
+        }
+      } else {
+        draftRecoveryStatus = loadedDrafts.length > 0 ? 'loaded' : 'none';
+      }
+
+      // 2. Hydrate persisted commands without auto-flushing
+      if (loadedDrafts.length > 0) {
+        assertActive();
+        this.controller.hydratePendingCommands(
+          { roomId: scope.roomId, roundId: scope.roundId },
+          loadedDrafts,
+        );
+      }
+
+      // 3. Initial server drawing:sync
+      assertActive();
+      this.setState({
+        status: 'syncing_initial',
+        draftRecoveryStatus,
+        storageWarning,
+        pendingCount: this.controller.getState().pendingCount,
+      });
+
+      // Mandatory safety rule: if engine has unconfirmed local commands, always
+      // request full canonical recovery from -1 rather than incremental delta.
+      const initialRequestedSequence = this.engine.hasPendingLocalCommands()
+        ? -1
+        : this.engine.getCanonicalSequence();
+
+      const initialResponse = await this.requestSyncWithTimeout(
+        scope,
+        initialRequestedSequence,
+        myEpoch,
+      );
+      assertActive();
+
+      // 4. Restore initial canonical server state into DrawingEngine
+      this.setState({ status: 'restoring_initial' });
+      assertActive();
+      const initialRestored = this.applySyncResponseToEngine(
+        scope,
+        initialResponse,
+        initialRequestedSequence,
+      );
+
+      // 5. Reconcile controller outbox & sequence
+      this.setState({ status: 'reconciling' });
+      assertActive();
+      this.controller.applyRestoredSnapshotState({
+        roomId: scope.roomId,
+        roundId: scope.roundId,
+        lastSequence: initialRestored.lastSequence,
+        knownAcceptedOperations: initialRestored.knownAcceptedOperations,
+      });
+
+      const reconciledIds = initialRestored.knownAcceptedOperations.map(
+        (op) => op.clientOperationId,
+      );
+      let flushedCandidateIds: string[] = [];
+      let finalLastSequence = initialRestored.lastSequence;
+
+      // 6. Flush remaining unmatched pending commands FIFO if any exist
+      if (this.controller.getState().pendingCount > 0) {
+        flushedCandidateIds = this.controller
+          .getPendingCommands()
+          .map((cmd) => cmd.clientOperationId);
+
+        this.setState({
+          status: 'flushing_pending',
+          pendingCount: flushedCandidateIds.length,
+          lastSequence: finalLastSequence,
+        });
+
+        await this.flushPendingCommands(myEpoch);
+        assertActive();
+
+        // 7. Second authoritative drawing:sync after flush
+        this.setState({ status: 'syncing_final' });
+        const finalRequestedSequence = this.engine.getCanonicalSequence();
+        const finalResponse = await this.requestSyncWithTimeout(
+          scope,
+          finalRequestedSequence,
+          myEpoch,
+        );
+        assertActive();
+
+        // 8. Restore final canonical state
+        this.setState({ status: 'restoring_final' });
+        assertActive();
+        const finalRestored = this.applySyncResponseToEngine(
+          scope,
+          finalResponse,
+          finalRequestedSequence,
+        );
+        finalLastSequence = finalRestored.lastSequence;
+
+        assertActive();
+        this.controller.applyRestoredSnapshotState({
+          roomId: scope.roomId,
+          roundId: scope.roundId,
+          lastSequence: finalRestored.lastSequence,
+          knownAcceptedOperations: finalRestored.knownAcceptedOperations,
+        });
+      }
+
+      // 9. Verify recovery invariants
+      this.setState({ status: 'verifying' });
+      assertActive();
+      const controllerState = this.controller.getState();
+      if (
+        this.engine.getCanonicalSequence() !== finalLastSequence ||
+        this.engine.hasPendingLocalCommands() ||
+        controllerState.lastKnownSequence !== finalLastSequence ||
+        controllerState.pendingCount !== 0
+      ) {
+        throw new RecoveryStepError(
+          'invariant_violation',
+          'Recovered engine and sync controller states do not match canonical invariants.',
+          true,
+        );
+      }
+
+      // 10. Remove confirmed records from IndexedDB only after invariant verification
+      const confirmedIds = Array.from(
+        new Set([...reconciledIds, ...flushedCandidateIds]),
+      );
+      if (confirmedIds.length > 0 && draftRecoveryStatus !== 'unavailable') {
+        const cleanupRes = await this.draftStore.removeConfirmedCommands(
+          scope,
+          confirmedIds,
+        );
+        assertActive();
+        if (!cleanupRes.ok) {
+          this.pendingCleanup = { scope: { ...scope }, ids: confirmedIds };
+          storageWarning = cleanupRes.message;
+        } else {
+          this.pendingCleanup = null;
+        }
+      }
+
+      // 11. Complete and unlock drawing interaction
+      assertActive();
+      this.setState({
+        status: 'completed',
+        isInteractionAllowed: true,
+        pendingCount: 0,
+        lastSequence: finalLastSequence,
+        error: null,
+        retryable: false,
+        storageWarning,
+        draftRecoveryStatus,
+      });
+
+      return {
+        ok: true,
+        lastSequence: finalLastSequence,
+        draftRecoveryStatus,
+        reconciledCount: reconciledIds.length,
+        flushedCount: flushedCandidateIds.length,
+        storageWarning,
+      };
+    } catch (error) {
+      const mapped =
+        error instanceof RecoveryStepError
+          ? error
+          : new RecoveryStepError(
+              'recovery_failed',
+              error instanceof Error
+                ? error.message
+                : 'Drawing recovery failed.',
+              true,
+            );
+
+      if (!isStale()) {
+        this.setState({
+          status: 'failed',
+          isInteractionAllowed: false,
+          pendingCount: this.controller.getState().pendingCount,
+          lastSequence: this.engine.getCanonicalSequence(),
+          error: mapped.message,
+          retryable: mapped.retryable,
+          storageWarning,
+          draftRecoveryStatus,
+        });
+      }
+
+      return {
+        ok: false,
+        reason: mapped.reason,
+        message: mapped.message,
+        retryable: mapped.retryable,
+      };
+    }
+  }
+
+  private applySyncResponseToEngine(
+    scope: DrawingRecoveryScope,
+    response: DrawingSyncResponse,
+    requestedSequence: number,
+  ): RestoredSnapshotState {
+    if (response.mode === 'snapshot') {
+      return this.engine.loadSnapshotState(
+        response.snapshot,
+        response.subsequentOperations,
+      );
+    }
+    if (requestedSequence === -1) {
+      return this.engine.loadColdStartDelta(response.operations, scope);
+    }
+    return this.engine.applyDeltaOperations(response.operations);
+  }
+
+  private async requestSyncWithTimeout(
+    scope: DrawingRecoveryScope,
+    lastKnownSequence: number,
+    myEpoch: number,
+  ): Promise<DrawingSyncResponse> {
+    if (!this.transport.isConnected()) {
+      throw new RecoveryStepError(
+        'disconnected',
+        'Socket is disconnected; cannot synchronize drawing state.',
+        true,
+      );
+    }
+
+    let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+    const cancelPromise = new Promise<never>((_, reject) => {
+      this.cancelInFlightWait = (reason, message, retryable) => {
+        reject(new RecoveryStepError(reason, message, retryable));
+      };
+      timeoutHandle = setTimeout(() => {
+        reject(
+          new RecoveryStepError(
+            'sync_timeout',
+            'Drawing recovery sync request timed out.',
+            true,
+          ),
+        );
+      }, this.syncTimeoutMs);
+    });
+
+    try {
+      const rawResponse = await Promise.race([
+        this.transport.syncDrawing({
+          roomId: scope.roomId,
+          roundId: scope.roundId,
+          lastKnownSequence,
+        }),
+        cancelPromise,
+      ]);
+
+      if (this.destroyed || this.recoveryEpoch !== myEpoch) {
+        throw new RecoveryStepError(
+          'cancelled',
+          'Recovery was cancelled.',
+          true,
+        );
+      }
+
+      const parsed = drawingSyncResponseSchema.safeParse(rawResponse);
+      if (!parsed.success) {
+        throw new RecoveryStepError(
+          'validation_error',
+          'Invalid drawing:sync response payload.',
+          false,
+        );
+      }
+      if (
+        parsed.data.roomId !== scope.roomId ||
+        parsed.data.roundId !== scope.roundId
+      ) {
+        throw new RecoveryStepError(
+          'validation_error',
+          'drawing:sync response roomId/roundId does not match recovery scope.',
+          false,
+        );
+      }
+      return parsed.data;
+    } finally {
+      if (timeoutHandle !== null) {
+        clearTimeout(timeoutHandle);
+      }
+      this.cancelInFlightWait = null;
+    }
+  }
+
+  private async flushPendingCommands(myEpoch: number): Promise<void> {
+    if (!this.transport.isConnected()) {
+      throw new RecoveryStepError(
+        'disconnected',
+        'Socket disconnected before pending commands could be flushed.',
+        true,
+      );
+    }
+
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+      let unsubscribe: (() => void) | null = null;
+
+      const finish = (error?: RecoveryStepError) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        if (timeoutHandle !== null) {
+          clearTimeout(timeoutHandle);
+          timeoutHandle = null;
+        }
+        this.cancelInFlightWait = null;
+        unsubscribe?.();
+        if (error) {
+          reject(error);
+        } else {
+          resolve();
+        }
+      };
+
+      this.cancelInFlightWait = (reason, message, retryable) => {
+        finish(new RecoveryStepError(reason, message, retryable));
+      };
+
+      const checkState = (syncState: DrawingSyncState) => {
+        if (this.destroyed || this.recoveryEpoch !== myEpoch) {
+          finish(
+            new RecoveryStepError(
+              'cancelled',
+              'Recovery was cancelled during pending flush.',
+              true,
+            ),
+          );
+          return;
+        }
+        if (syncState.status === 'locked') {
+          finish(
+            new RecoveryStepError(
+              'locked',
+              syncState.lastError ?? 'Round is locked for drawing.',
+              false,
+            ),
+          );
+          return;
+        }
+        if (syncState.status === 'disconnected') {
+          finish(
+            new RecoveryStepError(
+              'disconnected',
+              'Socket disconnected during pending command flush.',
+              true,
+            ),
+          );
+          return;
+        }
+        if (syncState.pendingCount === 0) {
+          finish();
+        }
+      };
+
+      timeoutHandle = setTimeout(() => {
+        finish(
+          new RecoveryStepError(
+            'flush_timeout',
+            'Timed out waiting for pending commands to flush.',
+            true,
+          ),
+        );
+      }, this.flushTimeoutMs);
+
+      // Subscribe BEFORE calling flush() so synchronous/fast acks cannot be missed
+      unsubscribe = this.controller.subscribeState(checkState);
+
+      if (!settled) {
+        const started = this.controller.flush();
+        const postFlushState = this.controller.getState();
+        if (!started && postFlushState.pendingCount > 0) {
+          if (postFlushState.status === 'error') {
+            finish(
+              new RecoveryStepError(
+                'flush_rejected',
+                postFlushState.lastError ?? 'Failed to flush pending commands.',
+                false,
+              ),
+            );
+          } else if (postFlushState.status === 'disconnected') {
+            finish(
+              new RecoveryStepError(
+                'disconnected',
+                'Socket disconnected during pending command flush.',
+                true,
+              ),
+            );
+          }
+        }
+      }
+    });
+  }
+}
+import {
+  DRAWING_SNAPSHOT_VERSION,
+  SOCKET_EVENTS,
+  type DrawingBatchAck,
+  type DrawingBatchPayload,
+  type DrawingCommandOperation,
+  type DrawingOperation,
+  type DrawingSnapshot,
+  type DrawingSyncPayload,
+  type DrawingSyncResponse,
+  type SocketAck,
+} from '@draw-battle/shared';
+import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CanvasSurface } from '../src/features/drawing/canvas/CanvasSurface.js';
+import { DrawingEngine } from '../src/features/drawing/canvas/DrawingEngine.js';
+import { DraftOutboxStore } from '../src/features/drawing/sync/draftOutboxStore.js';
+import {
+  DrawingRecoveryCoordinator,
+  type DrawingRecoveryScope,
+  type DrawingRecoveryTransport,
+} from '../src/features/drawing/sync/DrawingRecoveryCoordinator.js';
+import {
+  DrawingSyncController,
+  type DrawingSyncSocket,
+} from '../src/features/drawing/sync/DrawingSyncController.js';
+
+const SCOPE: DrawingRecoveryScope = {
+  guestId: 'guest_1',
+  roomId: 'room_1',
+  roundId: 'round_1',
+};
+
+function makeStroke(seq = 0, xOffset = 0.1): DrawingOperation {
+  return {
+    type: 'stroke',
+    sequence: seq,
+    tool: 'brush',
+    color: '#242238',
+    size: 6,
+    opacity: 100,
+    points: [
+      { x: xOffset, y: 0.2 },
+      { x: Math.min(0.95, xOffset + 0.1), y: 0.3 },
+    ],
+  };
+}
+
+function createTrackingCanvas(cssWidth = 1200, cssHeight = 900) {
+  let log: string[] = [];
+  const ctx = {
+    save: vi.fn(),
+    restore: vi.fn(),
+    setTransform: vi.fn(),
+    clearRect: vi.fn(() => {
+      log = [];
+    }),
+    fillRect: vi.fn(),
+    strokeRect: vi.fn(),
+    drawImage: vi.fn((source: { getLog?: () => string[] }) => {
+      if (typeof source?.getLog === 'function') {
+        log.push(...source.getLog());
+      }
+    }),
+    beginPath: vi.fn(),
+    arc: vi.fn((x: number, y: number, r: number) => {
+      log.push(`arc:${x.toFixed(1)},${y.toFixed(1)},${r.toFixed(1)}`);
+    }),
+    ellipse: vi.fn(),
+    fill: vi.fn(),
+    moveTo: vi.fn((x: number, y: number) => {
+      log.push(`moveTo:${x.toFixed(1)},${y.toFixed(1)}`);
+    }),
+    lineTo: vi.fn((x: number, y: number) => {
+      log.push(`lineTo:${x.toFixed(1)},${y.toFixed(1)}`);
+    }),
+    quadraticCurveTo: vi.fn(),
+    stroke: vi.fn(() => {
+      log.push(`stroke:${ctx.strokeStyle}`);
+    }),
+    setLineDash: vi.fn(),
+    getImageData: vi.fn(() => ({ log: [...log] }) as unknown as ImageData),
+    putImageData: vi.fn((snap: ImageData) => {
+      log = [...(snap as unknown as { log: string[] }).log];
+    }),
+    fillStyle: '#242238',
+    strokeStyle: '#242238',
+    globalAlpha: 1,
+    globalCompositeOperation: 'source-over',
+    lineWidth: 6,
+    lineCap: 'round',
+    lineJoin: 'round',
+    imageSmoothingEnabled: true,
+  };
+  const canvas = {
+    width: cssWidth,
+    height: cssHeight,
+    clientWidth: cssWidth,
+    clientHeight: cssHeight,
+    getLog: () => [...log],
+    getContext: vi.fn(() => ctx),
+    getBoundingClientRect: vi.fn(() => ({
+      left: 0,
+      top: 0,
+      width: cssWidth,
+      height: cssHeight,
+    })),
+  };
+  return { canvas: canvas as unknown as HTMLCanvasElement, ctx };
+}
+
+function createMockSocket(connected = true) {
+  const emitted: Array<{
+    event: string;
+    payload: DrawingBatchPayload;
+    ack?: (response: SocketAck<DrawingBatchAck>) => void;
+  }> = [];
+
+  const socket: DrawingSyncSocket & {
+    connected: boolean;
+    emitted: typeof emitted;
+  } = {
+    connected,
+    emitted,
+    emit: ((
+      event: string,
+      payload: DrawingBatchPayload,
+      ack?: (response: SocketAck<DrawingBatchAck>) => void,
+    ) => {
+      if (event === SOCKET_EVENTS.DRAWING_BATCH) {
+        emitted.push({ event, payload, ack });
+      }
+      return socket;
+    }) as unknown as DrawingSyncSocket['emit'],
+  };
+  return socket;
+}
+
+function makeSnapshot(
+  overrides: Partial<DrawingSnapshot> = {},
+): DrawingSnapshot {
+  return {
+    version: DRAWING_SNAPSHOT_VERSION,
+    roomId: SCOPE.roomId,
+    roundId: SCOPE.roundId,
+    guestId: SCOPE.guestId,
+    lastSequence: -1,
+    baseOperations: [],
+    undoableOperations: [],
+    redoOperations: [],
+    createdAt: '2026-12-06T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
+describe('M3.7.3c DrawingRecoveryCoordinator', () => {
+  const cleanups: Array<() => void> = [];
+
+  afterEach(() => {
+    while (cleanups.length > 0) {
+      cleanups.pop()?.();
+    }
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  function setupHarness(
+    options: {
+      idb?: IDBFactory | null;
+      connected?: boolean;
+      syncImpl?: (payload: DrawingSyncPayload) => Promise<DrawingSyncResponse>;
+      syncTimeoutMs?: number;
+      flushTimeoutMs?: number;
+    } = {},
+  ) {
+    const artwork = createTrackingCanvas();
+    const preview = createTrackingCanvas();
+    const display = createTrackingCanvas();
+    let count = 0;
+    vi.stubGlobal('document', {
+      createElement: vi.fn(() => {
+        count += 1;
+        return count === 1 ? artwork.canvas : preview.canvas;
+      }),
+    });
+    vi.stubGlobal('window', { devicePixelRatio: 1 });
+
+    const surface = new CanvasSurface();
+    const detachDisplay = surface.attach(display.canvas);
+    const engine = new DrawingEngine({ surface });
+    const socket = createMockSocket(options.connected ?? true);
+    const controller = new DrawingSyncController({
+      socket,
+      roomId: SCOPE.roomId,
+      roundId: SCOPE.roundId,
+      batchDelayMs: 50,
+      baseRetryDelayMs: 25,
+      maxRetryDelayMs: 50,
+      syncIntervalMs: 10_000,
+    });
+    const draftStore = new DraftOutboxStore({
+      indexedDB: options.idb !== undefined ? options.idb : new IDBFactory(),
+      keyRange: IDBKeyRange,
+    });
+    const syncCalls: DrawingSyncPayload[] = [];
+    const transport: DrawingRecoveryTransport = {
+      isConnected: () => socket.connected,
+      syncDrawing:
+        options.syncImpl ??
+        (async (payload) => {
+          syncCalls.push(payload);
+          return {
+            mode: 'delta',
+            roomId: payload.roomId,
+            roundId: payload.roundId,
+            lastSequence: -1,
+            operations: [],
+          };
+        }),
+    };
+
+    const coordinator = new DrawingRecoveryCoordinator({
+      engine,
+      controller,
+      draftStore,
+      transport,
+      syncTimeoutMs: options.syncTimeoutMs ?? 500,
+      flushTimeoutMs: options.flushTimeoutMs ?? 500,
+    });
+
+    cleanups.push(() => {
+      coordinator.destroy();
+      controller.stop();
+      draftStore.close();
+      detachDisplay();
+      engine.destroy();
+    });
+
+    return {
+      engine,
+      controller,
+      draftStore,
+      socket,
+      transport,
+      syncCalls,
+      coordinator,
+    };
+  }
+
+  it('recovers cold-start delta from -1 and unlocks drawing interaction', async () => {
+    const { engine, controller, coordinator, syncCalls } = setupHarness({
+      syncImpl: async (payload) => {
+        syncCalls.push(payload);
+        return {
+          mode: 'delta',
+          roomId: SCOPE.roomId,
+          roundId: SCOPE.roundId,
+          lastSequence: 1,
+          operations: [
+            {
+              clientOperationId: 'cold_0',
+              sequence: 0,
+              operation: makeStroke(0, 0.1),
+            },
+            {
+              clientOperationId: 'cold_1',
+              sequence: 1,
+              operation: makeStroke(1, 0.3),
+            },
+          ],
+        };
+      },
+    });
+
+    const result = await coordinator.recover(SCOPE);
+    expect(result).toEqual({
+      ok: true,
+      lastSequence: 1,
+      draftRecoveryStatus: 'none',
+      reconciledCount: 2,
+      flushedCount: 0,
+      storageWarning: null,
+    });
+    expect(syncCalls).toEqual([
+      { roomId: SCOPE.roomId, roundId: SCOPE.roundId, lastKnownSequence: -1 },
+    ]);
+    expect(engine.getCanonicalSequence()).toBe(1);
+    expect(controller.getState().lastKnownSequence).toBe(1);
+    expect(coordinator.getState()).toMatchObject({
+      status: 'completed',
+      isInteractionAllowed: true,
+      lastSequence: 1,
+      pendingCount: 0,
+    });
+  });
+
+  it('recovers snapshot + subsequent ops and incremental delta when engine is clean', async () => {
+    let callNum = 0;
+    const { engine, controller, coordinator, syncCalls } = setupHarness({
+      syncImpl: async (payload) => {
+        syncCalls.push(payload);
+        callNum++;
+        if (callNum === 1) {
+          return {
+            mode: 'snapshot',
+            roomId: SCOPE.roomId,
+            roundId: SCOPE.roundId,
+            snapshot: makeSnapshot({
+              lastSequence: 1,
+              undoableOperations: [
+                {
+                  clientOperationId: 'snap_0',
+                  sequence: 0,
+                  operation: makeStroke(0, 0.1),
+                },
+                {
+                  clientOperationId: 'snap_1',
+                  sequence: 1,
+                  operation: makeStroke(1, 0.2),
+                },
+              ],
+            }),
+            subsequentOperations: [
+              {
+                clientOperationId: 'sub_2',
+                sequence: 2,
+                operation: makeStroke(2, 0.3),
+              },
+            ],
+          };
+        }
+        return {
+          mode: 'delta',
+          roomId: SCOPE.roomId,
+          roundId: SCOPE.roundId,
+          lastSequence: 3,
+          operations: [
+            {
+              clientOperationId: 'delta_3',
+              sequence: 3,
+              operation: makeStroke(3, 0.4),
+            },
+          ],
+        };
+      },
+    });
+
+    const first = await coordinator.recover(SCOPE);
+    expect(first).toMatchObject({ ok: true, lastSequence: 2 });
+    expect(engine.getCanonicalSequence()).toBe(2);
+
+    // Second recovery with clean engine requests incremental delta from 2
+    const second = await coordinator.recover(SCOPE);
+    expect(second).toMatchObject({ ok: true, lastSequence: 3 });
+    expect(syncCalls[1]!.lastKnownSequence).toBe(2);
+    expect(engine.getCanonicalSequence()).toBe(3);
+    expect(controller.getState().lastKnownSequence).toBe(3);
+  });
+
+  it('forces full recovery from -1 when engine has local pending commands, reconciles lost ACK, flushes unmatched drafts FIFO, runs second sync, and cleans up IDB', async () => {
+    const idb = new IDBFactory();
+    const preStore = new DraftOutboxStore({
+      indexedDB: idb,
+      keyRange: IDBKeyRange,
+    });
+    // Client had 2 persisted drafts: op_1 (lost ACK, already on server) and op_2 (unacked offline)
+    await preStore.saveBatch(SCOPE, [
+      {
+        clientOperationId: 'op_1',
+        operation: makeStroke(0, 0.2) as DrawingCommandOperation,
+      },
+      {
+        clientOperationId: 'op_2',
+        operation: makeStroke(1, 0.5) as DrawingCommandOperation,
+      },
+    ]);
+    preStore.close();
+
+    const serverStream: Array<{
+      clientOperationId: string;
+      sequence: number;
+      operation: DrawingOperation;
+    }> = [
+      {
+        clientOperationId: 'op_0',
+        sequence: 0,
+        operation: makeStroke(0, 0.1),
+      },
+      {
+        clientOperationId: 'op_1',
+        sequence: 1,
+        operation: makeStroke(1, 0.2),
+      },
+    ];
+
+    const { engine, controller, draftStore, socket, coordinator, syncCalls } =
+      setupHarness({
+        idb,
+        syncImpl: async (payload) => {
+          syncCalls.push(payload);
+          if (payload.lastKnownSequence === -1) {
+            return {
+              mode: 'snapshot',
+              roomId: SCOPE.roomId,
+              roundId: SCOPE.roundId,
+              snapshot: makeSnapshot({
+                lastSequence: 1,
+                undoableOperations: serverStream.slice(0, 2),
+              }),
+              subsequentOperations: serverStream.slice(2),
+            };
+          }
+          return {
+            mode: 'delta',
+            roomId: SCOPE.roomId,
+            roundId: SCOPE.roundId,
+            lastSequence: serverStream[serverStream.length - 1]!.sequence,
+            operations: serverStream.slice(payload.lastKnownSequence + 1),
+          };
+        },
+      });
+
+    // Simulate engine having an unconfirmed local stroke (even if sync returns 0 new remote ops)
+    engine.beginStroke(1, 100, 100);
+    engine.endStroke(1);
+    expect(engine.hasPendingLocalCommands()).toBe(true);
+
+    // Auto-ack flushed batch from controller (handle partial ack then retry if needed)
+    let batchCount = 0;
+    const origEmit = socket.emit.bind(socket);
+    socket.emit = ((
+      event: string,
+      payload: DrawingBatchPayload,
+      ack?: (res: SocketAck<DrawingBatchAck>) => void,
+    ) => {
+      const ret = origEmit(event, payload, ack);
+      if (event === SOCKET_EVENTS.DRAWING_BATCH) {
+        batchCount++;
+        // Verify op_1 was reconciled and ONLY op_2 is flushed
+        expect(payload.operations.map((o) => o.clientOperationId)).toEqual([
+          'op_2',
+        ]);
+        serverStream.push({
+          clientOperationId: 'op_2',
+          sequence: 2,
+          operation: makeStroke(2, 0.5),
+        });
+        queueMicrotask(() => {
+          ack?.({
+            ok: true,
+            data: {
+              lastAcceptedSequence: 2,
+              accepted: [{ clientOperationId: 'op_2', sequence: 2 }],
+            },
+          });
+        });
+      }
+      return ret;
+    }) as unknown as DrawingSyncSocket['emit'];
+
+    const result = await coordinator.recover(SCOPE);
+    expect(result).toEqual({
+      ok: true,
+      lastSequence: 2,
+      draftRecoveryStatus: 'loaded',
+      reconciledCount: 2,
+      flushedCount: 1,
+      storageWarning: null,
+    });
+    expect(batchCount).toBe(1);
+    // 1st sync forced -1 because hasPendingLocalCommands() was true; 2nd sync from 1
+    expect(syncCalls.map((s) => s.lastKnownSequence)).toEqual([-1, 1]);
+    expect(engine.getCanonicalSequence()).toBe(2);
+    expect(engine.hasPendingLocalCommands()).toBe(false);
+    expect(controller.getState().lastKnownSequence).toBe(2);
+    expect(controller.getState().pendingCount).toBe(0);
+
+    // IDB drafts were cleaned up after invariant verification
+    expect(await draftStore.loadPendingCommands(SCOPE)).toEqual({
+      ok: true,
+      commands: [],
+    });
+  });
+
+  it('continues server recovery with storageWarning when IndexedDB is unavailable', async () => {
+    const { coordinator } = setupHarness({
+      idb: null,
+      syncImpl: async () => ({
+        mode: 'delta',
+        roomId: SCOPE.roomId,
+        roundId: SCOPE.roundId,
+        lastSequence: 0,
+        operations: [
+          {
+            clientOperationId: 'srv_0',
+            sequence: 0,
+            operation: makeStroke(0),
+          },
+        ],
+      }),
+    });
+
+    const result = await coordinator.recover(SCOPE);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.draftRecoveryStatus).toBe('unavailable');
+      expect(result.storageWarning).toMatch(/unavailable/i);
+    }
+    expect(coordinator.getState().isInteractionAllowed).toBe(true);
+  });
+
+  it('fails and keeps interaction gated when IndexedDB records are corrupted without deleting them', async () => {
+    const idb = new IDBFactory();
+    const { draftStore, coordinator } = setupHarness({ idb });
+
+    // Seed valid record then inject corrupt record
+    await draftStore.saveCommand(SCOPE, {
+      clientOperationId: 'ok_1',
+      operation: makeStroke(0) as DrawingCommandOperation,
+    });
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const req = idb.open('draw-battle-drafts', 1);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction('pending_commands', 'readwrite');
+      tx.objectStore('pending_commands').put({
+        ...SCOPE,
+        clientOperationId: 'corrupt_1',
+        order: 1,
+        operation: { type: 'stroke', color: 'bad' },
+        createdAt: Date.now(),
+      });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+
+    const result = await coordinator.recover(SCOPE);
+    expect(result).toMatchObject({
+      ok: false,
+      reason: 'validation_error',
+      retryable: false,
+    });
+    expect(coordinator.getState().status).toBe('failed');
+    expect(coordinator.getState().isInteractionAllowed).toBe(false);
+  });
+
+  it('deduplicates same-scope recover(), cancels stale async responses on scope change or session_replaced, and handles timeouts', async () => {
+    let releaseFirstSync!: (res: DrawingSyncResponse) => void;
+    let markFirstSyncEntered!: () => void;
+    const firstSyncEntered = new Promise<void>((r) => {
+      markFirstSyncEntered = r;
+    });
+    let syncCallCount = 0;
+
+    const { coordinator, engine, controller } = setupHarness({
+      syncTimeoutMs: 500,
+      syncImpl: () => {
+        syncCallCount++;
+        return new Promise<DrawingSyncResponse>((resolve) => {
+          if (syncCallCount === 1) {
+            releaseFirstSync = resolve;
+            markFirstSyncEntered();
+          } else {
+            resolve({
+              mode: 'delta',
+              roomId: SCOPE.roomId,
+              roundId: 'round_2',
+              lastSequence: 0,
+              operations: [
+                {
+                  clientOperationId: 'r2_op0',
+                  sequence: 0,
+                  operation: makeStroke(0),
+                },
+              ],
+            });
+          }
+        });
+      },
+    });
+
+    // Deduplicated repeated call for same scope
+    const p1 = coordinator.recover(SCOPE);
+    const p2 = coordinator.recover(SCOPE);
+    expect(p1).toBe(p2);
+    await firstSyncEntered;
+    expect(syncCallCount).toBe(1);
+
+    // Supersede with a new round scope while first sync is still pending
+    controller.setRoundContext({ roomId: SCOPE.roomId, roundId: 'round_2' });
+    const pRound2 = coordinator.recover({ ...SCOPE, roundId: 'round_2' });
+
+    // Stale response for round_1 resolves late — must NOT overwrite round_2
+    releaseFirstSync({
+      mode: 'delta',
+      roomId: SCOPE.roomId,
+      roundId: 'round_1',
+      lastSequence: 0,
+      operations: [
+        {
+          clientOperationId: 'r1_stale',
+          sequence: 0,
+          operation: makeStroke(0, 0.8),
+        },
+      ],
+    });
+
+    const [res1, res2] = await Promise.all([p1, pRound2]);
+    expect(res1.ok).toBe(false);
+    expect(res2.ok).toBe(true);
+    expect(coordinator.getState().scope?.roundId).toBe('round_2');
+    expect(engine.getCanonicalSequence()).toBe(0);
+
+    // session_replaced cancels and stops controller
+    coordinator.handleSessionReplaced();
+    expect(coordinator.getState().status).toBe('failed');
+    expect(coordinator.getState().isInteractionAllowed).toBe(false);
+    expect(controller.flush()).toBe(false);
+  });
+
+  it('keeps interaction gated on sync timeout and supports retryPendingCleanup() when IDB deletion fails', async () => {
+    const idb = new IDBFactory();
+    const { draftStore, coordinator } = setupHarness({
+      idb,
+      syncTimeoutMs: 30,
+      syncImpl: () => new Promise<DrawingSyncResponse>(() => undefined),
+    });
+
+    const timeoutRes = await coordinator.recover(SCOPE);
+    expect(timeoutRes).toMatchObject({
+      ok: false,
+      reason: 'sync_timeout',
+      retryable: true,
+    });
+    expect(coordinator.getState().status).toBe('failed');
+    expect(coordinator.getState().isInteractionAllowed).toBe(false);
+
+    // Test cleanup failure + retryPendingCleanup()
+    const { coordinator: coord2, draftStore: store2 } = setupHarness({
+      syncImpl: async () => ({
+        mode: 'delta',
+        roomId: SCOPE.roomId,
+        roundId: SCOPE.roundId,
+        lastSequence: 0,
+        operations: [
+          {
+            clientOperationId: 'c_0',
+            sequence: 0,
+            operation: makeStroke(0),
+          },
+        ],
+      }),
+    });
+    const removeSpy = vi
+      .spyOn(store2, 'removeConfirmedCommands')
+      .mockResolvedValueOnce({
+        ok: false,
+        reason: 'transaction_aborted',
+        message: 'Cleanup failed transiently.',
+      });
+
+    const resWithWarn = await coord2.recover(SCOPE);
+    expect(resWithWarn).toMatchObject({
+      ok: true,
+      storageWarning: 'Cleanup failed transiently.',
+    });
+
+    removeSpy.mockRestore();
+    expect(await coord2.retryPendingCleanup()).toBe(true);
+    expect(coord2.getState().storageWarning).toBeNull();
+    void draftStore;
+  });
+});
+import {
+  drawingCommandOperationSchema,
+  type DrawingCommandOperation,
+  type NormalizedPoint,
+} from '@draw-battle/shared';
+import type { CommittedDrawingCommand } from '../canvas/DrawingEngine';
+
+export const DRAFT_OUTBOX_DB_NAME = 'draw-battle-drafts';
+export const DRAFT_OUTBOX_DB_VERSION = 1;
+export const DRAFT_OUTBOX_STORE_NAME = 'pending_commands';
+export const DRAFT_OUTBOX_ROUND_INDEX = 'by_round';
+export const DRAFT_OUTBOX_ORDER_INDEX = 'by_round_order';
+
+export interface DraftRoundScope {
+  readonly guestId: string;
+  readonly roomId: string;
+  readonly roundId: string;
+}
+
+export interface DraftOutboxRecord extends DraftRoundScope {
+  readonly clientOperationId: string;
+  readonly order: number;
+  readonly operation: DrawingCommandOperation;
+  readonly createdAt: number;
+}
+
+export type DraftStoreFailureReason =
+  | 'unavailable'
+  | 'open_failed'
+  | 'quota_exceeded'
+  | 'transaction_aborted'
+  | 'validation_error';
+
+export type DraftStoreWriteResult =
+  | { readonly ok: true }
+  | {
+      readonly ok: false;
+      readonly reason: DraftStoreFailureReason;
+      readonly message: string;
+    };
+
+export type DraftStoreLoadResult =
+  | {
+      readonly ok: true;
+      readonly commands: ReadonlyArray<CommittedDrawingCommand>;
+    }
+  | {
+      readonly ok: false;
+      readonly reason: DraftStoreFailureReason;
+      readonly message: string;
+      readonly commands: ReadonlyArray<CommittedDrawingCommand>;
+    };
+
+export interface DraftOutboxStoreOptions {
+  readonly indexedDB?: IDBFactory | null;
+  readonly keyRange?: typeof IDBKeyRange | null;
+  readonly dbName?: string;
+  readonly dbVersion?: number;
+}
+
+function normalizeNumber(value: number): number {
+  return value === 0 ? 0 : value;
+}
+
+function canonicalPoint(point: NormalizedPoint): string {
+  return `{"x":${normalizeNumber(point.x)},"y":${normalizeNumber(point.y)}}`;
+}
+
+function canonicalizeCommand(op: DrawingCommandOperation): string {
+  if (op.type === 'stroke') {
+    return `{"type":"stroke","sequence":${normalizeNumber(op.sequence)},"tool":${JSON.stringify(op.tool)},"color":${JSON.stringify(op.color.toLowerCase())},"size":${normalizeNumber(op.size)},"opacity":${normalizeNumber(op.opacity)},"points":[${op.points.map(canonicalPoint).join(',')}]}`;
+  }
+  if (op.type === 'shape') {
+    return `{"type":"shape","sequence":${normalizeNumber(op.sequence)},"tool":${JSON.stringify(op.tool)},"color":${JSON.stringify(op.color.toLowerCase())},"size":${normalizeNumber(op.size)},"opacity":${normalizeNumber(op.opacity)},"shapeMode":${JSON.stringify(op.shapeMode)},"shapeThickness":${normalizeNumber(op.shapeThickness)},"start":${canonicalPoint(op.start)},"end":${canonicalPoint(op.end)}}`;
+  }
+  if (op.type === 'clear') {
+    return `{"type":"clear","sequence":${normalizeNumber(op.sequence)}}`;
+  }
+  if (op.type === 'undo') {
+    return `{"type":"undo","sequence":${normalizeNumber(op.sequence)},"targetClientOperationId":${JSON.stringify(op.targetClientOperationId)}}`;
+  }
+  return `{"type":"redo","sequence":${normalizeNumber(op.sequence)},"targetClientOperationId":${JSON.stringify(op.targetClientOperationId)}}`;
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function validateScope(scope: DraftRoundScope): string | null {
+  if (
+    !scope ||
+    !isNonEmptyString(scope.guestId) ||
+    !isNonEmptyString(scope.roomId) ||
+    !isNonEmptyString(scope.roundId)
+  ) {
+    return 'Draft outbox scope requires non-empty guestId, roomId, and roundId.';
+  }
+  return null;
+}
+
+function classifyTransactionError(
+  error: DOMException | Error | null | undefined,
+): { reason: DraftStoreFailureReason; message: string } {
+  if (error && error.name === 'QuotaExceededError') {
+    return {
+      reason: 'quota_exceeded',
+      message:
+        error.message || 'Browser storage quota exceeded for draft outbox.',
+    };
+  }
+  return {
+    reason: 'transaction_aborted',
+    message: error?.message || 'IndexedDB draft outbox transaction aborted.',
+  };
+}
+
+function resolveDefaultIndexedDB(): IDBFactory | null {
+  try {
+    return globalThis.indexedDB ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveDefaultKeyRange(): typeof IDBKeyRange | null {
+  try {
+    return globalThis.IDBKeyRange ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Standalone IndexedDB persistence layer for unacknowledged drawing commands,
+ * isolated by (guestId, roomId, roundId, clientOperationId).
+ */
+export class DraftOutboxStore {
+  private readonly idb: IDBFactory | null;
+  private readonly keyRange: typeof IDBKeyRange | null;
+  private readonly dbName: string;
+  private readonly dbVersion: number;
+  private dbPromise: Promise<IDBDatabase> | null = null;
+  private openDbInstance: IDBDatabase | null = null;
+  private openEpoch = 0;
+  private pendingOpenReject: ((error: Error) => void) | null = null;
+
+  constructor(options: DraftOutboxStoreOptions = {}) {
+    this.idb =
+      options.indexedDB !== undefined
+        ? options.indexedDB
+        : resolveDefaultIndexedDB();
+    this.keyRange =
+      options.keyRange !== undefined
+        ? options.keyRange
+        : resolveDefaultKeyRange();
+    this.dbName = options.dbName ?? DRAFT_OUTBOX_DB_NAME;
+    this.dbVersion = options.dbVersion ?? DRAFT_OUTBOX_DB_VERSION;
+  }
+
+  isAvailable(): boolean {
+    return (
+      this.idb !== null &&
+      typeof this.idb.open === 'function' &&
+      this.keyRange !== null
+    );
+  }
+
+  private openDatabase(): Promise<IDBDatabase> {
+    if (!this.idb || typeof this.idb.open !== 'function') {
+      return Promise.reject(new Error('IndexedDB is unavailable.'));
+    }
+    if (this.dbPromise) {
+      return this.dbPromise;
+    }
+
+    const attemptEpoch = this.openEpoch;
+    let settledSynchronously = false;
+    let requestInvalidated = false;
+    const isStale = () => requestInvalidated || this.openEpoch !== attemptEpoch;
+
+    const promise = new Promise<IDBDatabase>((resolve, reject) => {
+      const rejectOnce = (error: Error) => {
+        if (this.pendingOpenReject === rejectOnce) {
+          this.pendingOpenReject = null;
+        }
+        reject(error);
+      };
+      this.pendingOpenReject = rejectOnce;
+
+      let request: IDBOpenDBRequest;
+      try {
+        request = this.idb!.open(this.dbName, this.dbVersion);
+      } catch (error) {
+        settledSynchronously = true;
+        requestInvalidated = true;
+        this.dbPromise = null;
+        rejectOnce(
+          error instanceof Error ? error : new Error('Failed to open database'),
+        );
+        return;
+      }
+
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        const tx = request.transaction;
+        const store = db.objectStoreNames.contains(DRAFT_OUTBOX_STORE_NAME)
+          ? tx!.objectStore(DRAFT_OUTBOX_STORE_NAME)
+          : db.createObjectStore(DRAFT_OUTBOX_STORE_NAME, {
+              keyPath: ['guestId', 'roomId', 'roundId', 'clientOperationId'],
+            });
+
+        if (!store.indexNames.contains(DRAFT_OUTBOX_ROUND_INDEX)) {
+          store.createIndex(
+            DRAFT_OUTBOX_ROUND_INDEX,
+            ['guestId', 'roomId', 'roundId'],
+            { unique: false },
+          );
+        }
+        if (!store.indexNames.contains(DRAFT_OUTBOX_ORDER_INDEX)) {
+          store.createIndex(
+            DRAFT_OUTBOX_ORDER_INDEX,
+            ['guestId', 'roomId', 'roundId', 'order'],
+            { unique: true },
+          );
+        }
+      };
+
+      request.onsuccess = () => {
+        const db = request.result;
+        if (isStale()) {
+          db.close();
+          rejectOnce(
+            new Error(
+              'IndexedDB draft outbox open request was closed or superseded.',
+            ),
+          );
+          return;
+        }
+        if (this.pendingOpenReject === rejectOnce) {
+          this.pendingOpenReject = null;
+        }
+        this.openDbInstance = db;
+        db.onversionchange = () => {
+          db.close();
+          if (this.openDbInstance === db) {
+            this.openDbInstance = null;
+          }
+          if (this.dbPromise === promise) {
+            this.dbPromise = null;
+          }
+        };
+        db.onclose = () => {
+          if (this.openDbInstance === db) {
+            this.openDbInstance = null;
+          }
+          if (this.dbPromise === promise) {
+            this.dbPromise = null;
+          }
+        };
+        resolve(db);
+      };
+
+      request.onerror = () => {
+        requestInvalidated = true;
+        if (this.dbPromise === promise) {
+          this.dbPromise = null;
+        }
+        rejectOnce(
+          request.error ?? new Error('Failed to open IndexedDB draft outbox.'),
+        );
+      };
+
+      request.onblocked = () => {
+        requestInvalidated = true;
+        if (this.dbPromise === promise) {
+          this.dbPromise = null;
+        }
+        rejectOnce(
+          new Error('IndexedDB draft outbox open request was blocked.'),
+        );
+      };
+    });
+
+    if (!settledSynchronously && !isStale()) {
+      this.dbPromise = promise;
+    }
+    return promise;
+  }
+
+  private async acquireDatabase(): Promise<
+    | { ok: true; db: IDBDatabase }
+    | { ok: false; reason: DraftStoreFailureReason; message: string }
+  > {
+    if (!this.isAvailable()) {
+      return {
+        ok: false,
+        reason: 'unavailable',
+        message: 'IndexedDB is unavailable in this environment.',
+      };
+    }
+
+    try {
+      const db = await this.openDatabase();
+      return { ok: true, db };
+    } catch (error) {
+      return {
+        ok: false,
+        reason: 'open_failed',
+        message:
+          error instanceof Error
+            ? error.message
+            : 'Failed to open IndexedDB draft outbox.',
+      };
+    }
+  }
+
+  async saveCommand(
+    scope: DraftRoundScope,
+    command: CommittedDrawingCommand,
+  ): Promise<DraftStoreWriteResult> {
+    return this.saveBatch(scope, [command]);
+  }
+
+  async saveBatch(
+    scope: DraftRoundScope,
+    commands: ReadonlyArray<CommittedDrawingCommand>,
+  ): Promise<DraftStoreWriteResult> {
+    const scopeError = validateScope(scope);
+    if (scopeError) {
+      return { ok: false, reason: 'validation_error', message: scopeError };
+    }
+
+    if (!Array.isArray(commands)) {
+      return {
+        ok: false,
+        reason: 'validation_error',
+        message: 'commands must be an array.',
+      };
+    }
+
+    const dedupedCommands: Array<{
+      clientOperationId: string;
+      operation: DrawingCommandOperation;
+      canonical: string;
+    }> = [];
+    const batchCanonicalById = new Map<string, string>();
+
+    for (const command of commands) {
+      if (!command || !isNonEmptyString(command.clientOperationId)) {
+        return {
+          ok: false,
+          reason: 'validation_error',
+          message: 'Every command requires a non-empty clientOperationId.',
+        };
+      }
+      const parsedOp = drawingCommandOperationSchema.safeParse(
+        command.operation,
+      );
+      if (!parsedOp.success) {
+        return {
+          ok: false,
+          reason: 'validation_error',
+          message: `Invalid drawing command payload for "${command.clientOperationId}".`,
+        };
+      }
+
+      const canonical = canonicalizeCommand(parsedOp.data);
+      const existingBatchCanonical = batchCanonicalById.get(
+        command.clientOperationId,
+      );
+      if (existingBatchCanonical !== undefined) {
+        if (existingBatchCanonical !== canonical) {
+          return {
+            ok: false,
+            reason: 'validation_error',
+            message: `Conflicting duplicate clientOperationId "${command.clientOperationId}" in batch.`,
+          };
+        }
+        continue;
+      }
+
+      batchCanonicalById.set(command.clientOperationId, canonical);
+      dedupedCommands.push({
+        clientOperationId: command.clientOperationId,
+        operation: parsedOp.data,
+        canonical,
+      });
+    }
+
+    if (dedupedCommands.length === 0) {
+      return { ok: true };
+    }
+
+    const acquired = await this.acquireDatabase();
+    if (!acquired.ok) {
+      return acquired;
+    }
+
+    return new Promise<DraftStoreWriteResult>((resolve) => {
+      let settled = false;
+      const finish = (result: DraftStoreWriteResult) => {
+        if (!settled) {
+          settled = true;
+          resolve(result);
+        }
+      };
+
+      let tx: IDBTransaction;
+      try {
+        tx = acquired.db.transaction(DRAFT_OUTBOX_STORE_NAME, 'readwrite');
+      } catch (error) {
+        finish({
+          ok: false,
+          ...classifyTransactionError(
+            error instanceof Error ? error : undefined,
+          ),
+        });
+        return;
+      }
+
+      const store = tx.objectStore(DRAFT_OUTBOX_STORE_NAME);
+      const orderIndex = store.index(DRAFT_OUTBOX_ORDER_INDEX);
+      let explicitFailure: DraftStoreWriteResult | null = null;
+
+      tx.oncomplete = () => {
+        finish(explicitFailure ?? { ok: true });
+      };
+      tx.onabort = () => {
+        finish(
+          explicitFailure ?? {
+            ok: false,
+            ...classifyTransactionError(tx.error),
+          },
+        );
+      };
+      tx.onerror = () => {
+        finish(
+          explicitFailure ?? {
+            ok: false,
+            ...classifyTransactionError(tx.error),
+          },
+        );
+      };
+
+      const existingRecords = new Map<string, DraftOutboxRecord | undefined>();
+      let checksRemaining = dedupedCommands.length;
+
+      const writeMissingCommands = () => {
+        const toInsert = dedupedCommands.filter(
+          (item) => !existingRecords.has(item.clientOperationId),
+        );
+        if (toInsert.length === 0) {
+          return;
+        }
+
+        const range = this.keyRange!.bound(
+          [scope.guestId, scope.roomId, scope.roundId, 0],
+          [scope.guestId, scope.roomId, scope.roundId, Number.MAX_SAFE_INTEGER],
+        );
+        const cursorReq = orderIndex.openCursor(range, 'prev');
+        cursorReq.onsuccess = () => {
+          const cursor = cursorReq.result;
+          const maxOrder = cursor
+            ? (cursor.value as DraftOutboxRecord).order
+            : -1;
+          const now = Date.now();
+
+          try {
+            for (let i = 0; i < toInsert.length; i++) {
+              const item = toInsert[i]!;
+              const record: DraftOutboxRecord = {
+                guestId: scope.guestId,
+                roomId: scope.roomId,
+                roundId: scope.roundId,
+                clientOperationId: item.clientOperationId,
+                order: maxOrder + 1 + i,
+                operation: item.operation,
+                createdAt: now,
+              };
+              const putReq = store.put(record);
+              putReq.onerror = () => {
+                explicitFailure = {
+                  ok: false,
+                  ...classifyTransactionError(putReq.error),
+                };
+                try {
+                  tx.abort();
+                } catch {
+                  // Ignore if transaction already aborting
+                }
+              };
+            }
+          } catch (error) {
+            explicitFailure = {
+              ok: false,
+              ...classifyTransactionError(
+                error instanceof Error ? error : undefined,
+              ),
+            };
+            try {
+              tx.abort();
+            } catch {
+              // Ignore if transaction already aborting
+            }
+          }
+        };
+        cursorReq.onerror = () => {
+          explicitFailure = {
+            ok: false,
+            ...classifyTransactionError(cursorReq.error),
+          };
+          try {
+            tx.abort();
+          } catch {
+            // Ignore if transaction already aborting
+          }
+        };
+      };
+
+      for (const item of dedupedCommands) {
+        const key = [
+          scope.guestId,
+          scope.roomId,
+          scope.roundId,
+          item.clientOperationId,
+        ];
+        const getReq = store.get(key);
+        getReq.onsuccess = () => {
+          const existing = getReq.result as DraftOutboxRecord | undefined;
+          if (existing !== undefined) {
+            const parsedExisting = drawingCommandOperationSchema.safeParse(
+              existing.operation,
+            );
+            if (
+              !parsedExisting.success ||
+              canonicalizeCommand(parsedExisting.data) !== item.canonical
+            ) {
+              explicitFailure = {
+                ok: false,
+                reason: 'validation_error',
+                message: `Conflicting payload for existing clientOperationId "${item.clientOperationId}".`,
+              };
+              try {
+                tx.abort();
+              } catch {
+                // Ignore if transaction already aborting
+              }
+              return;
+            }
+            existingRecords.set(item.clientOperationId, existing);
+          }
+
+          checksRemaining--;
+          if (checksRemaining === 0 && !explicitFailure) {
+            writeMissingCommands();
+          }
+        };
+        getReq.onerror = () => {
+          explicitFailure = {
+            ok: false,
+            ...classifyTransactionError(getReq.error),
+          };
+          try {
+            tx.abort();
+          } catch {
+            // Ignore if transaction already aborting
+          }
+        };
+      }
+    });
+  }
+
+  async loadPendingCommands(
+    scope: DraftRoundScope,
+  ): Promise<DraftStoreLoadResult> {
+    const scopeError = validateScope(scope);
+    if (scopeError) {
+      return {
+        ok: false,
+        reason: 'validation_error',
+        message: scopeError,
+        commands: [],
+      };
+    }
+
+    const acquired = await this.acquireDatabase();
+    if (!acquired.ok) {
+      return { ...acquired, commands: [] };
+    }
+
+    return new Promise<DraftStoreLoadResult>((resolve) => {
+      let settled = false;
+      const finish = (result: DraftStoreLoadResult) => {
+        if (!settled) {
+          settled = true;
+          resolve(result);
+        }
+      };
+
+      let tx: IDBTransaction;
+      try {
+        tx = acquired.db.transaction(DRAFT_OUTBOX_STORE_NAME, 'readonly');
+      } catch (error) {
+        finish({
+          ok: false,
+          ...classifyTransactionError(
+            error instanceof Error ? error : undefined,
+          ),
+          commands: [],
+        });
+        return;
+      }
+
+      const store = tx.objectStore(DRAFT_OUTBOX_STORE_NAME);
+      const roundIndex = store.index(DRAFT_OUTBOX_ROUND_INDEX);
+      const range = this.keyRange!.only([
+        scope.guestId,
+        scope.roomId,
+        scope.roundId,
+      ]);
+      let pendingSuccess: DraftStoreLoadResult | null = null;
+      const req = roundIndex.getAll(range);
+
+      req.onsuccess = () => {
+        const rawRecords = Array.isArray(req.result) ? req.result : [];
+        const validatedRecords: DraftOutboxRecord[] = [];
+        const seenIds = new Set<string>();
+        const seenOrders = new Set<number>();
+
+        for (const raw of rawRecords) {
+          if (!raw || typeof raw !== 'object') {
+            finish({
+              ok: false,
+              reason: 'validation_error',
+              message: 'Corrupted draft outbox record encountered.',
+              commands: [],
+            });
+            return;
+          }
+          const candidate = raw as Partial<DraftOutboxRecord>;
+          if (
+            candidate.guestId !== scope.guestId ||
+            candidate.roomId !== scope.roomId ||
+            candidate.roundId !== scope.roundId ||
+            !isNonEmptyString(candidate.clientOperationId) ||
+            typeof candidate.order !== 'number' ||
+            !Number.isInteger(candidate.order) ||
+            candidate.order < 0
+          ) {
+            finish({
+              ok: false,
+              reason: 'validation_error',
+              message: 'Corrupted draft outbox record metadata encountered.',
+              commands: [],
+            });
+            return;
+          }
+          if (
+            seenIds.has(candidate.clientOperationId) ||
+            seenOrders.has(candidate.order)
+          ) {
+            finish({
+              ok: false,
+              reason: 'validation_error',
+              message: 'Corrupted duplicate draft outbox order or ID.',
+              commands: [],
+            });
+            return;
+          }
+
+          const parsedOp = drawingCommandOperationSchema.safeParse(
+            candidate.operation,
+          );
+          if (!parsedOp.success) {
+            finish({
+              ok: false,
+              reason: 'validation_error',
+              message: `Corrupted drawing command payload for "${candidate.clientOperationId}".`,
+              commands: [],
+            });
+            return;
+          }
+
+          seenIds.add(candidate.clientOperationId);
+          seenOrders.add(candidate.order);
+          validatedRecords.push({
+            guestId: candidate.guestId,
+            roomId: candidate.roomId,
+            roundId: candidate.roundId,
+            clientOperationId: candidate.clientOperationId,
+            order: candidate.order,
+            operation: parsedOp.data,
+            createdAt:
+              typeof candidate.createdAt === 'number' ? candidate.createdAt : 0,
+          });
+        }
+
+        validatedRecords.sort((a, b) => a.order - b.order);
+        pendingSuccess = {
+          ok: true,
+          commands: validatedRecords.map((record) => ({
+            clientOperationId: record.clientOperationId,
+            operation: record.operation,
+          })),
+        };
+      };
+
+      req.onerror = () => {
+        finish({
+          ok: false,
+          ...classifyTransactionError(req.error),
+          commands: [],
+        });
+      };
+
+      tx.oncomplete = () => {
+        if (pendingSuccess) {
+          finish(pendingSuccess);
+        } else {
+          finish({
+            ok: false,
+            reason: 'transaction_aborted',
+            message: 'Draft outbox read transaction completed without result.',
+            commands: [],
+          });
+        }
+      };
+
+      tx.onerror = () => {
+        finish({
+          ok: false,
+          ...classifyTransactionError(tx.error),
+          commands: [],
+        });
+      };
+
+      tx.onabort = () => {
+        finish({
+          ok: false,
+          ...classifyTransactionError(tx.error),
+          commands: [],
+        });
+      };
+    });
+  }
+
+  async removeConfirmedCommands(
+    scope: DraftRoundScope,
+    clientOperationIds: ReadonlyArray<string>,
+  ): Promise<DraftStoreWriteResult> {
+    const scopeError = validateScope(scope);
+    if (scopeError) {
+      return { ok: false, reason: 'validation_error', message: scopeError };
+    }
+
+    const validIds = Array.from(
+      new Set(clientOperationIds.filter((id) => isNonEmptyString(id))),
+    );
+    if (validIds.length === 0) {
+      return { ok: true };
+    }
+
+    const acquired = await this.acquireDatabase();
+    if (!acquired.ok) {
+      return acquired;
+    }
+
+    return new Promise<DraftStoreWriteResult>((resolve) => {
+      let settled = false;
+      const finish = (result: DraftStoreWriteResult) => {
+        if (!settled) {
+          settled = true;
+          resolve(result);
+        }
+      };
+
+      let tx: IDBTransaction;
+      try {
+        tx = acquired.db.transaction(DRAFT_OUTBOX_STORE_NAME, 'readwrite');
+      } catch (error) {
+        finish({
+          ok: false,
+          ...classifyTransactionError(
+            error instanceof Error ? error : undefined,
+          ),
+        });
+        return;
+      }
+
+      const store = tx.objectStore(DRAFT_OUTBOX_STORE_NAME);
+
+      tx.oncomplete = () => finish({ ok: true });
+      tx.onabort = () =>
+        finish({ ok: false, ...classifyTransactionError(tx.error) });
+      tx.onerror = () =>
+        finish({ ok: false, ...classifyTransactionError(tx.error) });
+
+      for (const id of validIds) {
+        store.delete([scope.guestId, scope.roomId, scope.roundId, id]);
+      }
+    });
+  }
+
+  async clearRound(scope: DraftRoundScope): Promise<DraftStoreWriteResult> {
+    const scopeError = validateScope(scope);
+    if (scopeError) {
+      return { ok: false, reason: 'validation_error', message: scopeError };
+    }
+
+    const acquired = await this.acquireDatabase();
+    if (!acquired.ok) {
+      return acquired;
+    }
+
+    return new Promise<DraftStoreWriteResult>((resolve) => {
+      let settled = false;
+      const finish = (result: DraftStoreWriteResult) => {
+        if (!settled) {
+          settled = true;
+          resolve(result);
+        }
+      };
+
+      let tx: IDBTransaction;
+      try {
+        tx = acquired.db.transaction(DRAFT_OUTBOX_STORE_NAME, 'readwrite');
+      } catch (error) {
+        finish({
+          ok: false,
+          ...classifyTransactionError(
+            error instanceof Error ? error : undefined,
+          ),
+        });
+        return;
+      }
+
+      const store = tx.objectStore(DRAFT_OUTBOX_STORE_NAME);
+      const roundIndex = store.index(DRAFT_OUTBOX_ROUND_INDEX);
+      const range = this.keyRange!.only([
+        scope.guestId,
+        scope.roomId,
+        scope.roundId,
+      ]);
+
+      tx.oncomplete = () => finish({ ok: true });
+      tx.onabort = () =>
+        finish({ ok: false, ...classifyTransactionError(tx.error) });
+      tx.onerror = () =>
+        finish({ ok: false, ...classifyTransactionError(tx.error) });
+
+      const cursorReq = roundIndex.openCursor(range);
+      cursorReq.onsuccess = () => {
+        const cursor = cursorReq.result;
+        if (!cursor) {
+          return;
+        }
+        cursor.delete();
+        cursor.continue();
+      };
+    });
+  }
+
+  close(): void {
+    this.openEpoch++;
+    if (this.pendingOpenReject) {
+      const rejectPending = this.pendingOpenReject;
+      this.pendingOpenReject = null;
+      rejectPending(
+        new Error('DraftOutboxStore closed while opening database.'),
+      );
+    }
+    if (this.openDbInstance) {
+      this.openDbInstance.close();
+      this.openDbInstance = null;
+    }
+    this.dbPromise = null;
+  }
+}

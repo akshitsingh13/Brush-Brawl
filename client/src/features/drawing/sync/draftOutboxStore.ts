@@ -68,18 +68,18 @@ function canonicalPoint(point: NormalizedPoint): string {
 
 function canonicalizeCommand(op: DrawingCommandOperation): string {
   if (op.type === 'stroke') {
-    return `{"type":"stroke","sequence":${normalizeNumber(op.sequence)},"tool":${JSON.stringify(op.tool)},"color":${JSON.stringify(op.color.toLowerCase())},"size":${normalizeNumber(op.size)},"opacity":${normalizeNumber(op.opacity)},"points":[${op.points.map(canonicalPoint).join(',')}]}`;
+    return `{"type":"stroke","tool":${JSON.stringify(op.tool)},"color":${JSON.stringify(op.color.toLowerCase())},"size":${normalizeNumber(op.size)},"opacity":${normalizeNumber(op.opacity)},"points":[${op.points.map(canonicalPoint).join(',')}]}`;
   }
   if (op.type === 'shape') {
-    return `{"type":"shape","sequence":${normalizeNumber(op.sequence)},"tool":${JSON.stringify(op.tool)},"color":${JSON.stringify(op.color.toLowerCase())},"size":${normalizeNumber(op.size)},"opacity":${normalizeNumber(op.opacity)},"shapeMode":${JSON.stringify(op.shapeMode)},"shapeThickness":${normalizeNumber(op.shapeThickness)},"start":${canonicalPoint(op.start)},"end":${canonicalPoint(op.end)}}`;
+    return `{"type":"shape","tool":${JSON.stringify(op.tool)},"color":${JSON.stringify(op.color.toLowerCase())},"size":${normalizeNumber(op.size)},"opacity":${normalizeNumber(op.opacity)},"shapeMode":${JSON.stringify(op.shapeMode)},"shapeThickness":${normalizeNumber(op.shapeThickness)},"start":${canonicalPoint(op.start)},"end":${canonicalPoint(op.end)}}`;
   }
   if (op.type === 'clear') {
-    return `{"type":"clear","sequence":${normalizeNumber(op.sequence)}}`;
+    return '{"type":"clear"}';
   }
   if (op.type === 'undo') {
-    return `{"type":"undo","sequence":${normalizeNumber(op.sequence)},"targetClientOperationId":${JSON.stringify(op.targetClientOperationId)}}`;
+    return `{"type":"undo","targetClientOperationId":${JSON.stringify(op.targetClientOperationId)}}`;
   }
-  return `{"type":"redo","sequence":${normalizeNumber(op.sequence)},"targetClientOperationId":${JSON.stringify(op.targetClientOperationId)}}`;
+  return `{"type":"redo","targetClientOperationId":${JSON.stringify(op.targetClientOperationId)}}`;
 }
 
 function isNonEmptyString(value: unknown): value is string {
@@ -747,10 +747,19 @@ export class DraftOutboxStore {
   async removeConfirmedCommands(
     scope: DraftRoundScope,
     clientOperationIds: ReadonlyArray<string>,
+    options?: { readonly signal?: AbortSignal },
   ): Promise<DraftStoreWriteResult> {
     const scopeError = validateScope(scope);
     if (scopeError) {
       return { ok: false, reason: 'validation_error', message: scopeError };
+    }
+
+    if (options?.signal?.aborted) {
+      return {
+        ok: false,
+        reason: 'transaction_aborted',
+        message: 'Draft cleanup was aborted.',
+      };
     }
 
     const validIds = Array.from(
@@ -765,16 +774,39 @@ export class DraftOutboxStore {
       return acquired;
     }
 
+    if (options?.signal?.aborted) {
+      return {
+        ok: false,
+        reason: 'transaction_aborted',
+        message: 'Draft cleanup was aborted.',
+      };
+    }
+
     return new Promise<DraftStoreWriteResult>((resolve) => {
       let settled = false;
+      let tx: IDBTransaction | null = null;
+
+      const onAbort = () => {
+        try {
+          tx?.abort();
+        } catch {
+          // Transaction may already be completed or aborted
+        }
+        finish({
+          ok: false,
+          reason: 'transaction_aborted',
+          message: 'Draft cleanup was aborted.',
+        });
+      };
+
       const finish = (result: DraftStoreWriteResult) => {
         if (!settled) {
           settled = true;
+          options?.signal?.removeEventListener('abort', onAbort);
           resolve(result);
         }
       };
 
-      let tx: IDBTransaction;
       try {
         tx = acquired.db.transaction(DRAFT_OUTBOX_STORE_NAME, 'readwrite');
       } catch (error) {
@@ -787,13 +819,21 @@ export class DraftOutboxStore {
         return;
       }
 
+      if (options?.signal) {
+        if (options.signal.aborted) {
+          onAbort();
+          return;
+        }
+        options.signal.addEventListener('abort', onAbort, { once: true });
+      }
+
       const store = tx.objectStore(DRAFT_OUTBOX_STORE_NAME);
 
       tx.oncomplete = () => finish({ ok: true });
       tx.onabort = () =>
-        finish({ ok: false, ...classifyTransactionError(tx.error) });
+        finish({ ok: false, ...classifyTransactionError(tx?.error ?? null) });
       tx.onerror = () =>
-        finish({ ok: false, ...classifyTransactionError(tx.error) });
+        finish({ ok: false, ...classifyTransactionError(tx?.error ?? null) });
 
       for (const id of validIds) {
         store.delete([scope.guestId, scope.roomId, scope.roundId, id]);
