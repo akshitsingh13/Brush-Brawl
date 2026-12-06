@@ -7,8 +7,12 @@ import { defaultJoinRequestStore } from './modules/rooms/joinRequests.store.js';
 import { defaultLobbyChatStore } from './modules/rooms/lobbyChat.store.js';
 import { defaultDrawingStreamService } from './modules/drawing/drawingStream.service.js';
 import { defaultMatchCountdownService } from './modules/match/matchCountdown.service.js';
+import { defaultMatchRevealService } from './modules/match/matchReveal.service.js';
 import { defaultMatchRoundSetupService } from './modules/match/matchRoundSetup.service.js';
-import { defaultMatchSubmissionService } from './modules/match/matchSubmission.service.js';
+import {
+  defaultMatchSubmissionService,
+  type RoundFinalizedContext,
+} from './modules/match/matchSubmission.service.js';
 import { defaultMatchTimerService } from './modules/match/matchTimer.service.js';
 import { defaultSubmissionArtifactStore } from './modules/match/submissionArtifact.store.js';
 import { defaultRoomLifecycleManager } from './modules/rooms/roomLifecycle.manager.js';
@@ -33,9 +37,20 @@ const ioRef: { current?: TypedSocketServer } = {};
 const app = createApp({
   clientOrigin: env.CLIENT_ORIGIN,
   isProduction: env.NODE_ENV === 'production',
+  matchRevealService: defaultMatchRevealService,
+  submissionArtifactStore: defaultSubmissionArtifactStore,
   getSocketServer: () => ioRef.current,
 });
 const httpServer = createServer(app);
+const handleRoundFinalized = async (
+  finalizedContext: RoundFinalizedContext,
+): Promise<void> => {
+  await defaultMatchRevealService.revealRound(finalizedContext, {
+    io: ioRef.current,
+    matchTimerService: defaultMatchTimerService,
+    artifactStore: defaultSubmissionArtifactStore,
+  });
+};
 const io = createSocketServer(httpServer, {
   clientOrigin: env.CLIENT_ORIGIN,
   joinRequestStore: defaultJoinRequestStore,
@@ -43,6 +58,10 @@ const io = createSocketServer(httpServer, {
   lobbyChatStore: defaultLobbyChatStore,
   lifecycleManager: defaultRoomLifecycleManager,
   matchCountdownService: defaultMatchCountdownService,
+  matchTimerService: defaultMatchTimerService,
+  matchSubmissionService: defaultMatchSubmissionService,
+  submissionArtifactStore: defaultSubmissionArtifactStore,
+  onRoundFinalized: handleRoundFinalized,
   onCountdownCompleted: async (context) => {
     await defaultMatchRoundSetupService.setupNextRound(context, {
       io: ioRef.current,
@@ -54,6 +73,7 @@ const io = createSocketServer(httpServer, {
           drawingStreamService: defaultDrawingStreamService,
           matchTimerService: defaultMatchTimerService,
           artifactStore: defaultSubmissionArtifactStore,
+          onRoundFinalized: handleRoundFinalized,
         });
       },
     });
@@ -88,6 +108,7 @@ function shutdown(signal: NodeJS.Signals): void {
       defaultMatchCountdownService.shutdown();
       defaultMatchTimerService.shutdown();
       defaultMatchSubmissionService.shutdown();
+      defaultMatchRevealService.shutdown();
       defaultSubmissionArtifactStore.clearAll();
       defaultRoomLifecycleManager.clearAll();
       defaultJoinRequestStore.clearAll();

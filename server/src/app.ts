@@ -8,6 +8,11 @@ import express, {
 import { errorHandler } from './middleware/errorHandler.js';
 import { createGuestRouter } from './modules/guest/guest.routes.js';
 import type { GuestPrismaClient } from './modules/guest/guest.service.js';
+import type {
+  MatchRevealPrismaClient,
+  MatchRevealService,
+} from './modules/match/matchReveal.service.js';
+import type { SubmissionArtifactStore } from './modules/match/submissionArtifact.store.js';
 import type { ReportsPrismaClient } from './modules/reports/reports.service.js';
 import type { HostTransferStore } from './modules/rooms/hostTransfer.store.js';
 import type { JoinRequestStore } from './modules/rooms/joinRequests.store.js';
@@ -24,11 +29,14 @@ export interface CreateAppOptions {
   isProduction?: boolean;
   prisma?: GuestPrismaClient &
     Partial<RoomsPrismaClient> &
-    Partial<ReportsPrismaClient>;
+    Partial<ReportsPrismaClient> &
+    Partial<MatchRevealPrismaClient>;
   joinRequestStore?: JoinRequestStore;
   hostTransferStore?: HostTransferStore;
   lobbyChatStore?: LobbyChatStore;
   lifecycleManager?: RoomLifecycleManager;
+  matchRevealService?: MatchRevealService;
+  submissionArtifactStore?: SubmissionArtifactStore;
   getSocketServer?: () => TypedSocketServer | undefined;
 }
 
@@ -94,6 +102,8 @@ export function createApp(options: CreateAppOptions = {}): Express {
       hostTransferStore: options.hostTransferStore,
       lobbyChatStore: options.lobbyChatStore,
       lifecycleManager: options.lifecycleManager,
+      matchRevealService: options.matchRevealService,
+      submissionArtifactStore: options.submissionArtifactStore,
       getSocketServer: options.getSocketServer,
     }),
   );

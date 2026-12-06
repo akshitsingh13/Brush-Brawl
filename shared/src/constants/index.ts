@@ -170,6 +170,7 @@ export const SOCKET_EVENTS = {
   DRAWING_SNAPSHOT: 'drawing:snapshot',
   ROUND_SUBMIT: 'round:submit',
   ROUND_SUBMITTED: 'round:submitted',
+  ROUND_REVEAL: 'round:reveal',
   ROUND_RESULT: 'round:result',
   MATCH_RESULT: 'match:result',
   CHAT_SEND: 'chat:send',
@@ -222,7 +223,7 @@ export const SOCKET_EVENT_GROUPS = {
   },
   submission: {
     clientToServer: [SOCKET_EVENTS.ROUND_SUBMIT],
-    serverToClient: [SOCKET_EVENTS.ROUND_SUBMITTED],
+    serverToClient: [SOCKET_EVENTS.ROUND_SUBMITTED, SOCKET_EVENTS.ROUND_REVEAL],
   },
   results: {
     clientToServer: [],

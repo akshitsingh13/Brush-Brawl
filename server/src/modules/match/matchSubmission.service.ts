@@ -237,321 +237,339 @@ export class MatchSubmissionService {
     const artifactStore = deps.artifactStore ?? defaultSubmissionArtifactStore;
     const now = deps.now ? deps.now() : new Date();
 
-    return matchTimerService.runWithRoomLock(parsed.roomId, async () => {
-      deps.assertActiveSocket?.();
+    let finalizedContext: RoundFinalizedContext | null = null;
+    const result = await matchTimerService.runWithRoomLock(
+      parsed.roomId,
+      async () => {
+        deps.assertActiveSocket?.();
 
-      const preRoom = await prisma.room.findUnique({
-        where: { id: parsed.roomId },
-        include: ACTIVE_MEMBERSHIPS_INCLUDE,
-      });
-      if (!preRoom || preRoom.closedAt !== null) {
-        throw new AppError(404, 'NOT_FOUND', 'Room not found.');
-      }
-      const isMember = preRoom.memberships.some(
-        (m) => m.guestId === guest.guestId,
-      );
-      if (!isMember) {
-        throw new AppError(
-          403,
-          'FORBIDDEN',
-          'Only active room members can submit a drawing.',
-        );
-      }
-
-      const preRound = await prisma.round.findUnique({
-        where: { id: parsed.roundId },
-        include: {
-          match: true,
-          submissions: true,
-        },
-      });
-      if (!preRound || preRound.match.roomId !== parsed.roomId) {
-        throw new AppError(404, 'NOT_FOUND', 'Round not found for this room.');
-      }
-
-      const isParticipant =
-        preRound.match.playerOneGuestId === guest.guestId ||
-        preRound.match.playerTwoGuestId === guest.guestId;
-      if (!isParticipant) {
-        throw new AppError(
-          403,
-          'FORBIDDEN',
-          'Only match participants may submit a drawing.',
-        );
-      }
-
-      const existingPre = preRound.submissions.find(
-        (s) => s.guestId === guest.guestId,
-      );
-      if (existingPre) {
-        drawingStreamService.lockStream(
-          parsed.roomId,
-          parsed.roundId,
-          guest.guestId,
-        );
-        return {
-          submission: roundSubmittedPayloadSchema.parse({
-            roomId: parsed.roomId,
-            roundId: parsed.roundId,
-            guestId: guest.guestId,
-            submittedAt: existingPre.submittedAt.toISOString(),
-            allSubmitted: preRound.status === 'ENDED',
-          }),
-          alreadySubmitted: true,
-          roundEnded: null,
-        };
-      }
-
-      if (
-        !IN_ROUND_STATUS_SET.has(preRoom.status) ||
-        !IN_ROUND_STATUS_SET.has(preRound.match.status) ||
-        preRound.status !== 'ACTIVE' ||
-        preRound.endedAt !== null
-      ) {
-        throw new AppError(
-          409,
-          'CONFLICT',
-          'Cannot submit drawing after the round has ended.',
-        );
-      }
-
-      if (!preRound.endsAt) {
-        throw new AppError(
-          409,
-          'CONFLICT',
-          'Round deadline has not been established.',
-        );
-      }
-
-      const finalizationDeadlineMs =
-        preRound.endsAt.getTime() + FINALIZATION_WINDOW_MS;
-      if (now.getTime() > finalizationDeadlineMs) {
-        throw new AppError(409, 'CONFLICT', 'Submission deadline has passed.');
-      }
-
-      const rawOps: DrawingOperation[] =
-        parsed.operations !== undefined
-          ? parsed.operations
-          : drawingStreamService.getOwnOperations(
-              parsed.roomId,
-              parsed.roundId,
-              guest.guestId,
-            );
-      const visibleOps = canonicalizeVisibleOperations(rawOps);
-      const isBlank = visibleOps.length === 0;
-
-      let uploadedImagePath: string | null = null;
-      if (!isBlank) {
-        const saved = await artifactStore.saveCanonicalDrawing({
-          roomId: parsed.roomId,
-          matchId: preRound.matchId,
-          roundId: parsed.roundId,
-          guestId: guest.guestId,
-          operations: visibleOps,
-          savedAt: now,
+        const preRoom = await prisma.room.findUnique({
+          where: { id: parsed.roomId },
+          include: ACTIVE_MEMBERSHIPS_INCLUDE,
         });
-        uploadedImagePath = saved.imagePath;
-      }
-
-      let txOutcome:
-        | {
-            readonly kind: 'already_submitted';
-            readonly submission: RoundSubmittedPayload;
-          }
-        | {
-            readonly kind: 'created';
-            readonly submission: RoundSubmittedPayload;
-            readonly roundEnded: RoundEndedPayload | null;
-            readonly matchId: string;
-            readonly roundNumber: number;
-            readonly isSuddenDeath: boolean;
-          };
-
-      try {
-        txOutcome = await prisma.$transaction(async (tx) => {
-          deps.assertActiveSocket?.();
-          await lockRoomForUpdate(tx, parsed.roomId);
-
-          const txRoom = await tx.room.findUnique({
-            where: { id: parsed.roomId },
-            include: ACTIVE_MEMBERSHIPS_INCLUDE,
-          });
-          if (!txRoom || txRoom.closedAt !== null) {
-            throw new AppError(404, 'NOT_FOUND', 'Room not found.');
-          }
-
-          const txRound = await tx.round.findUnique({
-            where: { id: parsed.roundId },
-            include: {
-              match: true,
-              submissions: true,
-            },
-          });
-          if (!txRound || txRound.match.roomId !== parsed.roomId) {
-            throw new AppError(
-              404,
-              'NOT_FOUND',
-              'Round not found for this room.',
-            );
-          }
-
-          const existingInTx = txRound.submissions.find(
-            (s) => s.guestId === guest.guestId,
+        if (!preRoom || preRoom.closedAt !== null) {
+          throw new AppError(404, 'NOT_FOUND', 'Room not found.');
+        }
+        const isMember = preRoom.memberships.some(
+          (m) => m.guestId === guest.guestId,
+        );
+        if (!isMember) {
+          throw new AppError(
+            403,
+            'FORBIDDEN',
+            'Only active room members can submit a drawing.',
           );
-          if (existingInTx) {
-            return {
-              kind: 'already_submitted',
-              submission: roundSubmittedPayloadSchema.parse({
-                roomId: parsed.roomId,
-                roundId: parsed.roundId,
-                guestId: guest.guestId,
-                submittedAt: existingInTx.submittedAt.toISOString(),
-                allSubmitted: txRound.status === 'ENDED',
-              }),
-            };
-          }
+        }
 
-          if (
-            !IN_ROUND_STATUS_SET.has(txRoom.status) ||
-            !IN_ROUND_STATUS_SET.has(txRound.match.status) ||
-            txRound.status !== 'ACTIVE' ||
-            txRound.endedAt !== null
-          ) {
-            throw new AppError(
-              409,
-              'CONFLICT',
-              'Cannot submit drawing after the round has ended.',
-            );
-          }
-
-          const submittedGuestIds = new Set(
-            txRound.submissions.map((s) => s.guestId),
+        const preRound = await prisma.round.findUnique({
+          where: { id: parsed.roundId },
+          include: {
+            match: true,
+            submissions: true,
+          },
+        });
+        if (!preRound || preRound.match.roomId !== parsed.roomId) {
+          throw new AppError(
+            404,
+            'NOT_FOUND',
+            'Round not found for this room.',
           );
-          const machineState = buildActiveRoundMachineState({
-            roomId: parsed.roomId,
-            match: txRound.match,
-            totalRegularRounds: txRoom.rounds,
-            round: txRound,
-            submittedGuestIds,
-          });
-          const nextState = recordSubmission(machineState, {
-            guestId: guest.guestId,
-          });
-          const allSubmitted = nextState.status === 'EVALUATING';
+        }
 
-          const created = await tx.drawingSubmission.create({
-            data: {
-              roundId: txRound.id,
-              guestId: guest.guestId,
-              imagePath: uploadedImagePath,
-              isBlank,
-              submittedAt: now,
-            },
-          });
+        const isParticipant =
+          preRound.match.playerOneGuestId === guest.guestId ||
+          preRound.match.playerTwoGuestId === guest.guestId;
+        if (!isParticipant) {
+          throw new AppError(
+            403,
+            'FORBIDDEN',
+            'Only match participants may submit a drawing.',
+          );
+        }
 
-          let roundEnded: RoundEndedPayload | null = null;
-          if (allSubmitted) {
-            await tx.round.update({
-              where: { id: txRound.id },
-              data: {
-                status: 'ENDED',
-                endedAt: now,
-              },
-            });
-            await tx.match.update({
-              where: { id: txRound.matchId },
-              data: {
-                status: 'EVALUATING',
-              },
-            });
-            roundEnded = roundEndedPayloadSchema.parse({
-              roomId: parsed.roomId,
-              matchId: txRound.matchId,
-              roundId: txRound.id,
-              roundNumber: txRound.roundNumber,
-              reason: 'both_submitted',
-              endedAt: now.toISOString(),
-            });
-          }
-
+        const existingPre = preRound.submissions.find(
+          (s) => s.guestId === guest.guestId,
+        );
+        if (existingPre) {
+          drawingStreamService.lockStream(
+            parsed.roomId,
+            parsed.roundId,
+            guest.guestId,
+          );
           return {
-            kind: 'created',
             submission: roundSubmittedPayloadSchema.parse({
               roomId: parsed.roomId,
               roundId: parsed.roundId,
               guestId: guest.guestId,
-              submittedAt: created.submittedAt.toISOString(),
-              allSubmitted,
+              submittedAt: existingPre.submittedAt.toISOString(),
+              allSubmitted: preRound.status === 'ENDED',
             }),
-            roundEnded,
-            matchId: txRound.matchId,
-            roundNumber: txRound.roundNumber,
-            isSuddenDeath: txRound.isSuddenDeath,
+            alreadySubmitted: true,
+            roundEnded: null,
           };
-        });
-      } catch (error) {
-        if (uploadedImagePath !== null) {
-          await artifactStore
-            .deleteArtifact(uploadedImagePath)
-            .catch(() => undefined);
         }
-        throw error;
-      }
 
-      if (txOutcome.kind === 'already_submitted') {
+        if (
+          !IN_ROUND_STATUS_SET.has(preRoom.status) ||
+          !IN_ROUND_STATUS_SET.has(preRound.match.status) ||
+          preRound.status !== 'ACTIVE' ||
+          preRound.endedAt !== null
+        ) {
+          throw new AppError(
+            409,
+            'CONFLICT',
+            'Cannot submit drawing after the round has ended.',
+          );
+        }
+
+        if (!preRound.endsAt) {
+          throw new AppError(
+            409,
+            'CONFLICT',
+            'Round deadline has not been established.',
+          );
+        }
+
+        const finalizationDeadlineMs =
+          preRound.endsAt.getTime() + FINALIZATION_WINDOW_MS;
+        if (now.getTime() > finalizationDeadlineMs) {
+          throw new AppError(
+            409,
+            'CONFLICT',
+            'Submission deadline has passed.',
+          );
+        }
+
+        const rawOps: DrawingOperation[] =
+          parsed.operations !== undefined
+            ? parsed.operations
+            : drawingStreamService.getOwnOperations(
+                parsed.roomId,
+                parsed.roundId,
+                guest.guestId,
+              );
+        const visibleOps = canonicalizeVisibleOperations(rawOps);
+        const isBlank = visibleOps.length === 0;
+
+        let uploadedImagePath: string | null = null;
+        if (!isBlank) {
+          const saved = await artifactStore.saveCanonicalDrawing({
+            roomId: parsed.roomId,
+            matchId: preRound.matchId,
+            roundId: parsed.roundId,
+            guestId: guest.guestId,
+            operations: visibleOps,
+            savedAt: now,
+          });
+          uploadedImagePath = saved.imagePath;
+        }
+
+        let txOutcome:
+          | {
+              readonly kind: 'already_submitted';
+              readonly submission: RoundSubmittedPayload;
+            }
+          | {
+              readonly kind: 'created';
+              readonly submission: RoundSubmittedPayload;
+              readonly roundEnded: RoundEndedPayload | null;
+              readonly matchId: string;
+              readonly roundNumber: number;
+              readonly isSuddenDeath: boolean;
+            };
+
+        try {
+          txOutcome = await prisma.$transaction(async (tx) => {
+            deps.assertActiveSocket?.();
+            await lockRoomForUpdate(tx, parsed.roomId);
+
+            const txRoom = await tx.room.findUnique({
+              where: { id: parsed.roomId },
+              include: ACTIVE_MEMBERSHIPS_INCLUDE,
+            });
+            if (!txRoom || txRoom.closedAt !== null) {
+              throw new AppError(404, 'NOT_FOUND', 'Room not found.');
+            }
+
+            const txRound = await tx.round.findUnique({
+              where: { id: parsed.roundId },
+              include: {
+                match: true,
+                submissions: true,
+              },
+            });
+            if (!txRound || txRound.match.roomId !== parsed.roomId) {
+              throw new AppError(
+                404,
+                'NOT_FOUND',
+                'Round not found for this room.',
+              );
+            }
+
+            const existingInTx = txRound.submissions.find(
+              (s) => s.guestId === guest.guestId,
+            );
+            if (existingInTx) {
+              return {
+                kind: 'already_submitted',
+                submission: roundSubmittedPayloadSchema.parse({
+                  roomId: parsed.roomId,
+                  roundId: parsed.roundId,
+                  guestId: guest.guestId,
+                  submittedAt: existingInTx.submittedAt.toISOString(),
+                  allSubmitted: txRound.status === 'ENDED',
+                }),
+              };
+            }
+
+            if (
+              !IN_ROUND_STATUS_SET.has(txRoom.status) ||
+              !IN_ROUND_STATUS_SET.has(txRound.match.status) ||
+              txRound.status !== 'ACTIVE' ||
+              txRound.endedAt !== null
+            ) {
+              throw new AppError(
+                409,
+                'CONFLICT',
+                'Cannot submit drawing after the round has ended.',
+              );
+            }
+
+            const submittedGuestIds = new Set(
+              txRound.submissions.map((s) => s.guestId),
+            );
+            const machineState = buildActiveRoundMachineState({
+              roomId: parsed.roomId,
+              match: txRound.match,
+              totalRegularRounds: txRoom.rounds,
+              round: txRound,
+              submittedGuestIds,
+            });
+            const nextState = recordSubmission(machineState, {
+              guestId: guest.guestId,
+            });
+            const allSubmitted = nextState.status === 'EVALUATING';
+
+            const created = await tx.drawingSubmission.create({
+              data: {
+                roundId: txRound.id,
+                guestId: guest.guestId,
+                imagePath: uploadedImagePath,
+                isBlank,
+                submittedAt: now,
+              },
+            });
+
+            let roundEnded: RoundEndedPayload | null = null;
+            if (allSubmitted) {
+              await tx.round.update({
+                where: { id: txRound.id },
+                data: {
+                  status: 'ENDED',
+                  endedAt: now,
+                },
+              });
+              await tx.match.update({
+                where: { id: txRound.matchId },
+                data: {
+                  status: 'EVALUATING',
+                },
+              });
+              roundEnded = roundEndedPayloadSchema.parse({
+                roomId: parsed.roomId,
+                matchId: txRound.matchId,
+                roundId: txRound.id,
+                roundNumber: txRound.roundNumber,
+                reason: 'both_submitted',
+                endedAt: now.toISOString(),
+              });
+            }
+
+            return {
+              kind: 'created',
+              submission: roundSubmittedPayloadSchema.parse({
+                roomId: parsed.roomId,
+                roundId: parsed.roundId,
+                guestId: guest.guestId,
+                submittedAt: created.submittedAt.toISOString(),
+                allSubmitted,
+              }),
+              roundEnded,
+              matchId: txRound.matchId,
+              roundNumber: txRound.roundNumber,
+              isSuddenDeath: txRound.isSuddenDeath,
+            };
+          });
+        } catch (error) {
+          if (uploadedImagePath !== null) {
+            await artifactStore
+              .deleteArtifact(uploadedImagePath)
+              .catch(() => undefined);
+          }
+          throw error;
+        }
+
+        if (txOutcome.kind === 'already_submitted') {
+          drawingStreamService.lockStream(
+            parsed.roomId,
+            parsed.roundId,
+            guest.guestId,
+          );
+          return {
+            submission: txOutcome.submission,
+            alreadySubmitted: true,
+            roundEnded: null,
+          };
+        }
+
+        this.trackRoomRound(parsed.roomId, parsed.roundId);
         drawingStreamService.lockStream(
           parsed.roomId,
           parsed.roundId,
           guest.guestId,
         );
-        return {
-          submission: txOutcome.submission,
-          alreadySubmitted: true,
-          roundEnded: null,
-        };
-      }
 
-      this.trackRoomRound(parsed.roomId, parsed.roundId);
-      drawingStreamService.lockStream(
-        parsed.roomId,
-        parsed.roundId,
-        guest.guestId,
-      );
+        if (txOutcome.submission.allSubmitted) {
+          this.finalizedRoundIds.add(parsed.roundId);
+          matchTimerService.clearRoundTimer(parsed.roomId, parsed.roundId);
+          this.clearFinalizationTimer(parsed.roomId, parsed.roundId);
+        }
 
-      if (txOutcome.submission.allSubmitted) {
-        this.finalizedRoundIds.add(parsed.roundId);
-        matchTimerService.clearRoundTimer(parsed.roomId, parsed.roundId);
-        this.clearFinalizationTimer(parsed.roomId, parsed.roundId);
-      }
-
-      if (deps.io) {
-        deps.io
-          .to(roomChannel(parsed.roomId))
-          .emit(SOCKET_EVENTS.ROUND_SUBMITTED, txOutcome.submission);
-        if (txOutcome.roundEnded) {
+        if (deps.io) {
           deps.io
             .to(roomChannel(parsed.roomId))
-            .emit(SOCKET_EVENTS.ROUND_ENDED, txOutcome.roundEnded);
+            .emit(SOCKET_EVENTS.ROUND_SUBMITTED, txOutcome.submission);
+          if (txOutcome.roundEnded) {
+            deps.io
+              .to(roomChannel(parsed.roomId))
+              .emit(SOCKET_EVENTS.ROUND_ENDED, txOutcome.roundEnded);
+          }
         }
-      }
 
-      if (txOutcome.submission.allSubmitted) {
-        await deps.onRoundFinalized?.({
-          roomId: parsed.roomId,
-          matchId: txOutcome.matchId,
-          roundId: parsed.roundId,
-          roundNumber: txOutcome.roundNumber,
-          isSuddenDeath: txOutcome.isSuddenDeath,
-          finalizedAt: now,
-        });
-      }
+        if (txOutcome.submission.allSubmitted) {
+          finalizedContext = {
+            roomId: parsed.roomId,
+            matchId: txOutcome.matchId,
+            roundId: parsed.roundId,
+            roundNumber: txOutcome.roundNumber,
+            isSuddenDeath: txOutcome.isSuddenDeath,
+            finalizedAt: now,
+          };
+        }
 
-      return {
-        submission: txOutcome.submission,
-        alreadySubmitted: false,
-        roundEnded: txOutcome.roundEnded,
-      };
-    });
+        return {
+          submission: txOutcome.submission,
+          alreadySubmitted: false,
+          roundEnded: txOutcome.roundEnded,
+        };
+      },
+    );
+
+    if (finalizedContext) {
+      await deps.onRoundFinalized?.(finalizedContext);
+    }
+
+    return result;
   }
 
   /**
@@ -620,242 +638,250 @@ export class MatchSubmissionService {
     const artifactStore = deps.artifactStore ?? defaultSubmissionArtifactStore;
     const now = deps.now ? deps.now() : new Date();
 
-    return matchTimerService.runWithRoomLock(roomId, async () => {
-      if (this.isShuttingDown) {
-        return null;
-      }
-
-      const active = this.finalizationTimers.get(roomId);
-      if (!active || active.token !== token || active.roundId !== roundId) {
-        return null;
-      }
-
-      clearTimeout(active.timer);
-      this.finalizationTimers.delete(roomId);
-
-      if (this.finalizedRoundIds.has(roundId)) {
-        return null;
-      }
-
-      const preRoom = await prisma.room.findUnique({
-        where: { id: roomId },
-        include: ACTIVE_MEMBERSHIPS_INCLUDE,
-      });
-      if (
-        !preRoom ||
-        preRoom.closedAt !== null ||
-        !IN_ROUND_STATUS_SET.has(preRoom.status)
-      ) {
-        return null;
-      }
-
-      const preRound = await prisma.round.findUnique({
-        where: { id: roundId },
-        include: {
-          match: true,
-          submissions: true,
-        },
-      });
-      if (
-        !preRound ||
-        preRound.match.roomId !== roomId ||
-        !IN_ROUND_STATUS_SET.has(preRound.match.status) ||
-        preRound.status !== 'ACTIVE' ||
-        preRound.endedAt !== null
-      ) {
-        return null;
-      }
-
-      const participantIds = [
-        preRound.match.playerOneGuestId,
-        preRound.match.playerTwoGuestId,
-      ];
-      const existingGuestIds = new Set(
-        preRound.submissions.map((s) => s.guestId),
-      );
-      const preparedArtifacts = new Map<
-        string,
-        { readonly imagePath: string | null; readonly isBlank: boolean }
-      >();
-      const newlyUploadedPaths: string[] = [];
-
-      for (const guestId of participantIds) {
-        if (existingGuestIds.has(guestId)) {
-          continue;
+    const finalizedContext = await matchTimerService.runWithRoomLock(
+      roomId,
+      async () => {
+        if (this.isShuttingDown) {
+          return null;
         }
-        const rawOps = drawingStreamService.getOwnOperations(
-          roomId,
-          roundId,
-          guestId,
-        );
-        const visibleOps = canonicalizeVisibleOperations(rawOps);
-        const isBlank = visibleOps.length === 0;
-        let imagePath: string | null = null;
-        if (!isBlank) {
-          try {
-            const saved = await artifactStore.saveCanonicalDrawing({
-              roomId,
-              matchId: preRound.matchId,
-              roundId,
-              guestId,
-              operations: visibleOps,
-              savedAt: now,
-            });
-            imagePath = saved.imagePath;
-            newlyUploadedPaths.push(saved.imagePath);
-          } catch {
-            // Preserve non-blank unavailable artifact distinction (isBlank: false, imagePath: null)
-            imagePath = null;
-          }
+
+        const active = this.finalizationTimers.get(roomId);
+        if (!active || active.token !== token || active.roundId !== roundId) {
+          return null;
         }
-        preparedArtifacts.set(guestId, { imagePath, isBlank });
-      }
 
-      let committed: {
-        readonly emissions: RoundSubmittedPayload[];
-        readonly matchId: string;
-        readonly roundNumber: number;
-        readonly isSuddenDeath: boolean;
-      } | null;
+        clearTimeout(active.timer);
+        this.finalizationTimers.delete(roomId);
 
-      try {
-        committed = await prisma.$transaction(async (tx) => {
-          await lockRoomForUpdate(tx, roomId);
+        if (this.finalizedRoundIds.has(roundId)) {
+          return null;
+        }
 
-          const txRoom = await tx.room.findUnique({
-            where: { id: roomId },
-            include: ACTIVE_MEMBERSHIPS_INCLUDE,
-          });
-          if (
-            !txRoom ||
-            txRoom.closedAt !== null ||
-            !IN_ROUND_STATUS_SET.has(txRoom.status)
-          ) {
-            return null;
-          }
-
-          const txRound = await tx.round.findUnique({
-            where: { id: roundId },
-            include: {
-              match: true,
-              submissions: true,
-            },
-          });
-          if (
-            !txRound ||
-            txRound.match.roomId !== roomId ||
-            !IN_ROUND_STATUS_SET.has(txRound.match.status) ||
-            txRound.status !== 'ACTIVE' ||
-            txRound.endedAt !== null
-          ) {
-            return null;
-          }
-
-          const submittedGuestIds = new Set(
-            txRound.submissions.map((s) => s.guestId),
-          );
-          let machineState = buildActiveRoundMachineState({
-            roomId,
-            match: txRound.match,
-            totalRegularRounds: txRoom.rounds,
-            round: txRound,
-            submittedGuestIds,
-          });
-
-          const missingIds = [
-            txRound.match.playerOneGuestId,
-            txRound.match.playerTwoGuestId,
-          ].filter((id) => !submittedGuestIds.has(id));
-
-          const emissions: RoundSubmittedPayload[] = [];
-          for (const guestId of missingIds) {
-            const prepared = preparedArtifacts.get(guestId) ?? {
-              imagePath: null,
-              isBlank: true,
-            };
-            machineState = recordSubmission(machineState, { guestId });
-            const created = await tx.drawingSubmission.create({
-              data: {
-                roundId: txRound.id,
-                guestId,
-                imagePath: prepared.imagePath,
-                isBlank: prepared.isBlank,
-                submittedAt: now,
-              },
-            });
-            emissions.push(
-              roundSubmittedPayloadSchema.parse({
-                roomId,
-                roundId: txRound.id,
-                guestId,
-                submittedAt: created.submittedAt.toISOString(),
-                allSubmitted: machineState.status === 'EVALUATING',
-              }),
-            );
-          }
-
-          if (machineState.status === 'EVALUATING') {
-            await tx.round.update({
-              where: { id: txRound.id },
-              data: {
-                status: 'ENDED',
-                endedAt: now,
-              },
-            });
-            await tx.match.update({
-              where: { id: txRound.matchId },
-              data: {
-                status: 'EVALUATING',
-              },
-            });
-          }
-
-          return {
-            emissions,
-            matchId: txRound.matchId,
-            roundNumber: txRound.roundNumber,
-            isSuddenDeath: txRound.isSuddenDeath,
-          };
+        const preRoom = await prisma.room.findUnique({
+          where: { id: roomId },
+          include: ACTIVE_MEMBERSHIPS_INCLUDE,
         });
-      } catch (error) {
-        for (const path of newlyUploadedPaths) {
-          await artifactStore.deleteArtifact(path).catch(() => undefined);
+        if (
+          !preRoom ||
+          preRoom.closedAt !== null ||
+          !IN_ROUND_STATUS_SET.has(preRoom.status)
+        ) {
+          return null;
         }
-        throw error;
-      }
 
-      if (!committed) {
-        for (const path of newlyUploadedPaths) {
-          await artifactStore.deleteArtifact(path).catch(() => undefined);
+        const preRound = await prisma.round.findUnique({
+          where: { id: roundId },
+          include: {
+            match: true,
+            submissions: true,
+          },
+        });
+        if (
+          !preRound ||
+          preRound.match.roomId !== roomId ||
+          !IN_ROUND_STATUS_SET.has(preRound.match.status) ||
+          preRound.status !== 'ACTIVE' ||
+          preRound.endedAt !== null
+        ) {
+          return null;
         }
-        return null;
-      }
 
-      this.finalizedRoundIds.add(roundId);
-      matchTimerService.clearRoundTimer(roomId, roundId);
-      for (const guestId of participantIds) {
-        drawingStreamService.lockStream(roomId, roundId, guestId);
-      }
+        const participantIds = [
+          preRound.match.playerOneGuestId,
+          preRound.match.playerTwoGuestId,
+        ];
+        const existingGuestIds = new Set(
+          preRound.submissions.map((s) => s.guestId),
+        );
+        const preparedArtifacts = new Map<
+          string,
+          { readonly imagePath: string | null; readonly isBlank: boolean }
+        >();
+        const newlyUploadedPaths: string[] = [];
 
-      if (deps.io) {
-        for (const emission of committed.emissions) {
-          deps.io
-            .to(roomChannel(roomId))
-            .emit(SOCKET_EVENTS.ROUND_SUBMITTED, emission);
+        for (const guestId of participantIds) {
+          if (existingGuestIds.has(guestId)) {
+            continue;
+          }
+          const rawOps = drawingStreamService.getOwnOperations(
+            roomId,
+            roundId,
+            guestId,
+          );
+          const visibleOps = canonicalizeVisibleOperations(rawOps);
+          const isBlank = visibleOps.length === 0;
+          let imagePath: string | null = null;
+          if (!isBlank) {
+            try {
+              const saved = await artifactStore.saveCanonicalDrawing({
+                roomId,
+                matchId: preRound.matchId,
+                roundId,
+                guestId,
+                operations: visibleOps,
+                savedAt: now,
+              });
+              imagePath = saved.imagePath;
+              newlyUploadedPaths.push(saved.imagePath);
+            } catch {
+              // Preserve non-blank unavailable artifact distinction (isBlank: false, imagePath: null)
+              imagePath = null;
+            }
+          }
+          preparedArtifacts.set(guestId, { imagePath, isBlank });
         }
-      }
 
-      const finalizedContext: RoundFinalizedContext = {
-        roomId,
-        matchId: committed.matchId,
-        roundId,
-        roundNumber: committed.roundNumber,
-        isSuddenDeath: committed.isSuddenDeath,
-        finalizedAt: now,
-      };
+        let committed: {
+          readonly emissions: RoundSubmittedPayload[];
+          readonly matchId: string;
+          readonly roundNumber: number;
+          readonly isSuddenDeath: boolean;
+        } | null;
+
+        try {
+          committed = await prisma.$transaction(async (tx) => {
+            await lockRoomForUpdate(tx, roomId);
+
+            const txRoom = await tx.room.findUnique({
+              where: { id: roomId },
+              include: ACTIVE_MEMBERSHIPS_INCLUDE,
+            });
+            if (
+              !txRoom ||
+              txRoom.closedAt !== null ||
+              !IN_ROUND_STATUS_SET.has(txRoom.status)
+            ) {
+              return null;
+            }
+
+            const txRound = await tx.round.findUnique({
+              where: { id: roundId },
+              include: {
+                match: true,
+                submissions: true,
+              },
+            });
+            if (
+              !txRound ||
+              txRound.match.roomId !== roomId ||
+              !IN_ROUND_STATUS_SET.has(txRound.match.status) ||
+              txRound.status !== 'ACTIVE' ||
+              txRound.endedAt !== null
+            ) {
+              return null;
+            }
+
+            const submittedGuestIds = new Set(
+              txRound.submissions.map((s) => s.guestId),
+            );
+            let machineState = buildActiveRoundMachineState({
+              roomId,
+              match: txRound.match,
+              totalRegularRounds: txRoom.rounds,
+              round: txRound,
+              submittedGuestIds,
+            });
+
+            const missingIds = [
+              txRound.match.playerOneGuestId,
+              txRound.match.playerTwoGuestId,
+            ].filter((id) => !submittedGuestIds.has(id));
+
+            const emissions: RoundSubmittedPayload[] = [];
+            for (const guestId of missingIds) {
+              const prepared = preparedArtifacts.get(guestId) ?? {
+                imagePath: null,
+                isBlank: true,
+              };
+              machineState = recordSubmission(machineState, { guestId });
+              const created = await tx.drawingSubmission.create({
+                data: {
+                  roundId: txRound.id,
+                  guestId,
+                  imagePath: prepared.imagePath,
+                  isBlank: prepared.isBlank,
+                  submittedAt: now,
+                },
+              });
+              emissions.push(
+                roundSubmittedPayloadSchema.parse({
+                  roomId,
+                  roundId: txRound.id,
+                  guestId,
+                  submittedAt: created.submittedAt.toISOString(),
+                  allSubmitted: machineState.status === 'EVALUATING',
+                }),
+              );
+            }
+
+            if (machineState.status === 'EVALUATING') {
+              await tx.round.update({
+                where: { id: txRound.id },
+                data: {
+                  status: 'ENDED',
+                  endedAt: now,
+                },
+              });
+              await tx.match.update({
+                where: { id: txRound.matchId },
+                data: {
+                  status: 'EVALUATING',
+                },
+              });
+            }
+
+            return {
+              emissions,
+              matchId: txRound.matchId,
+              roundNumber: txRound.roundNumber,
+              isSuddenDeath: txRound.isSuddenDeath,
+            };
+          });
+        } catch (error) {
+          for (const path of newlyUploadedPaths) {
+            await artifactStore.deleteArtifact(path).catch(() => undefined);
+          }
+          throw error;
+        }
+
+        if (!committed) {
+          for (const path of newlyUploadedPaths) {
+            await artifactStore.deleteArtifact(path).catch(() => undefined);
+          }
+          return null;
+        }
+
+        this.finalizedRoundIds.add(roundId);
+        matchTimerService.clearRoundTimer(roomId, roundId);
+        for (const guestId of participantIds) {
+          drawingStreamService.lockStream(roomId, roundId, guestId);
+        }
+
+        if (deps.io) {
+          for (const emission of committed.emissions) {
+            deps.io
+              .to(roomChannel(roomId))
+              .emit(SOCKET_EVENTS.ROUND_SUBMITTED, emission);
+          }
+        }
+
+        const finalizedContext: RoundFinalizedContext = {
+          roomId,
+          matchId: committed.matchId,
+          roundId,
+          roundNumber: committed.roundNumber,
+          isSuddenDeath: committed.isSuddenDeath,
+          finalizedAt: now,
+        };
+        return finalizedContext;
+      },
+    );
+
+    if (finalizedContext) {
       await deps.onRoundFinalized?.(finalizedContext);
-      return finalizedContext;
-    });
+    }
+
+    return finalizedContext;
   }
 }
 

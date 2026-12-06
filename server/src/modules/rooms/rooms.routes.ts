@@ -18,8 +18,11 @@ import {
   leaveRoomResponseSchema,
   rejectJoinRequestResponseSchema,
   requestHostTransferBodySchema,
+  revealedDrawingArtifactParamsSchema,
+  revealedDrawingArtifactResponseSchema,
   roomIdParamsSchema,
   roomResponseSchema,
+  roundRevealParamsSchema,
   sendChatMessageRequestSchema,
   setPlayerReadyRequestSchema,
   setRoomJoinOpenRequestSchema,
@@ -32,6 +35,12 @@ import {
 } from '../../middleware/requireGuestAuth.js';
 import type { TypedSocketServer } from '../../sockets/channels.js';
 import type { GuestPrismaClient } from '../guest/guest.service.js';
+import {
+  defaultMatchRevealService,
+  type MatchRevealPrismaClient,
+  type MatchRevealService,
+} from '../match/matchReveal.service.js';
+import type { SubmissionArtifactStore } from '../match/submissionArtifact.store.js';
 import {
   createReport,
   type ReportsPrismaClient,
@@ -66,11 +75,14 @@ export interface RoomsRouterOptions {
   prisma?: GuestPrismaClient &
     Partial<RoomsCreatePrismaClient> &
     Partial<RoomsPrismaClient> &
-    Partial<ReportsPrismaClient>;
+    Partial<ReportsPrismaClient> &
+    Partial<MatchRevealPrismaClient>;
   joinRequestStore?: JoinRequestStore;
   hostTransferStore?: HostTransferStore;
   lobbyChatStore?: LobbyChatStore;
   lifecycleManager?: RoomLifecycleManager;
+  matchRevealService?: MatchRevealService;
+  submissionArtifactStore?: SubmissionArtifactStore;
   getSocketServer?: () => TypedSocketServer | undefined;
 }
 
@@ -394,6 +406,50 @@ export function createRoomsRouter(options: RoomsRouterOptions): Router {
       });
 
       res.status(201).json(createReportResponseSchema.parse(result));
+    },
+  );
+
+  const matchRevealService =
+    options.matchRevealService ?? defaultMatchRevealService;
+
+  router.get(
+    '/:roomId/rounds/:roundId/reveal',
+    requireGuestAuth,
+    async (req: Request, res: Response) => {
+      const guest = getAuthenticatedGuest(req);
+      const { roomId, roundId } = roundRevealParamsSchema.parse(req.params);
+      const reveal = await matchRevealService.getRevealedState(
+        guest,
+        roomId,
+        roundId,
+        {
+          prisma: options.prisma as MatchRevealPrismaClient | undefined,
+        },
+      );
+      res.status(200).json({ reveal });
+    },
+  );
+
+  router.get(
+    '/:roomId/rounds/:roundId/submissions/:submissionId/artifact',
+    requireGuestAuth,
+    async (req: Request, res: Response) => {
+      const guest = getAuthenticatedGuest(req);
+      const { roomId, roundId, submissionId } =
+        revealedDrawingArtifactParamsSchema.parse(req.params);
+      const artifact = await matchRevealService.getRevealedArtifact(
+        guest,
+        roomId,
+        roundId,
+        submissionId,
+        {
+          prisma: options.prisma as MatchRevealPrismaClient | undefined,
+          artifactStore: options.submissionArtifactStore,
+        },
+      );
+      res
+        .status(200)
+        .json(revealedDrawingArtifactResponseSchema.parse(artifact));
     },
   );
 

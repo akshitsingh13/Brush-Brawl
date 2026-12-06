@@ -32,6 +32,7 @@ import {
   defaultMatchSubmissionService,
   type MatchSubmissionPrismaClient,
   type MatchSubmissionService,
+  type RoundFinalizedContext,
 } from '../modules/match/matchSubmission.service.js';
 import {
   defaultMatchTimerService,
@@ -109,6 +110,7 @@ export interface CreateSocketServerOptions {
   onCountdownCompleted?: (
     context: CountdownCompletedContext,
   ) => void | Promise<void>;
+  onRoundFinalized?: (context: RoundFinalizedContext) => void | Promise<void>;
   roundAuth?: RoundAuthorizationContext;
   lifecycleManager?: RoomLifecycleManager;
 }
@@ -533,6 +535,7 @@ export function createSocketServer(
               drawingStreamService,
               matchTimerService,
               artifactStore: submissionArtifactStore,
+              onRoundFinalized: options.onRoundFinalized,
             });
           },
         );

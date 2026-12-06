@@ -23,8 +23,12 @@ import {
   leaveRoomResponseSchema,
   rejectJoinRequestResponseSchema,
   requestHostTransferBodySchema,
+  revealedDrawingArtifactParamsSchema,
+  revealedDrawingArtifactResponseSchema,
   roomIdParamsSchema,
   roomResponseSchema,
+  roundRevealParamsSchema,
+  roundRevealPayloadSchema,
   sendChatMessageRequestSchema,
   setPlayerReadyRequestSchema,
   setRoomJoinOpenRequestSchema,
@@ -46,11 +50,13 @@ import {
   type PendingJoinRequest,
   type RejectJoinRequestResponse,
   type ReportReason,
+  type RevealedDrawingArtifactResponse,
   type RoomSettings,
   type RoomState,
+  type RoundRevealPayload,
   type ValidationIssue,
 } from '@draw-battle/shared';
-import type { z } from 'zod';
+import { z } from 'zod';
 
 export class ApiClientError extends Error {
   readonly status: number;
@@ -478,6 +484,52 @@ export async function submitChatReport(
       body: validatedBody,
       schema: createReportResponseSchema,
       fallbackError: (status) => `Failed to submit report (status ${status})`,
+    },
+  );
+}
+
+const revealedRoundHttpResponseSchema = z.object({
+  reveal: roundRevealPayloadSchema.nullable(),
+});
+
+/**
+ * Retrieves already-revealed round state for an authorized room participant on reconnect.
+ */
+export async function fetchRevealedRound(
+  roomId: string,
+  roundId: string,
+): Promise<RoundRevealPayload | null> {
+  const params = roundRevealParamsSchema.parse({ roomId, roundId });
+  const result = await requestJson(
+    `/api/rooms/${encodeURIComponent(params.roomId)}/rounds/${encodeURIComponent(params.roundId)}/reveal`,
+    {
+      schema: revealedRoundHttpResponseSchema,
+      fallbackError: (status) =>
+        `Failed to fetch round reveal state (status ${status})`,
+    },
+  );
+  return result.reveal;
+}
+
+/**
+ * Retrieves an authorized private drawing artifact after round reveal.
+ */
+export async function fetchRevealedArtifact(
+  roomId: string,
+  roundId: string,
+  submissionId: string,
+): Promise<RevealedDrawingArtifactResponse> {
+  const params = revealedDrawingArtifactParamsSchema.parse({
+    roomId,
+    roundId,
+    submissionId,
+  });
+  return requestJson(
+    `/api/rooms/${encodeURIComponent(params.roomId)}/rounds/${encodeURIComponent(params.roundId)}/submissions/${encodeURIComponent(params.submissionId)}/artifact`,
+    {
+      schema: revealedDrawingArtifactResponseSchema,
+      fallbackError: (status) =>
+        `Failed to fetch revealed drawing artifact (status ${status})`,
     },
   );
 }

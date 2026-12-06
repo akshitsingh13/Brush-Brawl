@@ -49,6 +49,20 @@ export {
   type DrawingWorkspaceProps,
 } from './components/DrawingWorkspace';
 export {
+  RoundRevealPanel,
+  type RoundRevealPanelProps,
+} from './components/RoundRevealPanel';
+export {
+  bindRoundRevealListener,
+  INITIAL_ROUND_REVEAL_STATE,
+  RoundRevealCoordinator,
+  useRoundReveal,
+  type RoundRevealState,
+  type RoundRevealStatus,
+  type RoundRevealTransport,
+  type UseRoundRevealOptions,
+} from './hooks/useRoundReveal';
+export {
   useCanvasSurface,
   type UseCanvasSurfaceOptions,
   type UseCanvasSurfaceResult,

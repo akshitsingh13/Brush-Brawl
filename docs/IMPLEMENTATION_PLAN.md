@@ -512,7 +512,7 @@ Milestones can overlap where dependencies permit, but do not skip their exit con
 - [x] Implement early submission and lock the submitting player's canvas *(M4.5 complete)*.
 - [x] If both submit early, move to reveal/evaluation immediately *(M4.5 transitions to `EVALUATING` and emits `round:ended`; M4.6 reveal deferred)*.
 - [x] On timer expiry, automatically submit any unsubmitted drawing *(M4.5 5-second post-expiry finalization window complete)*.
-- [ ] Reveal both drawings simultaneously after both drawings are secured.
+- [x] Reveal both drawings simultaneously after both drawings are secured *(M4.6 `round:reveal` + authorized artifact retrieval + M5 handoff boundary complete)*.
 - [ ] Implement cumulative score tracking.
 - [ ] Implement Sudden Death until one player scores higher in a Sudden Death round.
 - [ ] Implement 30-second disconnect grace period during a match; timer continues.

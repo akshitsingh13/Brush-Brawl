@@ -346,6 +346,55 @@ export const roundSubmittedPayloadSchema = z.object({
 
 export type RoundSubmittedPayload = z.infer<typeof roundSubmittedPayloadSchema>;
 
+// --- Reveal contracts ---
+
+export const revealedDrawingEntrySchema = z.object({
+  guestId: nonEmptyIdSchema,
+  submissionId: nonEmptyIdSchema,
+  isBlank: z.boolean(),
+  artifactRef: z.string().trim().min(1).nullable(),
+  submittedAt: z.iso.datetime(),
+});
+
+export type RevealedDrawingEntry = z.infer<typeof revealedDrawingEntrySchema>;
+
+export const roundRevealPayloadSchema = z.object({
+  roomId: nonEmptyIdSchema,
+  matchId: nonEmptyIdSchema,
+  roundId: nonEmptyIdSchema,
+  roundNumber: z.number().int().min(1),
+  isSuddenDeath: z.boolean(),
+  targetWord: z.string().trim().min(1),
+  revealedAt: z.iso.datetime(),
+  drawings: z.array(revealedDrawingEntrySchema).length(MAX_PLAYERS_PER_ROOM),
+});
+
+export type RoundRevealPayload = z.infer<typeof roundRevealPayloadSchema>;
+
+export const roundRevealParamsSchema = z.object({
+  roomId: nonEmptyIdSchema,
+  roundId: nonEmptyIdSchema,
+});
+
+export const revealedDrawingArtifactParamsSchema = z.object({
+  roomId: nonEmptyIdSchema,
+  roundId: nonEmptyIdSchema,
+  submissionId: nonEmptyIdSchema,
+});
+
+export const revealedDrawingArtifactResponseSchema = z.object({
+  roomId: nonEmptyIdSchema,
+  roundId: nonEmptyIdSchema,
+  submissionId: nonEmptyIdSchema,
+  guestId: nonEmptyIdSchema,
+  isBlank: z.boolean(),
+  operations: drawingOperationsArraySchema,
+});
+
+export type RevealedDrawingArtifactResponse = z.infer<
+  typeof revealedDrawingArtifactResponseSchema
+>;
+
 // --- Results contracts ---
 
 export const playerRoundScoreSchema = z.object({
@@ -572,6 +621,7 @@ export interface ServerToClientEvents {
   ) => void;
   [SOCKET_EVENTS.DRAWING_SNAPSHOT]: (payload: DrawingSnapshotPayload) => void;
   [SOCKET_EVENTS.ROUND_SUBMITTED]: (payload: RoundSubmittedPayload) => void;
+  [SOCKET_EVENTS.ROUND_REVEAL]: (payload: RoundRevealPayload) => void;
   [SOCKET_EVENTS.ROUND_RESULT]: (payload: RoundResultPayload) => void;
   [SOCKET_EVENTS.MATCH_RESULT]: (payload: MatchResultPayload) => void;
   [SOCKET_EVENTS.CHAT_MESSAGE]: (payload: ChatMessagePayload) => void;

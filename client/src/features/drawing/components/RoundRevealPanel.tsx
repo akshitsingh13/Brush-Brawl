@@ -1,0 +1,167 @@
+import type {
+  PlayerState,
+  RevealedDrawingArtifactResponse,
+} from '@draw-battle/shared';
+import { useEffect, useRef } from 'react';
+import { CanvasSurface } from '../canvas/CanvasSurface';
+import { replayDrawingOperations } from '../canvas/replay';
+import type { RoundRevealState } from '../hooks/useRoundReveal';
+
+interface RevealedCanvasCardProps {
+  readonly playerName: string;
+  readonly isSelf: boolean;
+  readonly isBlank: boolean;
+  readonly artifact: RevealedDrawingArtifactResponse | undefined;
+}
+
+function RevealedCanvasCard({
+  playerName,
+  isSelf,
+  isBlank,
+  artifact,
+}: RevealedCanvasCardProps) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || isBlank || !artifact) {
+      return;
+    }
+    const surface = new CanvasSurface();
+    const detach = surface.attach(canvas);
+    replayDrawingOperations(surface, artifact.operations);
+    return () => {
+      detach();
+    };
+  }, [artifact, isBlank]);
+
+  return (
+    <article
+      className="flex flex-col gap-3 rounded-2xl border-2 border-[var(--db-border-strong,#242238)] bg-[var(--db-surface,#FFFFFF)] p-4 shadow-[0_4px_0_var(--db-border-strong,#242238)]"
+      data-testid={isSelf ? 'reveal-card-self' : 'reveal-card-opponent'}
+    >
+      <header className="flex items-center justify-between gap-2">
+        <span className="truncate font-bold text-[var(--db-ink,#242238)]">
+          {playerName}
+        </span>
+        {isSelf ? (
+          <span className="rounded-full bg-[var(--db-accent-soft,#EEF2FF)] px-2.5 py-0.5 text-xs font-semibold text-[var(--db-accent,#4F46E5)]">
+            You
+          </span>
+        ) : null}
+      </header>
+
+      <div className="relative aspect-[4/3] w-full overflow-hidden rounded-xl border border-[var(--db-border,#E5E7EB)] bg-[#FFFFFF]">
+        {isBlank ? (
+          <div
+            className="flex h-full w-full items-center justify-center text-sm font-medium text-[var(--db-ink-muted,#6B7280)]"
+            data-testid="reveal-blank-drawing"
+          >
+            Blank canvas
+          </div>
+        ) : (
+          <canvas
+            ref={canvasRef}
+            aria-label={`${playerName}'s drawing (read-only)`}
+            className="pointer-events-none block h-full w-full select-none"
+          />
+        )}
+      </div>
+    </article>
+  );
+}
+
+export interface RoundRevealPanelProps {
+  readonly state: RoundRevealState;
+  readonly players: ReadonlyArray<PlayerState>;
+  readonly currentGuestId: string;
+}
+
+/**
+ * Simultaneous read-only reveal view for both players' secured drawings.
+ * Never renders a partial reveal while loading or if artifact retrieval fails.
+ */
+export function RoundRevealPanel({
+  state,
+  players,
+  currentGuestId,
+}: RoundRevealPanelProps) {
+  const { status, reveal, artifactsBySubmissionId, error } = state;
+  if (status === 'idle' || !reveal) {
+    return null;
+  }
+
+  const playerNameById = new Map(
+    players.map((player) => [player.guestId, player.username]),
+  );
+
+  return (
+    <section
+      aria-live="polite"
+      className="flex flex-col gap-4 rounded-3xl border-2 border-[var(--db-border-strong,#242238)] bg-[var(--db-paper,#FFFDF7)] p-5"
+      data-testid="round-reveal-panel"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <p className="text-xs font-bold uppercase tracking-wider text-[var(--db-ink-muted,#6B7280)]">
+            {reveal.isSuddenDeath
+              ? `Sudden Death · Round ${reveal.roundNumber}`
+              : `Round ${reveal.roundNumber}`}{' '}
+            · Reveal
+          </p>
+          <h2 className="text-xl font-extrabold text-[var(--db-ink,#242238)]">
+            Word: {reveal.targetWord}
+          </h2>
+        </div>
+        <span className="rounded-full border border-[var(--db-border-strong,#242238)] bg-[var(--db-surface,#FFFFFF)] px-3 py-1 text-xs font-semibold text-[var(--db-ink,#242238)]">
+          The Art Master is judging
+        </span>
+      </div>
+
+      {status === 'loading' ? (
+        <div
+          className="grid grid-cols-1 gap-4 md:grid-cols-2"
+          data-testid="reveal-loading"
+        >
+          {reveal.drawings.map((entry) => (
+            <div
+              key={entry.submissionId}
+              className="aspect-[4/3] animate-pulse rounded-2xl border-2 border-[var(--db-border,#E5E7EB)] bg-[var(--db-surface-muted,#F3F4F6)]"
+            />
+          ))}
+        </div>
+      ) : null}
+
+      {status === 'error' ? (
+        <div
+          role="alert"
+          className="rounded-2xl border-2 border-[#DC2626] bg-[#FEF2F2] p-4 text-sm font-medium text-[#991B1B]"
+          data-testid="reveal-error"
+        >
+          {error ?? 'Unable to load revealed drawings. Please retry.'}
+        </div>
+      ) : null}
+
+      {status === 'ready' ? (
+        <div
+          className="grid grid-cols-1 gap-4 md:grid-cols-2"
+          data-testid="reveal-drawings-grid"
+        >
+          {reveal.drawings.map((entry) => {
+            const playerName =
+              playerNameById.get(entry.guestId) ?? entry.guestId;
+            return (
+              <RevealedCanvasCard
+                key={entry.submissionId}
+                playerName={playerName}
+                isSelf={entry.guestId === currentGuestId}
+                isBlank={entry.isBlank}
+                artifact={artifactsBySubmissionId[entry.submissionId]}
+              />
+            );
+          })}
+        </div>
+      ) : null}
+    </section>
+  );
+}
