@@ -215,6 +215,13 @@ The task checklists in the milestone sections below remain the detailed scope. U
 
 **M4 integration review:** Complete a match using a deterministic test evaluator or controlled test result. Exercise early submissions, timeout, duplicate events, tie/Sudden Death, disconnect and reconnect. This test evaluator is for development/testing only; it must not become a live scoring fallback.
 
+**Approved M4 design decisions (finalized for M4.1–M4.9):**
+- **M4.3 Word repetition:** Words do not repeat within the same match (if an extended Sudden Death exhausts the difficulty pool, avoid repeating the immediately preceding word).
+- **M4.4 / M4.5 Finalization window:** Server allows a 5-second post-expiry finalization window after `endsAt` before force-finalizing unsubmitted streams.
+- **M4.6 Simultaneous reveal:** Server emits `round:reveal` with secured drawing operations/artifact references once both submissions are secured, prior to evaluation.
+- **M4.7 Result duration:** `ROUND_RESULT` displays for 5 seconds (server-controlled) before advancing to the next countdown, Sudden Death, or match completion.
+- **M4.9 Forfeit vs. interrupted:** Disconnect grace-period forfeit transitions to `MATCH_COMPLETED` with the remaining player as winner; `INTERRUPTED` is reserved for unrecoverable system failures without a valid winner.
+
 ### M5 — AI judging sub-phases
 
 | Sub-phase | Focus | Expected checkpoint |

@@ -105,7 +105,7 @@ round. The server controls the timer; players cannot pause or extend it.
 - Both players receive the same word.
 - The word remains visible throughout the round.
 - Players cannot skip, reroll or change the word.
-- A new word is selected for each new round.
+- A new, non-repeating word is selected for each new round within the same match (if an extended Sudden Death exhausts the difficulty pool, avoid repeating the immediately preceding word).
 4. Round flow
 1. The server starts the synchronized countdown.
 2. The server starts the round timer and sends the same word to both
@@ -115,11 +115,16 @@ round. The server controls the timer; players cannot pause or extend it.
 5. A player may submit early. Submission locks that player's canvas.
 6. If both players submit early, the round moves to reveal/judging
    immediately.
-7. If the timer expires, any unsubmitted drawing is automatically
-   submitted.
-8. Once both drawings are secured, reveal both drawings simultaneously.
+7. If the timer expires, the server enforces a 5-second post-expiry
+   finalization window so clients can lock the canvas and flush or
+   submit their latest local drawing before any remaining unsubmitted
+   stream is automatically finalized.
+8. Once both drawings are secured, reveal both drawings simultaneously
+   (via `round:reveal`) before AI evaluation begins.
 9. The AI evaluator scores the drawings.
-10. Show the round scores and updated cumulative leaderboard.
+10. Show the round scores and updated cumulative leaderboard for 5 seconds
+    before advancing to the next round's countdown (or Sudden Death /
+    match completion).
 The canvas becomes read-only after submission or timer expiry.
 5. Drawing canvas and tools
 5.1 Canvas baseline
@@ -244,7 +249,9 @@ breakdown in live matches.
 - Reconnecting within the grace period restores the canvas, timer,
   round and submission state.
 - If a player does not reconnect within the grace period, they
-  forfeit.
+  forfeit; the match transitions to `MATCH_COMPLETED` with the remaining
+  player declared the winner (`INTERRUPTED` is reserved for unrecoverable
+  system failures without a valid winner).
 - No replacement player may join after a match has started.
 - A browser refresh during a match should automatically reconnect the
   player to the ongoing match and restore their state, without a

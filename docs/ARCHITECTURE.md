@@ -229,11 +229,12 @@ MATCH_COMPLETED
 - Only valid transitions are accepted.
 - Only the two authorized players may perform gameplay actions.
 - A player can submit at most once per round.
-- A submission after the round has ended is rejected.
-- The server owns the timer; client clocks are display-only.
+- A submission after the round has ended (and its 5-second post-expiry finalization window has closed) is rejected.
+- The server owns the countdown, round timer, 5-second post-expiry finalization window, and 5-second `ROUND_RESULT` display duration; client clocks are display-only.
 - Official scores are calculated by the server.
 - Duplicate submissions and duplicate evaluations must be prevented.
 - A tied final score triggers Sudden Death according to the game rules.
+- A disconnect grace-period forfeit ends the match as `MATCH_COMPLETED` with the remaining player as winner; `INTERRUPTED` is reserved for unrecoverable system failures without a valid winner.
 
 ## 8. Socket.IO communication
 
@@ -243,7 +244,7 @@ Use Socket.IO for live events. Event names below are proposed V1 names and shoul
 |---|---|---|
 | Room | `room:create`, `room:join`, `room:leave` | `room:created`, `room:joined`, `room:updated` |
 | Lobby | `player:ready` | `player:updated` |
-| Game | `game:start` | `game:countdown`, `game:started`, `round:ended` |
+| Game | `game:start` | `game:countdown`, `game:started`, `round:ended`, `round:reveal` |
 | Drawing | `drawing:operation`, `drawing:sync` | `drawing:operation`, `drawing:snapshot` |
 | Submission | `round:submit` | `round:submitted` |
 | Results | — | `round:result`, `match:result` |
@@ -262,8 +263,8 @@ Every event must be authenticated, schema-validated, rate-limited where appropri
 4. Server assigns an authoritative monotonic sequence number and stores each accepted operation in the sender's **private per-player drawing stream** keyed by `(roomId, roundId, guestId)`.
 5. **No opponent broadcast during active rounds:** Accepting and storing an operation only updates the sender's private stream (and may acknowledge/sync to the sender's own session). Opponent drawing operations must **never** be relayed to the opponent during `ROUND_ACTIVE` or `SUDDEN_DEATH`.
 6. Maintain operation sequence numbers and periodic server-side snapshots for recovery (M3.6).
-7. At submission, flush pending operations for up to the configured limit, then submit the latest available local drawing as specified by the game rules.
-8. **Reveal only after both submissions are secured:** Both players' drawings are delivered to each other simultaneously only when the round transitions to the reveal/evaluation stage.
+7. At timer expiry, the server enters a 5-second post-expiry finalization window while the client locks the canvas and flushes pending operations or submits the latest local drawing directly.
+8. **Reveal only after both submissions are secured:** Both players' secured drawing references/operations are delivered simultaneously via `round:reveal` only after both submissions are secured, before AI evaluation begins. Raw image binaries are not broadcast over Socket.IO; only canonical drawing operations or signed/authorized artifact references are exposed.
 
 Use normalized coordinates between `0` and `1` so drawing operations can be replayed at different canvas sizes.
 
