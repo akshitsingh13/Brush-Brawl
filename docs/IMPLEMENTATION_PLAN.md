@@ -513,8 +513,8 @@ Milestones can overlap where dependencies permit, but do not skip their exit con
 - [x] If both submit early, move to reveal/evaluation immediately *(M4.5 transitions to `EVALUATING` and emits `round:ended`; M4.6 reveal deferred)*.
 - [x] On timer expiry, automatically submit any unsubmitted drawing *(M4.5 5-second post-expiry finalization window complete)*.
 - [x] Reveal both drawings simultaneously after both drawings are secured *(M4.6 `round:reveal` + authorized artifact retrieval + M5 handoff boundary complete)*.
-- [ ] Implement cumulative score tracking.
-- [ ] Implement Sudden Death until one player scores higher in a Sudden Death round.
+- [x] Implement cumulative score tracking *(M4.7 `MatchResultService` + `ROUND_RESULT` + durable `Evaluation` idempotency complete)*.
+- [x] Implement Sudden Death until one player scores higher in a Sudden Death round *(M4.8 `MatchProgressionService` 5s result timer, next-round countdown, Sudden Death, and `MATCH_COMPLETED` complete)*.
 - [ ] Implement 30-second disconnect grace period during a match; timer continues.
 - [ ] Implement forfeit after grace-period expiry.
 - [ ] Implement browser refresh reconnection without resetting timer or losing a submitted drawing.

@@ -416,9 +416,15 @@ export const roundResultPayloadSchema = z.object({
   targetWord: z.string().trim().min(1),
   results: z.array(playerRoundScoreSchema).min(1).max(MAX_PLAYERS_PER_ROOM),
   nextMatchStatus: matchStatusSchema,
+  evaluatedAt: z.iso.datetime().optional(),
 });
 
 export type RoundResultPayload = z.infer<typeof roundResultPayloadSchema>;
+
+export const roundResultParamsSchema = z.object({
+  roomId: nonEmptyIdSchema,
+  roundId: nonEmptyIdSchema,
+});
 
 export const matchResultPlayerSchema = z.object({
   guestId: nonEmptyIdSchema,
@@ -433,10 +439,17 @@ export const matchResultPayloadSchema = z.object({
   status: z.enum(['MATCH_COMPLETED', 'INTERRUPTED']),
   winnerGuestId: nonEmptyIdSchema.nullable(),
   players: z.array(matchResultPlayerSchema).min(1).max(MAX_PLAYERS_PER_ROOM),
+  regularRoundsCompleted: z.number().int().min(0).optional(),
+  suddenDeathRoundsPlayed: z.number().int().min(0).optional(),
   completedAt: z.iso.datetime(),
 });
 
 export type MatchResultPayload = z.infer<typeof matchResultPayloadSchema>;
+
+export const matchResultParamsSchema = z.object({
+  roomId: nonEmptyIdSchema,
+  matchId: nonEmptyIdSchema,
+});
 
 // --- In-round preset message contracts ---
 

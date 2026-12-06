@@ -21,12 +21,16 @@ import {
   kickPlayerRequestSchema,
   kickPlayerResponseSchema,
   leaveRoomResponseSchema,
+  matchResultParamsSchema,
+  matchResultPayloadSchema,
   rejectJoinRequestResponseSchema,
   requestHostTransferBodySchema,
   revealedDrawingArtifactParamsSchema,
   revealedDrawingArtifactResponseSchema,
   roomIdParamsSchema,
   roomResponseSchema,
+  roundResultParamsSchema,
+  roundResultPayloadSchema,
   roundRevealParamsSchema,
   roundRevealPayloadSchema,
   sendChatMessageRequestSchema,
@@ -46,6 +50,7 @@ import {
   type KickPlayerResponse,
   type LeaveRoomResponse,
   type LobbyChatMessage,
+  type MatchResultPayload,
   type PendingHostTransfer,
   type PendingJoinRequest,
   type RejectJoinRequestResponse,
@@ -53,6 +58,7 @@ import {
   type RevealedDrawingArtifactResponse,
   type RoomSettings,
   type RoomState,
+  type RoundResultPayload,
   type RoundRevealPayload,
   type ValidationIssue,
 } from '@draw-battle/shared';
@@ -532,4 +538,50 @@ export async function fetchRevealedArtifact(
         `Failed to fetch revealed drawing artifact (status ${status})`,
     },
   );
+}
+
+const roundResultHttpResponseSchema = z.object({
+  result: roundResultPayloadSchema.nullable(),
+});
+
+/**
+ * Retrieves persisted round result for an authorized room participant on reconnect.
+ */
+export async function fetchRoundResult(
+  roomId: string,
+  roundId: string,
+): Promise<RoundResultPayload | null> {
+  const params = roundResultParamsSchema.parse({ roomId, roundId });
+  const response = await requestJson(
+    `/api/rooms/${encodeURIComponent(params.roomId)}/rounds/${encodeURIComponent(params.roundId)}/result`,
+    {
+      schema: roundResultHttpResponseSchema,
+      fallbackError: (status) =>
+        `Failed to fetch round result (status ${status})`,
+    },
+  );
+  return response.result;
+}
+
+const matchResultHttpResponseSchema = z.object({
+  result: matchResultPayloadSchema.nullable(),
+});
+
+/**
+ * Retrieves persisted match completion result for an authorized participant on reconnect.
+ */
+export async function fetchMatchResult(
+  roomId: string,
+  matchId: string,
+): Promise<MatchResultPayload | null> {
+  const params = matchResultParamsSchema.parse({ roomId, matchId });
+  const response = await requestJson(
+    `/api/rooms/${encodeURIComponent(params.roomId)}/matches/${encodeURIComponent(params.matchId)}/result`,
+    {
+      schema: matchResultHttpResponseSchema,
+      fallbackError: (status) =>
+        `Failed to fetch match result (status ${status})`,
+    },
+  );
+  return response.result;
 }

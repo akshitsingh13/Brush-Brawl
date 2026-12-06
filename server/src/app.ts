@@ -9,6 +9,14 @@ import { errorHandler } from './middleware/errorHandler.js';
 import { createGuestRouter } from './modules/guest/guest.routes.js';
 import type { GuestPrismaClient } from './modules/guest/guest.service.js';
 import type {
+  MatchProgressionPrismaClient,
+  MatchProgressionService,
+} from './modules/match/matchProgression.service.js';
+import type {
+  MatchResultPrismaClient,
+  MatchResultService,
+} from './modules/match/matchResult.service.js';
+import type {
   MatchRevealPrismaClient,
   MatchRevealService,
 } from './modules/match/matchReveal.service.js';
@@ -30,12 +38,16 @@ export interface CreateAppOptions {
   prisma?: GuestPrismaClient &
     Partial<RoomsPrismaClient> &
     Partial<ReportsPrismaClient> &
-    Partial<MatchRevealPrismaClient>;
+    Partial<MatchRevealPrismaClient> &
+    Partial<MatchResultPrismaClient> &
+    Partial<MatchProgressionPrismaClient>;
   joinRequestStore?: JoinRequestStore;
   hostTransferStore?: HostTransferStore;
   lobbyChatStore?: LobbyChatStore;
   lifecycleManager?: RoomLifecycleManager;
   matchRevealService?: MatchRevealService;
+  matchResultService?: MatchResultService;
+  matchProgressionService?: MatchProgressionService;
   submissionArtifactStore?: SubmissionArtifactStore;
   getSocketServer?: () => TypedSocketServer | undefined;
 }
@@ -103,6 +115,8 @@ export function createApp(options: CreateAppOptions = {}): Express {
       lobbyChatStore: options.lobbyChatStore,
       lifecycleManager: options.lifecycleManager,
       matchRevealService: options.matchRevealService,
+      matchResultService: options.matchResultService,
+      matchProgressionService: options.matchProgressionService,
       submissionArtifactStore: options.submissionArtifactStore,
       getSocketServer: options.getSocketServer,
     }),

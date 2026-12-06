@@ -109,6 +109,10 @@ import {
   type MatchSubmissionService,
 } from '../match/matchSubmission.service.js';
 import {
+  defaultMatchProgressionService,
+  type MatchProgressionService,
+} from '../match/matchProgression.service.js';
+import {
   defaultMatchRevealService,
   type MatchRevealService,
 } from '../match/matchReveal.service.js';
@@ -164,6 +168,7 @@ export interface RoomMutationDeps {
   matchTimerService?: MatchTimerService;
   matchSubmissionService?: MatchSubmissionService;
   matchRevealService?: MatchRevealService;
+  matchProgressionService?: MatchProgressionService;
   submissionArtifactStore?: SubmissionArtifactStore;
   lifecycleManager?: RoomLifecycleManager;
   assertActiveSocket?: () => void;
@@ -720,6 +725,8 @@ export async function leaveRoom(
     deps.matchSubmissionService ?? defaultMatchSubmissionService;
   const matchRevealService =
     deps.matchRevealService ?? defaultMatchRevealService;
+  const matchProgressionService =
+    deps.matchProgressionService ?? defaultMatchProgressionService;
   const submissionArtifactStore =
     deps.submissionArtifactStore ?? defaultSubmissionArtifactStore;
   const lifecycleManager = deps.lifecycleManager ?? defaultRoomLifecycleManager;
@@ -904,6 +911,7 @@ export async function leaveRoom(
     matchTimerService.clearRoom(roomId);
     matchSubmissionService.clearRoom(roomId);
     matchRevealService.clearRoom(roomId);
+    matchProgressionService.clearRoom(roomId);
     submissionArtifactStore.clearRoom?.(roomId);
     joinRequestStore.cancelRequestsByRoom(roomId);
     lobbyChatStore.clearRoom(roomId);

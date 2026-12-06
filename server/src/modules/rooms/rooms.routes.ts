@@ -16,12 +16,14 @@ import {
   kickPlayerRequestSchema,
   kickPlayerResponseSchema,
   leaveRoomResponseSchema,
+  matchResultParamsSchema,
   rejectJoinRequestResponseSchema,
   requestHostTransferBodySchema,
   revealedDrawingArtifactParamsSchema,
   revealedDrawingArtifactResponseSchema,
   roomIdParamsSchema,
   roomResponseSchema,
+  roundResultParamsSchema,
   roundRevealParamsSchema,
   sendChatMessageRequestSchema,
   setPlayerReadyRequestSchema,
@@ -35,6 +37,16 @@ import {
 } from '../../middleware/requireGuestAuth.js';
 import type { TypedSocketServer } from '../../sockets/channels.js';
 import type { GuestPrismaClient } from '../guest/guest.service.js';
+import {
+  defaultMatchProgressionService,
+  type MatchProgressionPrismaClient,
+  type MatchProgressionService,
+} from '../match/matchProgression.service.js';
+import {
+  defaultMatchResultService,
+  type MatchResultPrismaClient,
+  type MatchResultService,
+} from '../match/matchResult.service.js';
 import {
   defaultMatchRevealService,
   type MatchRevealPrismaClient,
@@ -76,12 +88,16 @@ export interface RoomsRouterOptions {
     Partial<RoomsCreatePrismaClient> &
     Partial<RoomsPrismaClient> &
     Partial<ReportsPrismaClient> &
-    Partial<MatchRevealPrismaClient>;
+    Partial<MatchRevealPrismaClient> &
+    Partial<MatchResultPrismaClient> &
+    Partial<MatchProgressionPrismaClient>;
   joinRequestStore?: JoinRequestStore;
   hostTransferStore?: HostTransferStore;
   lobbyChatStore?: LobbyChatStore;
   lifecycleManager?: RoomLifecycleManager;
   matchRevealService?: MatchRevealService;
+  matchResultService?: MatchResultService;
+  matchProgressionService?: MatchProgressionService;
   submissionArtifactStore?: SubmissionArtifactStore;
   getSocketServer?: () => TypedSocketServer | undefined;
 }
@@ -411,6 +427,10 @@ export function createRoomsRouter(options: RoomsRouterOptions): Router {
 
   const matchRevealService =
     options.matchRevealService ?? defaultMatchRevealService;
+  const matchResultService =
+    options.matchResultService ?? defaultMatchResultService;
+  const matchProgressionService =
+    options.matchProgressionService ?? defaultMatchProgressionService;
 
   router.get(
     '/:roomId/rounds/:roundId/reveal',
@@ -450,6 +470,42 @@ export function createRoomsRouter(options: RoomsRouterOptions): Router {
       res
         .status(200)
         .json(revealedDrawingArtifactResponseSchema.parse(artifact));
+    },
+  );
+
+  router.get(
+    '/:roomId/rounds/:roundId/result',
+    requireGuestAuth,
+    async (req: Request, res: Response) => {
+      const guest = getAuthenticatedGuest(req);
+      const { roomId, roundId } = roundResultParamsSchema.parse(req.params);
+      const result = await matchResultService.getRoundResult(
+        guest,
+        roomId,
+        roundId,
+        {
+          prisma: options.prisma as MatchResultPrismaClient | undefined,
+        },
+      );
+      res.status(200).json({ result });
+    },
+  );
+
+  router.get(
+    '/:roomId/matches/:matchId/result',
+    requireGuestAuth,
+    async (req: Request, res: Response) => {
+      const guest = getAuthenticatedGuest(req);
+      const { roomId, matchId } = matchResultParamsSchema.parse(req.params);
+      const result = await matchProgressionService.getMatchResult(
+        guest,
+        roomId,
+        matchId,
+        {
+          prisma: options.prisma as MatchProgressionPrismaClient | undefined,
+        },
+      );
+      res.status(200).json({ result });
     },
   );
 

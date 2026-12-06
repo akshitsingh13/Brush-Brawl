@@ -244,52 +244,159 @@ export class MatchCountdownService {
         };
       });
 
-      const countdownStartedAt = deps.now ? deps.now() : new Date();
-      const endsAtMs = countdownStartedAt.getTime() + COUNTDOWN_DURATION_MS;
-      const endsAtIso = new Date(endsAtMs).toISOString();
-      const generation = (this.generationByRoom.get(roomId) ?? 0) + 1;
-      this.generationByRoom.set(roomId, generation);
-      const token = randomUUID();
+      return this.scheduleCommittedCountdown(roomId, matchId, roomState, deps);
+    });
+  }
 
-      const timer = setTimeout(() => {
-        void this.completeCountdown(roomId, token, deps);
-      }, COUNTDOWN_DURATION_MS);
-      timer.unref?.();
+  /**
+   * Starts a synchronized 5-second countdown for the next regular or Sudden
+   * Death round after a round result display period.
+   */
+  async startRoundCountdown(
+    params: { readonly roomId: string; readonly matchId: string },
+    deps: MatchCountdownDeps = {},
+  ): Promise<StartCountdownResult> {
+    const { roomId } = roomIdParamsSchema.parse({ roomId: params.roomId });
+    const prisma = deps.prisma ?? getPrismaClient();
+    const lifecycleManager =
+      deps.lifecycleManager ?? defaultRoomLifecycleManager;
 
-      this.activeCountdowns.set(roomId, {
-        roomId,
-        matchId,
-        token,
-        generation,
-        endsAtMs,
-        timer,
-      });
-
-      const countdownPayload = gameCountdownPayloadSchema.parse({
-        roomId,
-        matchId,
-        secondsRemaining: COUNTDOWN_SECONDS,
-        endsAt: endsAtIso,
-        cancelled: false,
-      });
-
-      if (deps.io) {
-        deps.io
-          .to(roomChannel(roomId))
-          .emit(
-            SOCKET_EVENTS.ROOM_UPDATED,
-            roomUpdatedPayloadSchema.parse({ room: roomState }),
-          );
-        deps.io
-          .to(roomChannel(roomId))
-          .emit(SOCKET_EVENTS.GAME_COUNTDOWN, countdownPayload);
+    return this.runWithRoomLock(roomId, async () => {
+      if (this.isShuttingDown) {
+        throw new AppError(
+          409,
+          'CONFLICT',
+          'Server is shutting down; cannot start round countdown.',
+        );
       }
 
-      return {
-        room: roomState,
-        countdown: countdownPayload,
-      };
+      const existingEntry = this.activeCountdowns.get(roomId);
+      if (existingEntry) {
+        clearTimeout(existingEntry.timer);
+        this.activeCountdowns.delete(roomId);
+      }
+
+      const { matchId, roomState } = await prisma.$transaction(async (tx) => {
+        const txNow = deps.now ? deps.now() : new Date();
+        await lockRoomForUpdate(tx, roomId);
+
+        const txRoom = await tx.room.findUnique({
+          where: { id: roomId },
+          include: ACTIVE_MEMBERSHIPS_INCLUDE,
+        });
+        if (!txRoom || txRoom.closedAt !== null) {
+          throw new AppError(404, 'NOT_FOUND', 'Room not found.');
+        }
+        if (
+          txRoom.status !== 'ROUND_RESULT' &&
+          txRoom.status !== 'SUDDEN_DEATH'
+        ) {
+          throw new AppError(
+            409,
+            'CONFLICT',
+            `Cannot start next round countdown from room state ${txRoom.status}.`,
+          );
+        }
+        if (txRoom.memberships.length !== 2) {
+          throw new AppError(
+            409,
+            'CONFLICT',
+            'Exactly two active players are required to continue the match.',
+          );
+        }
+
+        const txMatch = await tx.match.findFirst({
+          where: { id: params.matchId, roomId },
+        });
+        if (
+          !txMatch ||
+          (txMatch.status !== 'ROUND_RESULT' &&
+            txMatch.status !== 'SUDDEN_DEATH')
+        ) {
+          throw new AppError(
+            409,
+            'CONFLICT',
+            `Cannot start next round countdown from match state ${txMatch?.status ?? 'missing'}.`,
+          );
+        }
+
+        await tx.match.update({
+          where: { id: txMatch.id },
+          data: { status: 'COUNTDOWN' },
+        });
+
+        const updatedRoom = await tx.room.update({
+          where: { id: roomId },
+          data: {
+            status: 'COUNTDOWN',
+            lastActivityAt: txNow,
+          },
+          include: ACTIVE_MEMBERSHIPS_INCLUDE,
+        });
+
+        return {
+          matchId: txMatch.id,
+          roomState: mapRoomToState(updatedRoom, (id) =>
+            lifecycleManager.getConnectionStatus(id),
+          ),
+        };
+      });
+
+      return this.scheduleCommittedCountdown(roomId, matchId, roomState, deps);
     });
+  }
+
+  private scheduleCommittedCountdown(
+    roomId: string,
+    matchId: string,
+    roomState: RoomState,
+    deps: MatchCountdownDeps,
+  ): StartCountdownResult {
+    const countdownStartedAt = deps.now ? deps.now() : new Date();
+    const endsAtMs = countdownStartedAt.getTime() + COUNTDOWN_DURATION_MS;
+    const endsAtIso = new Date(endsAtMs).toISOString();
+    const generation = (this.generationByRoom.get(roomId) ?? 0) + 1;
+    this.generationByRoom.set(roomId, generation);
+    const token = randomUUID();
+
+    const timer = setTimeout(() => {
+      void this.completeCountdown(roomId, token, deps);
+    }, COUNTDOWN_DURATION_MS);
+    timer.unref?.();
+
+    this.activeCountdowns.set(roomId, {
+      roomId,
+      matchId,
+      token,
+      generation,
+      endsAtMs,
+      timer,
+    });
+
+    const countdownPayload = gameCountdownPayloadSchema.parse({
+      roomId,
+      matchId,
+      secondsRemaining: COUNTDOWN_SECONDS,
+      endsAt: endsAtIso,
+      cancelled: false,
+    });
+
+    if (deps.io) {
+      deps.io
+        .to(roomChannel(roomId))
+        .emit(
+          SOCKET_EVENTS.ROOM_UPDATED,
+          roomUpdatedPayloadSchema.parse({ room: roomState }),
+        );
+      deps.io
+        .to(roomChannel(roomId))
+        .emit(SOCKET_EVENTS.GAME_COUNTDOWN, countdownPayload);
+    }
+
+    return {
+      room: roomState,
+      countdown: countdownPayload,
+    };
   }
 
   /**

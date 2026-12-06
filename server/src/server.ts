@@ -7,6 +7,8 @@ import { defaultJoinRequestStore } from './modules/rooms/joinRequests.store.js';
 import { defaultLobbyChatStore } from './modules/rooms/lobbyChat.store.js';
 import { defaultDrawingStreamService } from './modules/drawing/drawingStream.service.js';
 import { defaultMatchCountdownService } from './modules/match/matchCountdown.service.js';
+import { defaultMatchProgressionService } from './modules/match/matchProgression.service.js';
+import { defaultMatchResultService } from './modules/match/matchResult.service.js';
 import { defaultMatchRevealService } from './modules/match/matchReveal.service.js';
 import { defaultMatchRoundSetupService } from './modules/match/matchRoundSetup.service.js';
 import {
@@ -38,6 +40,8 @@ const app = createApp({
   clientOrigin: env.CLIENT_ORIGIN,
   isProduction: env.NODE_ENV === 'production',
   matchRevealService: defaultMatchRevealService,
+  matchResultService: defaultMatchResultService,
+  matchProgressionService: defaultMatchProgressionService,
   submissionArtifactStore: defaultSubmissionArtifactStore,
   getSocketServer: () => ioRef.current,
 });
@@ -109,6 +113,7 @@ function shutdown(signal: NodeJS.Signals): void {
       defaultMatchTimerService.shutdown();
       defaultMatchSubmissionService.shutdown();
       defaultMatchRevealService.shutdown();
+      defaultMatchProgressionService.shutdown();
       defaultSubmissionArtifactStore.clearAll();
       defaultRoomLifecycleManager.clearAll();
       defaultJoinRequestStore.clearAll();

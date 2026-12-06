@@ -1,6 +1,8 @@
 import type {
+  PlayerRoundScore,
   PlayerState,
   RevealedDrawingArtifactResponse,
+  RoundResultPayload,
 } from '@draw-battle/shared';
 import { useEffect, useRef } from 'react';
 import { CanvasSurface } from '../canvas/CanvasSurface';
@@ -12,6 +14,9 @@ interface RevealedCanvasCardProps {
   readonly isSelf: boolean;
   readonly isBlank: boolean;
   readonly artifact: RevealedDrawingArtifactResponse | undefined;
+  readonly score?: PlayerRoundScore;
+  readonly isRoundLeader?: boolean;
+  readonly isRoundTie?: boolean;
 }
 
 function RevealedCanvasCard({
@@ -19,6 +24,9 @@ function RevealedCanvasCard({
   isSelf,
   isBlank,
   artifact,
+  score,
+  isRoundLeader,
+  isRoundTie,
 }: RevealedCanvasCardProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -44,11 +52,29 @@ function RevealedCanvasCard({
         <span className="truncate font-bold text-[var(--db-ink,#242238)]">
           {playerName}
         </span>
-        {isSelf ? (
-          <span className="rounded-full bg-[var(--db-accent-soft,#EEF2FF)] px-2.5 py-0.5 text-xs font-semibold text-[var(--db-accent,#4F46E5)]">
-            You
-          </span>
-        ) : null}
+        <div className="flex items-center gap-1.5">
+          {isRoundLeader ? (
+            <span
+              className="rounded-full bg-[#DCFCE7] px-2.5 py-0.5 text-xs font-semibold text-[#166534]"
+              data-testid="round-leader-badge"
+            >
+              Round Leader
+            </span>
+          ) : null}
+          {isRoundTie ? (
+            <span
+              className="rounded-full bg-[#FEF3C7] px-2.5 py-0.5 text-xs font-semibold text-[#92400E]"
+              data-testid="round-tie-badge"
+            >
+              Round Tie
+            </span>
+          ) : null}
+          {isSelf ? (
+            <span className="rounded-full bg-[var(--db-accent-soft,#EEF2FF)] px-2.5 py-0.5 text-xs font-semibold text-[var(--db-accent,#4F46E5)]">
+              You
+            </span>
+          ) : null}
+        </div>
       </header>
 
       <div className="relative aspect-[4/3] w-full overflow-hidden rounded-xl border border-[var(--db-border,#E5E7EB)] bg-[#FFFFFF]">
@@ -67,6 +93,20 @@ function RevealedCanvasCard({
           />
         )}
       </div>
+
+      {score ? (
+        <div
+          className="flex items-center justify-between rounded-xl bg-[var(--db-paper,#FFFDF7)] px-3 py-2 text-sm"
+          data-testid="round-score-summary"
+        >
+          <span className="font-bold text-[var(--db-ink,#242238)]">
+            Round: {score.roundScore} / 100
+          </span>
+          <span className="font-semibold text-[var(--db-ink-muted,#6B7280)]">
+            Total: {score.cumulativeScore}
+          </span>
+        </div>
+      ) : null}
     </article>
   );
 }
@@ -75,16 +115,18 @@ export interface RoundRevealPanelProps {
   readonly state: RoundRevealState;
   readonly players: ReadonlyArray<PlayerState>;
   readonly currentGuestId: string;
+  readonly roundResult?: RoundResultPayload | null;
 }
 
 /**
- * Simultaneous read-only reveal view for both players' secured drawings.
- * Never renders a partial reveal while loading or if artifact retrieval fails.
+ * Simultaneous read-only reveal view for both players' secured drawings,
+ * optionally displaying authoritative round and cumulative scores once evaluated.
  */
 export function RoundRevealPanel({
   state,
   players,
   currentGuestId,
+  roundResult,
 }: RoundRevealPanelProps) {
   const { status, reveal, artifactsBySubmissionId, error } = state;
   if (status === 'idle' || !reveal) {
@@ -114,7 +156,7 @@ export function RoundRevealPanel({
           </h2>
         </div>
         <span className="rounded-full border border-[var(--db-border-strong,#242238)] bg-[var(--db-surface,#FFFFFF)] px-3 py-1 text-xs font-semibold text-[var(--db-ink,#242238)]">
-          The Art Master is judging
+          {roundResult ? 'Round Complete' : 'The Art Master is judging'}
         </span>
       </div>
 
@@ -150,6 +192,20 @@ export function RoundRevealPanel({
           {reveal.drawings.map((entry) => {
             const playerName =
               playerNameById.get(entry.guestId) ?? entry.guestId;
+            const score = roundResult?.results.find(
+              (r) => r.guestId === entry.guestId,
+            );
+            const otherScore = roundResult?.results.find(
+              (r) => r.guestId !== entry.guestId,
+            );
+            const isRoundLeader =
+              score !== undefined &&
+              otherScore !== undefined &&
+              score.roundScore > otherScore.roundScore;
+            const isRoundTie =
+              score !== undefined &&
+              otherScore !== undefined &&
+              score.roundScore === otherScore.roundScore;
             return (
               <RevealedCanvasCard
                 key={entry.submissionId}
@@ -157,6 +213,9 @@ export function RoundRevealPanel({
                 isSelf={entry.guestId === currentGuestId}
                 isBlank={entry.isBlank}
                 artifact={artifactsBySubmissionId[entry.submissionId]}
+                score={score}
+                isRoundLeader={isRoundLeader}
+                isRoundTie={isRoundTie}
               />
             );
           })}

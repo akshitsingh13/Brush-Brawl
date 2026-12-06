@@ -49,9 +49,33 @@ export {
   type DrawingWorkspaceProps,
 } from './components/DrawingWorkspace';
 export {
+  MatchCompletionCard,
+  type MatchCompletionCardProps,
+} from './components/MatchCompletionCard';
+export {
   RoundRevealPanel,
   type RoundRevealPanelProps,
 } from './components/RoundRevealPanel';
+export {
+  bindMatchProgressionListeners,
+  INITIAL_MATCH_PROGRESSION_STATE,
+  MatchProgressionCoordinator,
+  useMatchProgression,
+  type MatchProgressionPhase,
+  type MatchProgressionState,
+  type MatchProgressionTransport,
+  type UseMatchProgressionOptions,
+} from './hooks/useMatchProgression';
+export {
+  bindRoundResultListener,
+  INITIAL_ROUND_RESULT_STATE,
+  RoundResultCoordinator,
+  useRoundResult,
+  type RoundResultState,
+  type RoundResultStatus,
+  type RoundResultTransport,
+  type UseRoundResultOptions,
+} from './hooks/useRoundResult';
 export {
   bindRoundRevealListener,
   INITIAL_ROUND_REVEAL_STATE,
