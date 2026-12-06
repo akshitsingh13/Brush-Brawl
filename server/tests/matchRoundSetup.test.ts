@@ -19,6 +19,7 @@ import {
   MatchCountdownService,
 } from '../dist/modules/match/matchCountdown.service.js';
 import { MatchRoundSetupService } from '../dist/modules/match/matchRoundSetup.service.js';
+import { MatchTimerService } from '../dist/modules/match/matchTimer.service.js';
 import { APPROVED_WORD_POOLS } from '../dist/modules/match/wordPool.js';
 import { createSocketServer } from '../dist/sockets/index.js';
 import type { TypedSocketServer } from '../dist/sockets/channels.js';
@@ -286,6 +287,14 @@ function createInMemoryRoundSetupDb() {
           .sort((a, b) => a.roundNumber - b.roundNumber)
           .map((r) => ({ ...r })),
       ),
+      findFirst: vi.fn(
+        async ({ where }: { where: { id?: string; matchId?: string } }) =>
+          Array.from(rounds.values()).find(
+            (r) =>
+              (where.id === undefined || r.id === where.id) &&
+              (where.matchId === undefined || r.matchId === where.matchId),
+          ) ?? null,
+      ),
       create: vi.fn(
         async ({
           data,
@@ -401,6 +410,7 @@ describe('M4.3 MatchRoundSetupService & countdown integration', () => {
   let db: ReturnType<typeof createInMemoryRoundSetupDb>;
   let countdownService: MatchCountdownService;
   let roundSetupService: MatchRoundSetupService;
+  let matchTimerService: MatchTimerService;
   let httpServer: HttpServer;
   let io: TypedSocketServer;
   let baseUrl: string;
@@ -410,6 +420,7 @@ describe('M4.3 MatchRoundSetupService & countdown integration', () => {
     db = createInMemoryRoundSetupDb();
     countdownService = new MatchCountdownService();
     roundSetupService = new MatchRoundSetupService();
+    matchTimerService = new MatchTimerService();
     httpServer = createServer();
     io = createSocketServer(httpServer, {
       prisma: db.prisma as never,
@@ -417,6 +428,7 @@ describe('M4.3 MatchRoundSetupService & countdown integration', () => {
       onCountdownCompleted: (ctx) =>
         roundSetupService.setupNextRound(ctx, {
           prisma: db.prisma as never,
+          matchTimerService,
           io,
           random: () => 0,
         }) as unknown as Promise<void>,
@@ -431,6 +443,7 @@ describe('M4.3 MatchRoundSetupService & countdown integration', () => {
   afterEach(async () => {
     vi.useRealTimers();
     countdownService.shutdown();
+    matchTimerService.shutdown();
     for (const sock of openSockets) {
       sock.disconnect();
     }

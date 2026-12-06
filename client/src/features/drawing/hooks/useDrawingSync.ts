@@ -1,7 +1,10 @@
 import {
   SOCKET_EVENTS,
+  type DrawingOperation,
   type DrawingSyncPayload,
   type DrawingSyncResponse,
+  type RoundEndedPayload,
+  type RoundSubmittedPayload,
   type SocketAck,
 } from '@draw-battle/shared';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -50,6 +53,10 @@ export interface UseDrawingSyncResult extends DrawingSyncState {
   readonly replaced: boolean;
   flush: () => boolean;
   markLocked: () => void;
+  submitDrawing: (params?: {
+    isBlank?: boolean;
+    operations?: DrawingOperation[];
+  }) => Promise<RoundSubmittedPayload>;
   recover: () => Promise<DrawingRecoveryResult>;
   handleReconnectRoomSynced: (
     syncedRoomId: string,
@@ -262,6 +269,49 @@ export function bindDrawingSyncLifecycle(
  *   cleanup unsubscribes its listeners and detaches the engine without stopping
  *   or destroying externally owned resources.
  */
+export function bindRoundSubmissionListeners(params: {
+  socket: DrawingSyncSocket;
+  controller: DrawingSyncController;
+  engine: DrawingEngine | null;
+  guestId?: string | null;
+  roomId: string;
+  roundId: string;
+}): () => void {
+  const { socket, controller, engine, guestId, roomId, roundId } = params;
+  if (!socket.on || !socket.off) {
+    return () => {};
+  }
+
+  const handleRoundSubmitted = (payload: RoundSubmittedPayload) => {
+    if (payload.roomId !== roomId || payload.roundId !== roundId) {
+      return;
+    }
+    if (guestId && payload.guestId === guestId) {
+      engine?.setReadOnly(true);
+      controller.markLocked();
+    }
+  };
+
+  const handleRoundEnded = (payload: RoundEndedPayload) => {
+    if (payload.roomId !== roomId || payload.roundId !== roundId) {
+      return;
+    }
+    const wasAlreadyLocked = controller.getState().status === 'locked';
+    engine?.setReadOnly(true);
+    controller.markLocked();
+    if (payload.reason === 'timer_expired' && !wasAlreadyLocked) {
+      void controller.submitRound({ engine }).catch(() => undefined);
+    }
+  };
+
+  socket.on(SOCKET_EVENTS.ROUND_SUBMITTED, handleRoundSubmitted);
+  socket.on(SOCKET_EVENTS.ROUND_ENDED, handleRoundEnded);
+  return () => {
+    socket.off?.(SOCKET_EVENTS.ROUND_SUBMITTED, handleRoundSubmitted);
+    socket.off?.(SOCKET_EVENTS.ROUND_ENDED, handleRoundEnded);
+  };
+}
+
 export function useDrawingSync(
   options: UseDrawingSyncOptions,
 ): UseDrawingSyncResult {
@@ -368,6 +418,7 @@ export function useDrawingSync(
   }, [activeController, socket]);
 
   useEffect(() => {
+    engine?.setReadOnly(false);
     activeController.setRoundContext(
       roomId && roundId ? { roomId, roundId } : null,
     );
@@ -386,7 +437,21 @@ export function useDrawingSync(
         currentCoordinator.cancel('scope_changed', 'Drawing scope changed.');
       }
     }
-  }, [activeController, guestId, roomId, roundId]);
+  }, [activeController, engine, guestId, roomId, roundId]);
+
+  useEffect(() => {
+    if (!socket || !roomId || !roundId) {
+      return;
+    }
+    return bindRoundSubmissionListeners({
+      socket,
+      controller: activeController,
+      engine,
+      guestId,
+      roomId,
+      roundId,
+    });
+  }, [activeController, engine, guestId, roomId, roundId, socket]);
 
   useEffect(() => {
     const cleanup = bindDrawingSyncLifecycle({
@@ -423,9 +488,17 @@ export function useDrawingSync(
   }, []);
 
   const flush = useCallback(() => activeController.flush(), [activeController]);
-  const markLocked = useCallback(
-    () => activeController.markLocked(),
-    [activeController],
+  const markLocked = useCallback(() => {
+    engine?.setReadOnly(true);
+    activeController.markLocked();
+  }, [activeController, engine]);
+  const submitDrawing = useCallback(
+    (params?: { isBlank?: boolean; operations?: DrawingOperation[] }) =>
+      activeController.submitRound({
+        ...params,
+        engine,
+      }),
+    [activeController, engine],
   );
   const recover = useCallback(() => bridgeRef.current!.recover(), []);
   const handleReconnectRoomSynced = useCallback(
@@ -451,6 +524,7 @@ export function useDrawingSync(
     replaced,
     flush,
     markLocked,
+    submitDrawing,
     recover,
     handleReconnectRoomSynced,
     handleSessionReplaced,

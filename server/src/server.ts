@@ -5,8 +5,12 @@ import { disconnectPrisma } from './database/prisma.js';
 import { defaultHostTransferStore } from './modules/rooms/hostTransfer.store.js';
 import { defaultJoinRequestStore } from './modules/rooms/joinRequests.store.js';
 import { defaultLobbyChatStore } from './modules/rooms/lobbyChat.store.js';
+import { defaultDrawingStreamService } from './modules/drawing/drawingStream.service.js';
 import { defaultMatchCountdownService } from './modules/match/matchCountdown.service.js';
 import { defaultMatchRoundSetupService } from './modules/match/matchRoundSetup.service.js';
+import { defaultMatchSubmissionService } from './modules/match/matchSubmission.service.js';
+import { defaultMatchTimerService } from './modules/match/matchTimer.service.js';
+import { defaultSubmissionArtifactStore } from './modules/match/submissionArtifact.store.js';
 import { defaultRoomLifecycleManager } from './modules/rooms/roomLifecycle.manager.js';
 import { createSocketServer, type TypedSocketServer } from './sockets/index.js';
 
@@ -43,6 +47,15 @@ const io = createSocketServer(httpServer, {
     await defaultMatchRoundSetupService.setupNextRound(context, {
       io: ioRef.current,
       lifecycleManager: defaultRoomLifecycleManager,
+      matchTimerService: defaultMatchTimerService,
+      onRoundExpired: (expiredContext) => {
+        defaultMatchSubmissionService.startFinalizationWindow(expiredContext, {
+          io: ioRef.current,
+          drawingStreamService: defaultDrawingStreamService,
+          matchTimerService: defaultMatchTimerService,
+          artifactStore: defaultSubmissionArtifactStore,
+        });
+      },
     });
   },
 });
@@ -73,6 +86,9 @@ function shutdown(signal: NodeJS.Signals): void {
   io.close(() => {
     const finishShutdown = () => {
       defaultMatchCountdownService.shutdown();
+      defaultMatchTimerService.shutdown();
+      defaultMatchSubmissionService.shutdown();
+      defaultSubmissionArtifactStore.clearAll();
       defaultRoomLifecycleManager.clearAll();
       defaultJoinRequestStore.clearAll();
       defaultHostTransferStore.clearAll();

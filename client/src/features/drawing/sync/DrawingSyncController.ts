@@ -6,6 +6,8 @@ import {
   MAX_DRAWING_BATCH_BYTES,
   MAX_DRAWING_BATCH_SIZE,
   MAX_DRAWING_COMMANDS_PER_ROUND,
+  roundSubmitPayloadSchema,
+  roundSubmittedPayloadSchema,
   SOCKET_EVENTS,
   type ApiErrorCode,
   type ClientToServerEvents,
@@ -13,7 +15,9 @@ import {
   type DrawingBatchItem,
   type DrawingBatchPayload,
   type DrawingCommandOperation,
+  type DrawingOperation,
   type NormalizedPoint,
+  type RoundSubmittedPayload,
   type ServerToClientEvents,
   type SocketAck,
 } from '@draw-battle/shared';
@@ -49,7 +53,10 @@ export interface ApplyRestoredSnapshotParams {
 export type DrawingSyncSocket = Pick<
   Socket<ServerToClientEvents, ClientToServerEvents>,
   'connected' | 'emit'
->;
+> &
+  Partial<
+    Pick<Socket<ServerToClientEvents, ClientToServerEvents>, 'on' | 'off'>
+  >;
 
 export interface DrawingSyncControllerOptions {
   socket: DrawingSyncSocket | null;
@@ -1164,6 +1171,82 @@ export class DrawingSyncController {
       this.resetInFlightState(round);
     }
     this.stateListeners.clear();
+  }
+
+  /**
+   * Flushes pending outbox operations if possible and submits the active round
+   * drawing (falling back to latest local engine operations when pending/unsynced).
+   * Locks the controller and optional engine upon server acceptance.
+   */
+  submitRound(params?: {
+    isBlank?: boolean;
+    operations?: DrawingOperation[];
+    engine?: DrawingEngine | null;
+  }): Promise<RoundSubmittedPayload> {
+    const active = this.getActiveRound();
+    if (!active) {
+      return Promise.reject(
+        new Error('Cannot submit drawing without an active round context.'),
+      );
+    }
+    const socket = this.socket;
+    if (!socket || !socket.connected) {
+      return Promise.reject(
+        new Error('Socket is disconnected; cannot submit drawing.'),
+      );
+    }
+
+    const { roomId, roundId } = active;
+    if (active.outbox.length > 0 && !active.locked) {
+      this.flush();
+    }
+
+    const fallbackOps =
+      params?.operations ??
+      (active.outbox.length > 0 && params?.engine
+        ? [...params.engine.getOperations()]
+        : undefined);
+
+    const payload = roundSubmitPayloadSchema.parse({
+      roomId,
+      roundId,
+      ...(params?.isBlank !== undefined ? { isBlank: params.isBlank } : {}),
+      ...(fallbackOps !== undefined ? { operations: fallbackOps } : {}),
+    });
+
+    return new Promise<RoundSubmittedPayload>((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        reject(new Error('Drawing submission timed out.'));
+      }, this.ackTimeoutMs);
+
+      socket.emit(
+        SOCKET_EVENTS.ROUND_SUBMIT,
+        payload,
+        (response: SocketAck<RoundSubmittedPayload>) => {
+          clearTimeout(timeout);
+          if (
+            !response ||
+            typeof response !== 'object' ||
+            typeof response.ok !== 'boolean'
+          ) {
+            reject(new Error('Malformed round:submit acknowledgement.'));
+            return;
+          }
+          if (!response.ok) {
+            reject(
+              new Error(response.error?.message ?? 'Unable to submit drawing.'),
+            );
+            return;
+          }
+          const parsed = roundSubmittedPayloadSchema.parse(response.data);
+          if (this.activeRoomId === roomId && this.activeRoundId === roundId) {
+            this.markLocked();
+            params?.engine?.setReadOnly(true);
+          }
+          resolve(parsed);
+        },
+      );
+    });
   }
 
   /**

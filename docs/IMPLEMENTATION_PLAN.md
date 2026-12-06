@@ -507,11 +507,11 @@ Milestones can overlap where dependencies permit, but do not skip their exit con
 - [x] Implement difficulty-based word selection from predefined pools *(server-side M4.3 complete)*.
 - [ ] Ensure both players receive the same word and it remains visible throughout the round *(server-side M4.3 delivery via `game:started` complete; client UI display deferred)*.
 - [x] Prevent skipping, rerolling or changing the word *(enforced server-side in M4.3)*.
-- [ ] Implement server-controlled round timer (30–300 seconds).
+- [x] Implement server-controlled round timer (30–300 seconds) *(server-side M4.4 complete; client display and M4.5 submission/locking deferred)*.
 - [ ] Implement regular match length of three or five rounds.
-- [ ] Implement early submission and lock the submitting player's canvas.
-- [ ] If both submit early, move to reveal/evaluation immediately.
-- [ ] On timer expiry, automatically submit any unsubmitted drawing.
+- [x] Implement early submission and lock the submitting player's canvas *(M4.5 complete)*.
+- [x] If both submit early, move to reveal/evaluation immediately *(M4.5 transitions to `EVALUATING` and emits `round:ended`; M4.6 reveal deferred)*.
+- [x] On timer expiry, automatically submit any unsubmitted drawing *(M4.5 5-second post-expiry finalization window complete)*.
 - [ ] Reveal both drawings simultaneously after both drawings are secured.
 - [ ] Implement cumulative score tracking.
 - [ ] Implement Sudden Death until one player scores higher in a Sudden Death round.

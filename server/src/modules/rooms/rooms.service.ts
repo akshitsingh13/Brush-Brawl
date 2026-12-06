@@ -100,6 +100,18 @@ import {
   defaultMatchCountdownService,
   type MatchCountdownService,
 } from '../match/matchCountdown.service.js';
+import {
+  defaultMatchTimerService,
+  type MatchTimerService,
+} from '../match/matchTimer.service.js';
+import {
+  defaultMatchSubmissionService,
+  type MatchSubmissionService,
+} from '../match/matchSubmission.service.js';
+import {
+  defaultSubmissionArtifactStore,
+  type SubmissionArtifactStore,
+} from '../match/submissionArtifact.store.js';
 
 export const MAX_ROOM_CODE_ATTEMPTS = 5;
 
@@ -145,6 +157,9 @@ export interface RoomMutationDeps {
   socialRateLimitStore?: SocialRateLimitStore;
   drawingStreamService?: DrawingStreamService;
   matchCountdownService?: MatchCountdownService;
+  matchTimerService?: MatchTimerService;
+  matchSubmissionService?: MatchSubmissionService;
+  submissionArtifactStore?: SubmissionArtifactStore;
   lifecycleManager?: RoomLifecycleManager;
   assertActiveSocket?: () => void;
   now?: () => Date;
@@ -695,6 +710,11 @@ export async function leaveRoom(
     deps.drawingStreamService ?? defaultDrawingStreamService;
   const matchCountdownService =
     deps.matchCountdownService ?? defaultMatchCountdownService;
+  const matchTimerService = deps.matchTimerService ?? defaultMatchTimerService;
+  const matchSubmissionService =
+    deps.matchSubmissionService ?? defaultMatchSubmissionService;
+  const submissionArtifactStore =
+    deps.submissionArtifactStore ?? defaultSubmissionArtifactStore;
   const lifecycleManager = deps.lifecycleManager ?? defaultRoomLifecycleManager;
   const now = deps.now ? deps.now() : new Date();
   const { roomId } = roomIdParamsSchema.parse({ roomId: rawRoomId });
@@ -874,6 +894,9 @@ export async function leaveRoom(
 
   if (txResult.closed) {
     matchCountdownService.clearRoom(roomId);
+    matchTimerService.clearRoom(roomId);
+    matchSubmissionService.clearRoom(roomId);
+    submissionArtifactStore.clearRoom?.(roomId);
     joinRequestStore.cancelRequestsByRoom(roomId);
     lobbyChatStore.clearRoom(roomId);
     socialRateLimitStore.clearRoom(roomId);

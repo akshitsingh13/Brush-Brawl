@@ -24,16 +24,26 @@ import {
 } from '../rooms/roomLifecycle.manager.js';
 import type { CountdownCompletedContext } from './matchCountdown.service.js';
 import { activateRound, type MatchMachineState } from './matchStateMachine.js';
+import {
+  defaultMatchTimerService,
+  type MatchTimerPrismaClient,
+  type MatchTimerService,
+  type RoundExpiredContext,
+} from './matchTimer.service.js';
 import { selectWordForMatch } from './wordPool.js';
 
 export type MatchRoundSetupPrismaClient = Pick<
   PrismaClient,
-  'room' | 'match' | 'round' | '$transaction'
->;
+  'room' | 'match' | '$transaction'
+> & {
+  round: Pick<PrismaClient['round'], 'findMany' | 'findFirst' | 'create'>;
+};
 
 export interface MatchRoundSetupDeps {
   prisma?: MatchRoundSetupPrismaClient;
   lifecycleManager?: RoomLifecycleManager;
+  matchTimerService?: MatchTimerService;
+  onRoundExpired?: (context: RoundExpiredContext) => void | Promise<void>;
   io?: TypedSocketServer;
   now?: () => Date;
   random?: () => number;
@@ -213,6 +223,26 @@ export class MatchRoundSetupService {
           ),
           gameStartedPayload: startedPayload,
         };
+      },
+    );
+
+    const matchTimerService =
+      deps.matchTimerService ?? defaultMatchTimerService;
+
+    matchTimerService.scheduleRoundTimer(
+      {
+        roomId: context.roomId,
+        matchId: gameStartedPayload.matchId,
+        roundId: gameStartedPayload.roundId,
+        roundNumber: gameStartedPayload.roundNumber,
+        startedAt: new Date(gameStartedPayload.startedAt),
+        endsAt: new Date(gameStartedPayload.endsAt),
+      },
+      {
+        prisma: deps.prisma as MatchTimerPrismaClient | undefined,
+        io: deps.io,
+        now: deps.now,
+        onRoundExpired: deps.onRoundExpired,
       },
     );
 

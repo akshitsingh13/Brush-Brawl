@@ -29,6 +29,19 @@ import {
   type MatchCountdownService,
 } from '../modules/match/matchCountdown.service.js';
 import {
+  defaultMatchSubmissionService,
+  type MatchSubmissionPrismaClient,
+  type MatchSubmissionService,
+} from '../modules/match/matchSubmission.service.js';
+import {
+  defaultMatchTimerService,
+  type MatchTimerService,
+} from '../modules/match/matchTimer.service.js';
+import {
+  defaultSubmissionArtifactStore,
+  type SubmissionArtifactStore,
+} from '../modules/match/submissionArtifact.store.js';
+import {
   defaultHostTransferStore,
   type HostTransferStore,
 } from '../modules/rooms/hostTransfer.store.js';
@@ -81,7 +94,8 @@ export interface CreateSocketServerOptions {
     Partial<
       RoomLifecyclePrismaClient &
         RoundAuthorizationPrismaClient &
-        MatchCountdownPrismaClient
+        MatchCountdownPrismaClient &
+        MatchSubmissionPrismaClient
     >;
   joinRequestStore?: JoinRequestStore;
   hostTransferStore?: HostTransferStore;
@@ -89,6 +103,9 @@ export interface CreateSocketServerOptions {
   socialRateLimitStore?: SocialRateLimitStore;
   drawingStreamService?: DrawingStreamService;
   matchCountdownService?: MatchCountdownService;
+  matchTimerService?: MatchTimerService;
+  matchSubmissionService?: MatchSubmissionService;
+  submissionArtifactStore?: SubmissionArtifactStore;
   onCountdownCompleted?: (
     context: CountdownCompletedContext,
   ) => void | Promise<void>;
@@ -114,6 +131,12 @@ export function createSocketServer(
     options.drawingStreamService ?? defaultDrawingStreamService;
   const matchCountdownService =
     options.matchCountdownService ?? defaultMatchCountdownService;
+  const matchTimerService =
+    options.matchTimerService ?? defaultMatchTimerService;
+  const matchSubmissionService =
+    options.matchSubmissionService ?? defaultMatchSubmissionService;
+  const submissionArtifactStore =
+    options.submissionArtifactStore ?? defaultSubmissionArtifactStore;
   const roundAuth = options.roundAuth;
   const lifecycleManager =
     options.lifecycleManager ?? defaultRoomLifecycleManager;
@@ -488,6 +511,34 @@ export function createSocketServer(
         }
       } catch (error) {
         ack?.(toSocketErrorResponse(error, 'Unable to recover drawing state.'));
+      }
+    });
+
+    socket.on(SOCKET_EVENTS.ROUND_SUBMIT, async (payload, ack) => {
+      try {
+        const guest = getAuthenticatedSocketGuest(socket);
+        const submissionPrisma = options.prisma as
+          MatchSubmissionPrismaClient | undefined;
+
+        const result = await lifecycleManager.runWithGuestLock(
+          guest.guestId,
+          async () => {
+            const assertActiveSocket = () =>
+              lifecycleManager.assertActiveSocket(guest.guestId, socket.id);
+            assertActiveSocket();
+            return matchSubmissionService.submitDrawing(guest, payload, {
+              prisma: submissionPrisma,
+              io,
+              assertActiveSocket,
+              drawingStreamService,
+              matchTimerService,
+              artifactStore: submissionArtifactStore,
+            });
+          },
+        );
+        ack?.({ ok: true, data: result.submission });
+      } catch (error) {
+        ack?.(toSocketErrorResponse(error, 'Unable to submit drawing.'));
       }
     });
 

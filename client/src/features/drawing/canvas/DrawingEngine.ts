@@ -144,6 +144,7 @@ export class DrawingEngine {
   private shapeStart: LogicalPoint | null = null;
   private shapeEnd: LogicalPoint | null = null;
   private destroyed = false;
+  private readOnly = false;
 
   constructor(options: DrawingEngineOptions = {}) {
     this.surface = options.surface ?? new CanvasSurface(options.surfaceOptions);
@@ -959,11 +960,26 @@ export class DrawingEngine {
     return clampLogicalPoint(logical, width, height);
   }
 
+  isReadOnly(): boolean {
+    return this.readOnly;
+  }
+
+  /**
+   * Locks or unlocks local drawing mutations. When locking mid-stroke,
+   * cancels the active stroke so no partial stroke commits after lock.
+   */
+  setReadOnly(readOnly: boolean): void {
+    this.readOnly = readOnly;
+    if (readOnly && this.activePointerId !== null) {
+      this.cancelStroke(this.activePointerId);
+    }
+  }
+
   /**
    * Begins a new brush, eraser, or shape operation if no other pointer is active.
    */
   beginStroke(pointerId: number, clientX: number, clientY: number): boolean {
-    if (this.destroyed || this.activePointerId !== null) {
+    if (this.destroyed || this.readOnly || this.activePointerId !== null) {
       return false;
     }
     const startPoint = this.toClampedLogical(clientX, clientY);
@@ -1274,7 +1290,12 @@ export class DrawingEngine {
    * Restores the previous committed artwork state.
    */
   undo(): boolean {
-    if (this.destroyed || this.isStrokeActive() || !this.history.canUndo()) {
+    if (
+      this.destroyed ||
+      this.readOnly ||
+      this.isStrokeActive() ||
+      !this.history.canUndo()
+    ) {
       return false;
     }
     const current = this.surface.captureArtworkSnapshot();
@@ -1313,7 +1334,12 @@ export class DrawingEngine {
    * Restores the next undone artwork state.
    */
   redo(): boolean {
-    if (this.destroyed || this.isStrokeActive() || !this.history.canRedo()) {
+    if (
+      this.destroyed ||
+      this.readOnly ||
+      this.isStrokeActive() ||
+      !this.history.canRedo()
+    ) {
       return false;
     }
     const current = this.surface.captureArtworkSnapshot();
@@ -1352,7 +1378,7 @@ export class DrawingEngine {
    * Clears all committed artwork as an undoable history action.
    */
   clear(): boolean {
-    if (this.destroyed || this.isStrokeActive()) {
+    if (this.destroyed || this.readOnly || this.isStrokeActive()) {
       return false;
     }
     const before = this.surface.captureArtworkSnapshot();
