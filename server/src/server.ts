@@ -6,6 +6,7 @@ import { defaultHostTransferStore } from './modules/rooms/hostTransfer.store.js'
 import { defaultJoinRequestStore } from './modules/rooms/joinRequests.store.js';
 import { defaultLobbyChatStore } from './modules/rooms/lobbyChat.store.js';
 import { defaultMatchCountdownService } from './modules/match/matchCountdown.service.js';
+import { defaultMatchRoundSetupService } from './modules/match/matchRoundSetup.service.js';
 import { defaultRoomLifecycleManager } from './modules/rooms/roomLifecycle.manager.js';
 import { createSocketServer, type TypedSocketServer } from './sockets/index.js';
 
@@ -37,6 +38,13 @@ const io = createSocketServer(httpServer, {
   hostTransferStore: defaultHostTransferStore,
   lobbyChatStore: defaultLobbyChatStore,
   lifecycleManager: defaultRoomLifecycleManager,
+  matchCountdownService: defaultMatchCountdownService,
+  onCountdownCompleted: async (context) => {
+    await defaultMatchRoundSetupService.setupNextRound(context, {
+      io: ioRef.current,
+      lifecycleManager: defaultRoomLifecycleManager,
+    });
+  },
 });
 ioRef.current = io;
 defaultRoomLifecycleManager.startInactivitySweep({

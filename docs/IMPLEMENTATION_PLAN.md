@@ -502,11 +502,11 @@ Milestones can overlap where dependencies permit, but do not skip their exit con
 
 - [ ] Implement explicit game states and allowed transitions.
 - [ ] Implement host start validation and both-player Ready requirement.
-- [ ] Implement synchronized five-second countdowns.
-- [ ] Cancel countdown and reset both Ready states if either player becomes Not Ready.
-- [ ] Implement difficulty-based word selection from predefined pools.
-- [ ] Ensure both players receive the same word and it remains visible throughout the round.
-- [ ] Prevent skipping, rerolling or changing the word.
+- [x] Implement synchronized five-second countdowns *(server-side M4.2 complete)*.
+- [x] Cancel countdown and reset both Ready states if either player becomes Not Ready *(server-side M4.2 complete)*.
+- [x] Implement difficulty-based word selection from predefined pools *(server-side M4.3 complete)*.
+- [ ] Ensure both players receive the same word and it remains visible throughout the round *(server-side M4.3 delivery via `game:started` complete; client UI display deferred)*.
+- [x] Prevent skipping, rerolling or changing the word *(enforced server-side in M4.3)*.
 - [ ] Implement server-controlled round timer (30–300 seconds).
 - [ ] Implement regular match length of three or five rounds.
 - [ ] Implement early submission and lock the submitting player's canvas.
