@@ -29,6 +29,11 @@ import {
   type MatchCountdownService,
 } from '../modules/match/matchCountdown.service.js';
 import {
+  defaultMatchRecoveryService,
+  type MatchRecoveryPrismaClient,
+  type MatchRecoveryService,
+} from '../modules/match/matchRecovery.service.js';
+import {
   defaultMatchSubmissionService,
   type MatchSubmissionPrismaClient,
   type MatchSubmissionService,
@@ -106,6 +111,7 @@ export interface CreateSocketServerOptions {
   matchCountdownService?: MatchCountdownService;
   matchTimerService?: MatchTimerService;
   matchSubmissionService?: MatchSubmissionService;
+  matchRecoveryService?: MatchRecoveryService;
   submissionArtifactStore?: SubmissionArtifactStore;
   onCountdownCompleted?: (
     context: CountdownCompletedContext,
@@ -137,6 +143,8 @@ export function createSocketServer(
     options.matchTimerService ?? defaultMatchTimerService;
   const matchSubmissionService =
     options.matchSubmissionService ?? defaultMatchSubmissionService;
+  const matchRecoveryService =
+    options.matchRecoveryService ?? defaultMatchRecoveryService;
   const submissionArtifactStore =
     options.submissionArtifactStore ?? defaultSubmissionArtifactStore;
   const roundAuth = options.roundAuth;
@@ -195,6 +203,20 @@ export function createSocketServer(
           socialRateLimitStore,
           drawingStreamService,
           io,
+          onMatchGraceExpired: async (roomId, disconnectedGuestId) => {
+            await matchRecoveryService.forfeitOnGraceExpiry(
+              roomId,
+              disconnectedGuestId,
+              {
+                prisma: options.prisma as MatchRecoveryPrismaClient | undefined,
+                io,
+                lifecycleManager,
+                matchCountdownService,
+                matchTimerService,
+                matchSubmissionService,
+              },
+            );
+          },
         })
         .catch((error) => {
           console.error(

@@ -346,6 +346,45 @@ export class MatchCountdownService {
     });
   }
 
+  /**
+   * Resumes an in-progress countdown after server restart using its original
+   * persisted `endsAtMs` deadline without restarting a fresh 5-second timer.
+   */
+  resumeCountdown(
+    params: {
+      readonly roomId: string;
+      readonly matchId: string;
+      readonly endsAtMs: number;
+    },
+    deps: MatchCountdownDeps = {},
+  ): boolean {
+    if (this.isShuttingDown || this.activeCountdowns.has(params.roomId)) {
+      return false;
+    }
+
+    const nowMs = (deps.now ? deps.now() : new Date()).getTime();
+    const remainingMs = Math.max(0, params.endsAtMs - nowMs);
+    const generation = (this.generationByRoom.get(params.roomId) ?? 0) + 1;
+    this.generationByRoom.set(params.roomId, generation);
+    const token = randomUUID();
+
+    const timer = setTimeout(() => {
+      void this.completeCountdown(params.roomId, token, deps);
+    }, remainingMs);
+    timer.unref?.();
+
+    this.activeCountdowns.set(params.roomId, {
+      roomId: params.roomId,
+      matchId: params.matchId,
+      token,
+      generation,
+      endsAtMs: params.endsAtMs,
+      timer,
+    });
+
+    return true;
+  }
+
   private scheduleCommittedCountdown(
     roomId: string,
     matchId: string,

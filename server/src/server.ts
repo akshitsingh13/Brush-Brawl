@@ -8,6 +8,7 @@ import { defaultLobbyChatStore } from './modules/rooms/lobbyChat.store.js';
 import { defaultDrawingStreamService } from './modules/drawing/drawingStream.service.js';
 import { defaultMatchCountdownService } from './modules/match/matchCountdown.service.js';
 import { defaultMatchProgressionService } from './modules/match/matchProgression.service.js';
+import { defaultMatchRecoveryService } from './modules/match/matchRecovery.service.js';
 import { defaultMatchResultService } from './modules/match/matchResult.service.js';
 import { defaultMatchRevealService } from './modules/match/matchReveal.service.js';
 import { defaultMatchRoundSetupService } from './modules/match/matchRoundSetup.service.js';
@@ -42,6 +43,7 @@ const app = createApp({
   matchRevealService: defaultMatchRevealService,
   matchResultService: defaultMatchResultService,
   matchProgressionService: defaultMatchProgressionService,
+  matchRecoveryService: defaultMatchRecoveryService,
   submissionArtifactStore: defaultSubmissionArtifactStore,
   getSocketServer: () => ioRef.current,
 });
@@ -152,4 +154,48 @@ process.on('SIGTERM', () => shutdown('SIGTERM'));
 
 httpServer.listen(port, () => {
   console.info(`[server] listening on http://localhost:${port}`);
+  void defaultMatchRecoveryService
+    .recoverActiveMatchesOnStartup({
+      io,
+      lifecycleManager: defaultRoomLifecycleManager,
+      matchCountdownService: defaultMatchCountdownService,
+      matchTimerService: defaultMatchTimerService,
+      matchSubmissionService: defaultMatchSubmissionService,
+      matchRevealService: defaultMatchRevealService,
+      matchProgressionService: defaultMatchProgressionService,
+      onCountdownCompleted: async (context) => {
+        await defaultMatchRoundSetupService.setupNextRound(context, {
+          io: ioRef.current,
+          lifecycleManager: defaultRoomLifecycleManager,
+          matchTimerService: defaultMatchTimerService,
+          onRoundExpired: (expiredContext) => {
+            defaultMatchSubmissionService.startFinalizationWindow(
+              expiredContext,
+              {
+                io: ioRef.current,
+                drawingStreamService: defaultDrawingStreamService,
+                matchTimerService: defaultMatchTimerService,
+                artifactStore: defaultSubmissionArtifactStore,
+                onRoundFinalized: handleRoundFinalized,
+              },
+            );
+          },
+        });
+      },
+      onRoundExpired: (expiredContext) => {
+        defaultMatchSubmissionService.startFinalizationWindow(expiredContext, {
+          io: ioRef.current,
+          drawingStreamService: defaultDrawingStreamService,
+          matchTimerService: defaultMatchTimerService,
+          artifactStore: defaultSubmissionArtifactStore,
+          onRoundFinalized: handleRoundFinalized,
+        });
+      },
+    })
+    .catch((err) => {
+      console.error(
+        '[server] failed to recover active matches on startup:',
+        err,
+      );
+    });
 });

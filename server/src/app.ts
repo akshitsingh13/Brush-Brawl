@@ -13,6 +13,10 @@ import type {
   MatchProgressionService,
 } from './modules/match/matchProgression.service.js';
 import type {
+  MatchRecoveryPrismaClient,
+  MatchRecoveryService,
+} from './modules/match/matchRecovery.service.js';
+import type {
   MatchResultPrismaClient,
   MatchResultService,
 } from './modules/match/matchResult.service.js';
@@ -40,7 +44,8 @@ export interface CreateAppOptions {
     Partial<ReportsPrismaClient> &
     Partial<MatchRevealPrismaClient> &
     Partial<MatchResultPrismaClient> &
-    Partial<MatchProgressionPrismaClient>;
+    Partial<MatchProgressionPrismaClient> &
+    Partial<MatchRecoveryPrismaClient>;
   joinRequestStore?: JoinRequestStore;
   hostTransferStore?: HostTransferStore;
   lobbyChatStore?: LobbyChatStore;
@@ -48,6 +53,7 @@ export interface CreateAppOptions {
   matchRevealService?: MatchRevealService;
   matchResultService?: MatchResultService;
   matchProgressionService?: MatchProgressionService;
+  matchRecoveryService?: MatchRecoveryService;
   submissionArtifactStore?: SubmissionArtifactStore;
   getSocketServer?: () => TypedSocketServer | undefined;
 }
@@ -117,6 +123,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
       matchRevealService: options.matchRevealService,
       matchResultService: options.matchResultService,
       matchProgressionService: options.matchProgressionService,
+      matchRecoveryService: options.matchRecoveryService,
       submissionArtifactStore: options.submissionArtifactStore,
       getSocketServer: options.getSocketServer,
     }),

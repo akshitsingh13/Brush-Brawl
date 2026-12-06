@@ -451,6 +451,41 @@ export const matchResultParamsSchema = z.object({
   matchId: nonEmptyIdSchema,
 });
 
+export const matchRecoveryResponseSchema = z.object({
+  room: roomStateSchema,
+  match: z
+    .object({
+      matchId: nonEmptyIdSchema,
+      status: matchStatusSchema,
+      currentRoundNumber: z.number().int().min(0),
+      totalRegularRounds: z.number().int().min(1),
+      playerOneGuestId: nonEmptyIdSchema,
+      playerTwoGuestId: nonEmptyIdSchema,
+      playerOneScore: z.number().int().min(0),
+      playerTwoScore: z.number().int().min(0),
+      winnerGuestId: nonEmptyIdSchema.nullable(),
+      completedAt: z.iso.datetime().nullable(),
+    })
+    .nullable(),
+  countdown: gameCountdownPayloadSchema.nullable(),
+  activeRound: z
+    .object({
+      roundId: nonEmptyIdSchema,
+      roundNumber: z.number().int().min(1),
+      isSuddenDeath: z.boolean(),
+      targetWord: z.string().trim().min(1),
+      startedAt: z.iso.datetime(),
+      endsAt: z.iso.datetime(),
+      hasSubmitted: z.boolean(),
+    })
+    .nullable(),
+  reveal: roundRevealPayloadSchema.nullable(),
+  roundResult: roundResultPayloadSchema.nullable(),
+  matchResult: matchResultPayloadSchema.nullable(),
+});
+
+export type MatchRecoveryResponse = z.infer<typeof matchRecoveryResponseSchema>;
+
 // --- In-round preset message contracts ---
 
 export const presetMessageIdSchema = z.enum(PRESET_MESSAGE_IDS);

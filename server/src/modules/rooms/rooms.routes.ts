@@ -17,6 +17,7 @@ import {
   kickPlayerResponseSchema,
   leaveRoomResponseSchema,
   matchResultParamsSchema,
+  matchRecoveryResponseSchema,
   rejectJoinRequestResponseSchema,
   requestHostTransferBodySchema,
   revealedDrawingArtifactParamsSchema,
@@ -42,6 +43,11 @@ import {
   type MatchProgressionPrismaClient,
   type MatchProgressionService,
 } from '../match/matchProgression.service.js';
+import {
+  defaultMatchRecoveryService,
+  type MatchRecoveryPrismaClient,
+  type MatchRecoveryService,
+} from '../match/matchRecovery.service.js';
 import {
   defaultMatchResultService,
   type MatchResultPrismaClient,
@@ -90,7 +96,8 @@ export interface RoomsRouterOptions {
     Partial<ReportsPrismaClient> &
     Partial<MatchRevealPrismaClient> &
     Partial<MatchResultPrismaClient> &
-    Partial<MatchProgressionPrismaClient>;
+    Partial<MatchProgressionPrismaClient> &
+    Partial<MatchRecoveryPrismaClient>;
   joinRequestStore?: JoinRequestStore;
   hostTransferStore?: HostTransferStore;
   lobbyChatStore?: LobbyChatStore;
@@ -98,6 +105,7 @@ export interface RoomsRouterOptions {
   matchRevealService?: MatchRevealService;
   matchResultService?: MatchResultService;
   matchProgressionService?: MatchProgressionService;
+  matchRecoveryService?: MatchRecoveryService;
   submissionArtifactStore?: SubmissionArtifactStore;
   getSocketServer?: () => TypedSocketServer | undefined;
 }
@@ -431,6 +439,8 @@ export function createRoomsRouter(options: RoomsRouterOptions): Router {
     options.matchResultService ?? defaultMatchResultService;
   const matchProgressionService =
     options.matchProgressionService ?? defaultMatchProgressionService;
+  const matchRecoveryService =
+    options.matchRecoveryService ?? defaultMatchRecoveryService;
 
   router.get(
     '/:roomId/rounds/:roundId/reveal',
@@ -506,6 +516,25 @@ export function createRoomsRouter(options: RoomsRouterOptions): Router {
         },
       );
       res.status(200).json({ result });
+    },
+  );
+
+  router.get(
+    '/:roomId/recovery',
+    requireGuestAuth,
+    async (req: Request, res: Response) => {
+      const guest = getAuthenticatedGuest(req);
+      const { roomId } = roomIdParamsSchema.parse(req.params);
+      const recovery = await matchRecoveryService.getRecoveryState(
+        guest,
+        roomId,
+        {
+          prisma: options.prisma as MatchRecoveryPrismaClient | undefined,
+          lifecycleManager: options.lifecycleManager,
+          matchRevealService,
+        },
+      );
+      res.status(200).json(matchRecoveryResponseSchema.parse(recovery));
     },
   );
 

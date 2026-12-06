@@ -21,6 +21,7 @@ import {
   kickPlayerRequestSchema,
   kickPlayerResponseSchema,
   leaveRoomResponseSchema,
+  matchRecoveryResponseSchema,
   matchResultParamsSchema,
   matchResultPayloadSchema,
   rejectJoinRequestResponseSchema,
@@ -50,6 +51,7 @@ import {
   type KickPlayerResponse,
   type LeaveRoomResponse,
   type LobbyChatMessage,
+  type MatchRecoveryResponse,
   type MatchResultPayload,
   type PendingHostTransfer,
   type PendingJoinRequest,
@@ -584,4 +586,21 @@ export async function fetchMatchResult(
     },
   );
   return response.result;
+}
+
+/**
+ * Retrieves the full authoritative match recovery snapshot on browser refresh or reconnect.
+ */
+export async function fetchMatchRecovery(
+  roomId: string,
+): Promise<MatchRecoveryResponse> {
+  const params = roomIdParamsSchema.parse({ roomId });
+  return requestJson(
+    `/api/rooms/${encodeURIComponent(params.roomId)}/recovery`,
+    {
+      schema: matchRecoveryResponseSchema,
+      fallbackError: (status) =>
+        `Failed to recover match state (status ${status})`,
+    },
+  );
 }

@@ -60,7 +60,19 @@ export interface RoomLifecycleDeps {
   drawingStreamService?: DrawingStreamService;
   io?: TypedSocketServer;
   now?: () => Date;
+  onMatchGraceExpired?: (
+    roomId: string,
+    guestId: string,
+  ) => void | Promise<void>;
 }
+
+const ACTIVE_MATCH_ROOM_STATUSES = new Set<string>([
+  'COUNTDOWN',
+  'ROUND_ACTIVE',
+  'EVALUATING',
+  'ROUND_RESULT',
+  'SUDDEN_DEATH',
+]);
 
 interface GraceEntry {
   roomId: string;
@@ -273,25 +285,53 @@ export class RoomLifecycleManager {
         if (!stillOwnsSocket()) {
           return;
         }
-        if (membership.room && membership.room.status !== 'LOBBY') {
+        const status =
+          membership.room?.status ??
+          (
+            await prisma.room.findUnique({
+              where: { id: membership.roomId },
+              select: { status: true },
+            })
+          )?.status;
+        if (status === 'LOBBY') {
+          const updatedState = await this.restoreHostOrFetchRoomState(
+            membership.roomId,
+            guestId,
+            prisma,
+          );
+          if (!stillOwnsSocket()) {
+            return;
+          }
+          if (updatedState && deps.io) {
+            deps.io
+              .to(roomChannel(membership.roomId))
+              .emit(
+                SOCKET_EVENTS.ROOM_UPDATED,
+                roomUpdatedPayloadSchema.parse({ room: updatedState }),
+              );
+          }
           continue;
         }
 
-        const updatedState = await this.restoreHostOrFetchRoomState(
-          membership.roomId,
-          guestId,
-          prisma,
-        );
-        if (!stillOwnsSocket()) {
-          return;
-        }
-        if (updatedState && deps.io) {
-          deps.io
-            .to(roomChannel(membership.roomId))
-            .emit(
-              SOCKET_EVENTS.ROOM_UPDATED,
-              roomUpdatedPayloadSchema.parse({ room: updatedState }),
+        if (status && ACTIVE_MATCH_ROOM_STATUSES.has(status)) {
+          const activeRoom = await prisma.room.findUnique({
+            where: { id: membership.roomId },
+            include: ACTIVE_MEMBERSHIPS_INCLUDE,
+          });
+          if (!stillOwnsSocket()) {
+            return;
+          }
+          if (activeRoom && activeRoom.closedAt === null && deps.io) {
+            const roomState = mapRoomToState(activeRoom, (id) =>
+              this.getConnectionStatus(id),
             );
+            deps.io
+              .to(roomChannel(membership.roomId))
+              .emit(
+                SOCKET_EVENTS.ROOM_UPDATED,
+                roomUpdatedPayloadSchema.parse({ room: roomState }),
+              );
+          }
         }
       }
     });
@@ -331,10 +371,14 @@ export class RoomLifecycleManager {
         leftAt: null,
         room: {
           closedAt: null,
-          status: 'LOBBY',
         },
       },
-      select: { roomId: true },
+      select: {
+        roomId: true,
+        room: {
+          select: { status: true },
+        },
+      },
     });
 
     const nowMs = (deps.now ? deps.now() : new Date()).getTime();
@@ -342,6 +386,21 @@ export class RoomLifecycleManager {
     for (const membership of memberships) {
       if (this.isShuttingDown || this.isGuestConnected(guestId)) {
         break;
+      }
+
+      const status =
+        membership.room?.status ??
+        (
+          await prisma.room.findUnique({
+            where: { id: membership.roomId },
+            select: { status: true },
+          })
+        )?.status;
+      const isLobby = status === 'LOBBY';
+      const isActiveMatch =
+        status !== undefined && ACTIVE_MATCH_ROOM_STATUSES.has(status);
+      if (!isLobby && !isActiveMatch) {
+        continue;
       }
 
       const key = pairKey(membership.roomId, guestId);
@@ -371,11 +430,24 @@ export class RoomLifecycleManager {
         });
       }
 
-      const roomState = await this.applyDisconnectAndTempHost(
-        membership.roomId,
-        guestId,
-        prisma,
-      );
+      const roomState = isLobby
+        ? await this.applyDisconnectAndTempHost(
+            membership.roomId,
+            guestId,
+            prisma,
+          )
+        : await (async () => {
+            const activeRoom = await prisma.room.findUnique({
+              where: { id: membership.roomId },
+              include: ACTIVE_MEMBERSHIPS_INCLUDE,
+            });
+            if (!activeRoom || activeRoom.closedAt !== null) {
+              return null;
+            }
+            return mapRoomToState(activeRoom, (id) =>
+              this.getConnectionStatus(id),
+            );
+          })();
       if (roomState && deps.io) {
         deps.io
           .to(roomChannel(membership.roomId))
@@ -442,7 +514,21 @@ export class RoomLifecycleManager {
         include: ACTIVE_MEMBERSHIPS_INCLUDE,
       });
 
-      if (!txRoom || txRoom.closedAt !== null || txRoom.status !== 'LOBBY') {
+      if (!txRoom || txRoom.closedAt !== null) {
+        return null;
+      }
+
+      if (ACTIVE_MATCH_ROOM_STATUSES.has(txRoom.status)) {
+        if (
+          this.isGuestConnected(guestId) ||
+          !this.disconnectedGuests.has(guestId)
+        ) {
+          return null;
+        }
+        return { kind: 'match_grace_expired' as const };
+      }
+
+      if (txRoom.status !== 'LOBBY') {
         return null;
       }
 
@@ -511,6 +597,11 @@ export class RoomLifecycleManager {
     });
 
     if (!txResult) {
+      return;
+    }
+
+    if ('kind' in txResult && txResult.kind === 'match_grace_expired') {
+      await deps.onMatchGraceExpired?.(roomId, guestId);
       return;
     }
 

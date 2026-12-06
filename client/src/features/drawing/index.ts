@@ -67,6 +67,16 @@ export {
   type UseMatchProgressionOptions,
 } from './hooks/useMatchProgression';
 export {
+  hasDisconnectedOpponent,
+  INITIAL_MATCH_RECOVERY_STATE,
+  MatchRecoveryCoordinator,
+  useMatchRecovery,
+  type ClientMatchRecoveryTransport,
+  type MatchRecoveryClientState,
+  type MatchRecoveryStatus,
+  type UseMatchRecoveryOptions,
+} from './hooks/useMatchRecovery';
+export {
   bindRoundResultListener,
   INITIAL_ROUND_RESULT_STATE,
   RoundResultCoordinator,

@@ -489,45 +489,28 @@ describe('M4.4 MatchTimerService & authoritative round timer', () => {
     return { guest: created.guest, rawToken: created.rawToken, socket: sock };
   }
 
-  async function connectRawToken(rawToken: string) {
-    const sock = connectSocketClient(baseUrl, {
-      transports: ['websocket'],
-      autoConnect: false,
-      extraHeaders: {
-        cookie: `${GUEST_SESSION_COOKIE_NAME}=${rawToken}`,
-      },
-    });
-    openSockets.push(sock);
-    await new Promise<void>((resolve, reject) => {
-      sock.once('connect', () => resolve());
-      sock.once('connect_error', reject);
-      sock.connect();
-    });
-    return sock;
-  }
-
   it('schedules authoritative round timer from persisted endsAt after M4.3 commit and fires ROUND_ENDED once at deadline', async () => {
     vi.useFakeTimers({
       toFake: ['setTimeout', 'clearTimeout', 'Date'],
     });
     vi.setSystemTime(new Date('2026-12-06T12:00:00.000Z'));
 
-    const host = await createGuestAndSocket('TmrHost');
-    const guest = await createGuestAndSocket('TmrGuest');
+    const host = await createGuestSession(
+      { username: 'TmrHost', avatar: 'brush' },
+      undefined,
+      { prisma: db.prisma as never },
+    );
+    const guest = await createGuestSession(
+      { username: 'TmrGuest', avatar: 'brush' },
+      undefined,
+      { prisma: db.prisma as never },
+    );
     db.seedCountdownRoom({
       roomId: 'room_1',
       hostId: host.guest.guestId,
       guestId: guest.guest.guestId,
       roundDurationSeconds: 90,
     });
-
-    const hostSock = await connectRawToken(host.rawToken);
-    const guestSock = await connectRawToken(guest.rawToken);
-
-    const startedA: GameStartedPayload[] = [];
-    const startedB: GameStartedPayload[] = [];
-    hostSock.on(SOCKET_EVENTS.GAME_STARTED, (p) => startedA.push(p));
-    guestSock.on(SOCKET_EVENTS.GAME_STARTED, (p) => startedB.push(p));
 
     const roomEmits: Array<{ event: string; payload: unknown }> = [];
     const originalTo = io.to.bind(io);
@@ -572,7 +555,13 @@ describe('M4.4 MatchTimerService & authoritative round timer', () => {
 
     expect(setupRes.gameStarted.startedAt).toBe('2026-12-06T12:00:00.000Z');
     expect(setupRes.gameStarted.endsAt).toBe('2026-12-06T12:01:30.000Z');
-    expect(startedA[0]).toEqual(startedB[0]);
+    const gameStartedEmits = roomEmits.filter(
+      (e) => e.event === SOCKET_EVENTS.GAME_STARTED,
+    );
+    expect(gameStartedEmits).toHaveLength(1);
+    expect(gameStartedEmits[0]!.payload as GameStartedPayload).toEqual(
+      setupRes.gameStarted,
+    );
     expect(
       timerService.hasActiveTimer('room_1', setupRes.gameStarted.roundId),
     ).toBe(true);
