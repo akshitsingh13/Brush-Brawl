@@ -1,6 +1,7 @@
 import type { Server as HttpServer } from 'node:http';
 import {
   chatSendPayloadSchema,
+  gameStartPayloadSchema,
   IN_ROUND_ALLOWED_STATUSES,
   playerReadyPayloadSchema,
   playerUpdatedPayloadSchema,
@@ -21,6 +22,12 @@ import {
   type RoundAuthorizationContext,
   type RoundAuthorizationPrismaClient,
 } from '../modules/drawing/drawingStream.service.js';
+import {
+  defaultMatchCountdownService,
+  type CountdownCompletedContext,
+  type MatchCountdownPrismaClient,
+  type MatchCountdownService,
+} from '../modules/match/matchCountdown.service.js';
 import {
   defaultHostTransferStore,
   type HostTransferStore,
@@ -71,12 +78,20 @@ const DEFAULT_CLIENT_ORIGIN = 'http://localhost:5173';
 export interface CreateSocketServerOptions {
   clientOrigin?: string;
   prisma?: GuestPrismaClient &
-    Partial<RoomLifecyclePrismaClient & RoundAuthorizationPrismaClient>;
+    Partial<
+      RoomLifecyclePrismaClient &
+        RoundAuthorizationPrismaClient &
+        MatchCountdownPrismaClient
+    >;
   joinRequestStore?: JoinRequestStore;
   hostTransferStore?: HostTransferStore;
   lobbyChatStore?: LobbyChatStore;
   socialRateLimitStore?: SocialRateLimitStore;
   drawingStreamService?: DrawingStreamService;
+  matchCountdownService?: MatchCountdownService;
+  onCountdownCompleted?: (
+    context: CountdownCompletedContext,
+  ) => void | Promise<void>;
   roundAuth?: RoundAuthorizationContext;
   lifecycleManager?: RoomLifecycleManager;
 }
@@ -97,6 +112,8 @@ export function createSocketServer(
     options.socialRateLimitStore ?? defaultSocialRateLimitStore;
   const drawingStreamService =
     options.drawingStreamService ?? defaultDrawingStreamService;
+  const matchCountdownService =
+    options.matchCountdownService ?? defaultMatchCountdownService;
   const roundAuth = options.roundAuth;
   const lifecycleManager =
     options.lifecycleManager ?? defaultRoomLifecycleManager;
@@ -196,7 +213,7 @@ export function createSocketServer(
             }
 
             await authorizeRoomMember(roomsPrisma, guest, targetRoomId, {
-              allowedStatuses: ['LOBBY'],
+              allowedStatuses: ['LOBBY', 'COUNTDOWN'],
             });
             assertActiveSocket();
 
@@ -207,6 +224,7 @@ export function createSocketServer(
               {
                 prisma: roomsPrisma,
                 lifecycleManager,
+                matchCountdownService,
                 assertActiveSocket,
                 io,
               },
@@ -268,6 +286,7 @@ export function createSocketServer(
             lobbyChatStore,
             socialRateLimitStore,
             drawingStreamService,
+            matchCountdownService,
             lifecycleManager,
             assertActiveSocket,
             io,
@@ -276,6 +295,43 @@ export function createSocketServer(
         ack?.({ ok: true });
       } catch (error) {
         ack?.(toSocketErrorResponse(error, 'Unable to leave room.'));
+      }
+    });
+
+    socket.on(SOCKET_EVENTS.GAME_START, async (payload, ack) => {
+      try {
+        const guest = getAuthenticatedSocketGuest(socket);
+        const parsed = gameStartPayloadSchema.parse(payload);
+        const countdownPrisma = options.prisma as
+          MatchCountdownPrismaClient | undefined;
+        const roomsPrisma = lifecyclePrisma as RoomsPrismaClient | undefined;
+
+        await lifecycleManager.runWithGuestLock(guest.guestId, async () => {
+          const assertActiveSocket = () =>
+            lifecycleManager.assertActiveSocket(guest.guestId, socket.id);
+          assertActiveSocket();
+
+          await authorizeRoomMember(roomsPrisma, guest, parsed.roomId, {
+            allowedStatuses: ['LOBBY'],
+          });
+          assertActiveSocket();
+
+          await matchCountdownService.startInitialCountdown(
+            guest,
+            parsed.roomId,
+            {
+              prisma: countdownPrisma,
+              lifecycleManager,
+              assertActiveSocket,
+              io,
+              onCountdownCompleted: options.onCountdownCompleted,
+            },
+          );
+        });
+
+        ack?.({ ok: true });
+      } catch (error) {
+        ack?.(toSocketErrorResponse(error, 'Unable to start match countdown.'));
       }
     });
 

@@ -5,6 +5,7 @@ import { disconnectPrisma } from './database/prisma.js';
 import { defaultHostTransferStore } from './modules/rooms/hostTransfer.store.js';
 import { defaultJoinRequestStore } from './modules/rooms/joinRequests.store.js';
 import { defaultLobbyChatStore } from './modules/rooms/lobbyChat.store.js';
+import { defaultMatchCountdownService } from './modules/match/matchCountdown.service.js';
 import { defaultRoomLifecycleManager } from './modules/rooms/roomLifecycle.manager.js';
 import { createSocketServer, type TypedSocketServer } from './sockets/index.js';
 
@@ -63,6 +64,7 @@ function shutdown(signal: NodeJS.Signals): void {
 
   io.close(() => {
     const finishShutdown = () => {
+      defaultMatchCountdownService.shutdown();
       defaultRoomLifecycleManager.clearAll();
       defaultJoinRequestStore.clearAll();
       defaultHostTransferStore.clearAll();

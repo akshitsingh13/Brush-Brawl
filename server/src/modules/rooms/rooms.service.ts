@@ -96,6 +96,10 @@ import {
   defaultRoomLifecycleManager,
   type RoomLifecycleManager,
 } from './roomLifecycle.manager.js';
+import {
+  defaultMatchCountdownService,
+  type MatchCountdownService,
+} from '../match/matchCountdown.service.js';
 
 export const MAX_ROOM_CODE_ATTEMPTS = 5;
 
@@ -140,6 +144,7 @@ export interface RoomMutationDeps {
   lobbyChatStore?: LobbyChatStore;
   socialRateLimitStore?: SocialRateLimitStore;
   drawingStreamService?: DrawingStreamService;
+  matchCountdownService?: MatchCountdownService;
   lifecycleManager?: RoomLifecycleManager;
   assertActiveSocket?: () => void;
   now?: () => Date;
@@ -688,110 +693,156 @@ export async function leaveRoom(
     deps.socialRateLimitStore ?? defaultSocialRateLimitStore;
   const drawingStreamService =
     deps.drawingStreamService ?? defaultDrawingStreamService;
+  const matchCountdownService =
+    deps.matchCountdownService ?? defaultMatchCountdownService;
   const lifecycleManager = deps.lifecycleManager ?? defaultRoomLifecycleManager;
   const now = deps.now ? deps.now() : new Date();
   const { roomId } = roomIdParamsSchema.parse({ roomId: rawRoomId });
 
-  const txResult = await prisma.$transaction(async (tx) => {
-    deps.assertActiveSocket?.();
-    await lockRoomForUpdate(tx, roomId);
+  const txResult = await matchCountdownService.runWithRoomLock(roomId, () =>
+    prisma.$transaction(async (tx) => {
+      deps.assertActiveSocket?.();
+      await lockRoomForUpdate(tx, roomId);
 
-    const txRoom = await tx.room.findUnique({
-      where: { id: roomId },
-      include: ACTIVE_MEMBERSHIPS_INCLUDE,
-    });
+      const txRoom = await tx.room.findUnique({
+        where: { id: roomId },
+        include: ACTIVE_MEMBERSHIPS_INCLUDE,
+      });
 
-    if (!txRoom) {
-      throw new AppError(404, 'NOT_FOUND', 'Room not found.');
-    }
+      if (!txRoom) {
+        throw new AppError(404, 'NOT_FOUND', 'Room not found.');
+      }
 
-    if (txRoom.closedAt !== null) {
-      return { closed: true, room: null, wasActiveMember: false };
-    }
+      if (txRoom.closedAt !== null) {
+        return {
+          closed: true,
+          room: null,
+          wasActiveMember: false,
+          cancelledCountdown: false,
+          cancelledMatchId: null as string | null,
+        };
+      }
 
-    const activeMembership = txRoom.memberships.find(
-      (m) => m.guestId === guest.guestId,
-    );
-    if (!activeMembership) {
-      const priorMembership = await tx.roomMembership.findUnique({
+      const activeMembership = txRoom.memberships.find(
+        (m) => m.guestId === guest.guestId,
+      );
+      if (!activeMembership) {
+        const priorMembership = await tx.roomMembership.findUnique({
+          where: {
+            roomId_guestId: {
+              roomId,
+              guestId: guest.guestId,
+            },
+          },
+        });
+        if (!priorMembership) {
+          throw new AppError(
+            403,
+            'FORBIDDEN',
+            'You are not a member of this room.',
+          );
+        }
+        return {
+          closed: false,
+          room: mapRoomToState(txRoom, (id) =>
+            lifecycleManager.getConnectionStatus(id),
+          ),
+          wasActiveMember: false,
+          cancelledCountdown: false,
+          cancelledMatchId: null as string | null,
+        };
+      }
+
+      deps.assertActiveSocket?.();
+
+      const wasCountdown = txRoom.status === 'COUNTDOWN';
+      let cancelledMatchId: string | null = null;
+      if (wasCountdown && 'match' in tx && tx.match) {
+        const activeMatch = await (tx.match as PrismaClient['match']).findFirst(
+          {
+            where: { roomId, status: 'COUNTDOWN' },
+            orderBy: { createdAt: 'desc' },
+          },
+        );
+        if (activeMatch) {
+          cancelledMatchId = activeMatch.id;
+          await (tx.match as PrismaClient['match']).update({
+            where: { id: activeMatch.id },
+            data: { status: 'INTERRUPTED' },
+          });
+        }
+      }
+
+      await tx.roomMembership.update({
         where: {
           roomId_guestId: {
             roomId,
             guestId: guest.guestId,
           },
         },
-      });
-      if (!priorMembership) {
-        throw new AppError(
-          403,
-          'FORBIDDEN',
-          'You are not a member of this room.',
-        );
-      }
-      return {
-        closed: false,
-        room: mapRoomToState(txRoom, (id) =>
-          lifecycleManager.getConnectionStatus(id),
-        ),
-        wasActiveMember: false,
-      };
-    }
-
-    deps.assertActiveSocket?.();
-
-    await tx.roomMembership.update({
-      where: {
-        roomId_guestId: {
-          roomId,
-          guestId: guest.guestId,
+        data: {
+          leftAt: now,
+          isReady: false,
         },
-      },
-      data: {
-        leftAt: now,
-        isReady: false,
-      },
-    });
+      });
 
-    const remainingMembers = txRoom.memberships.filter(
-      (m) => m.guestId !== guest.guestId,
-    );
+      const remainingMembers = txRoom.memberships.filter(
+        (m) => m.guestId !== guest.guestId,
+      );
 
-    if (remainingMembers.length === 0) {
-      await tx.room.update({
+      if (remainingMembers.length === 0) {
+        await tx.room.update({
+          where: { id: roomId },
+          data: {
+            closedAt: now,
+            lastActivityAt: now,
+          },
+        });
+        deps.assertActiveSocket?.();
+        return {
+          closed: true,
+          room: null,
+          wasActiveMember: true,
+          cancelledCountdown: wasCountdown,
+          cancelledMatchId,
+        };
+      }
+
+      if (wasCountdown) {
+        await tx.roomMembership.updateMany({
+          where: { roomId, leftAt: null },
+          data: { isReady: false },
+        });
+      }
+
+      const nextHostId =
+        txRoom.hostId === guest.guestId
+          ? remainingMembers[0]!.guestId
+          : txRoom.hostId;
+
+      const updatedRoom = await tx.room.update({
         where: { id: roomId },
         data: {
-          closedAt: now,
+          hostId: nextHostId,
+          ...(wasCountdown ? { status: 'LOBBY' } : {}),
           lastActivityAt: now,
         },
+        include: ACTIVE_MEMBERSHIPS_INCLUDE,
       });
+
       deps.assertActiveSocket?.();
-      return { closed: true, room: null, wasActiveMember: true };
-    }
 
-    const nextHostId =
-      txRoom.hostId === guest.guestId
-        ? remainingMembers[0]!.guestId
-        : txRoom.hostId;
-
-    const updatedRoom = await tx.room.update({
-      where: { id: roomId },
-      data: {
-        hostId: nextHostId,
-        lastActivityAt: now,
-      },
-      include: ACTIVE_MEMBERSHIPS_INCLUDE,
-    });
-
-    deps.assertActiveSocket?.();
-
-    return {
-      closed: false,
-      room: mapRoomToState(updatedRoom, (id) =>
-        lifecycleManager.getConnectionStatus(id),
-      ),
-      wasActiveMember: true,
-    };
-  });
+      return {
+        closed: false,
+        room: mapRoomToState(updatedRoom, (id) =>
+          lifecycleManager.getConnectionStatus(id),
+        ),
+        wasActiveMember: true,
+        cancelledCountdown: wasCountdown,
+        cancelledMatchId,
+      };
+    }),
+  );
 
   if (txResult.wasActiveMember) {
     lifecycleManager.clearRoomState(
@@ -822,6 +873,7 @@ export async function leaveRoom(
   }
 
   if (txResult.closed) {
+    matchCountdownService.clearRoom(roomId);
     joinRequestStore.cancelRequestsByRoom(roomId);
     lobbyChatStore.clearRoom(roomId);
     socialRateLimitStore.clearRoom(roomId);
@@ -835,16 +887,25 @@ export async function leaveRoom(
         );
       await deps.io.in(roomChannel(roomId)).socketsLeave(roomChannel(roomId));
     }
-  } else if (txResult.room && txResult.wasActiveMember && deps.io) {
-    await deps.io
-      .in(guestChannel(guest.guestId))
-      .socketsLeave(roomChannel(roomId));
-    deps.io
-      .to(roomChannel(roomId))
-      .emit(
-        SOCKET_EVENTS.ROOM_UPDATED,
-        roomUpdatedPayloadSchema.parse({ room: txResult.room }),
+  } else if (txResult.room && txResult.wasActiveMember) {
+    if (txResult.cancelledCountdown) {
+      matchCountdownService.emitCancelledCountdown(
+        roomId,
+        txResult.cancelledMatchId,
+        { io: deps.io, now: deps.now },
       );
+    }
+    if (deps.io) {
+      await deps.io
+        .in(guestChannel(guest.guestId))
+        .socketsLeave(roomChannel(roomId));
+      deps.io
+        .to(roomChannel(roomId))
+        .emit(
+          SOCKET_EVENTS.ROOM_UPDATED,
+          roomUpdatedPayloadSchema.parse({ room: txResult.room }),
+        );
+    }
   }
 
   return leaveRoomResponseSchema.parse({
@@ -1639,84 +1700,154 @@ export async function setPlayerReady(
 ): Promise<RoomState> {
   const prisma = deps.prisma ?? getPrismaClient();
   const lifecycleManager = deps.lifecycleManager ?? defaultRoomLifecycleManager;
+  const matchCountdownService =
+    deps.matchCountdownService ?? defaultMatchCountdownService;
   const now = deps.now ? deps.now() : new Date();
   const { roomId } = roomIdParamsSchema.parse({ roomId: rawRoomId });
   const { isReady } = setPlayerReadyRequestSchema.parse({
     isReady: rawIsReady,
   });
 
-  const { roomState, changed } = await prisma.$transaction(async (tx) => {
-    deps.assertActiveSocket?.();
-    await lockRoomForUpdate(tx, roomId);
+  const { roomState, changed, cancelledCountdown, cancelledMatchId } =
+    await matchCountdownService.runWithRoomLock(roomId, () =>
+      prisma.$transaction(async (tx) => {
+        deps.assertActiveSocket?.();
+        await lockRoomForUpdate(tx, roomId);
 
-    const txRoom = await tx.room.findUnique({
-      where: { id: roomId },
-      include: ACTIVE_MEMBERSHIPS_INCLUDE,
-    });
+        const txRoom = await tx.room.findUnique({
+          where: { id: roomId },
+          include: ACTIVE_MEMBERSHIPS_INCLUDE,
+        });
 
-    if (!txRoom || txRoom.closedAt !== null) {
-      throw new AppError(404, 'NOT_FOUND', 'Room not found.');
-    }
+        if (!txRoom || txRoom.closedAt !== null) {
+          throw new AppError(404, 'NOT_FOUND', 'Room not found.');
+        }
 
-    if (txRoom.status !== 'LOBBY') {
-      throw new AppError(
-        409,
-        'CONFLICT',
-        'Readiness can only be changed while in the lobby.',
-      );
-    }
+        if (txRoom.status !== 'LOBBY' && txRoom.status !== 'COUNTDOWN') {
+          throw new AppError(
+            409,
+            'CONFLICT',
+            'Readiness can only be changed while in the lobby.',
+          );
+        }
 
-    const activeMembership = txRoom.memberships.find(
-      (m) => m.guestId === guest.guestId,
+        const activeMembership = txRoom.memberships.find(
+          (m) => m.guestId === guest.guestId,
+        );
+        if (!activeMembership) {
+          throw new AppError(
+            403,
+            'FORBIDDEN',
+            'Only active room members can change readiness.',
+          );
+        }
+
+        if (txRoom.status === 'COUNTDOWN') {
+          if (isReady) {
+            throw new AppError(
+              409,
+              'CONFLICT',
+              'Match countdown is already in progress.',
+            );
+          }
+
+          deps.assertActiveSocket?.();
+
+          let matchIdToCancel: string | null = null;
+          if ('match' in tx && tx.match) {
+            const activeMatch = await (
+              tx.match as PrismaClient['match']
+            ).findFirst({
+              where: { roomId, status: 'COUNTDOWN' },
+              orderBy: { createdAt: 'desc' },
+            });
+            if (activeMatch) {
+              matchIdToCancel = activeMatch.id;
+              await (tx.match as PrismaClient['match']).update({
+                where: { id: activeMatch.id },
+                data: { status: 'INTERRUPTED' },
+              });
+            }
+          }
+
+          await tx.roomMembership.updateMany({
+            where: { roomId, leftAt: null },
+            data: { isReady: false },
+          });
+
+          const updatedRoom = await tx.room.update({
+            where: { id: roomId },
+            data: {
+              status: 'LOBBY',
+              lastActivityAt: now,
+            },
+            include: ACTIVE_MEMBERSHIPS_INCLUDE,
+          });
+
+          deps.assertActiveSocket?.();
+
+          return {
+            roomState: mapRoomToState(updatedRoom, (id) =>
+              lifecycleManager.getConnectionStatus(id),
+            ),
+            changed: true,
+            cancelledCountdown: true,
+            cancelledMatchId: matchIdToCancel,
+          };
+        }
+
+        if (activeMembership.isReady === isReady) {
+          return {
+            roomState: mapRoomToState(txRoom, (id) =>
+              lifecycleManager.getConnectionStatus(id),
+            ),
+            changed: false,
+            cancelledCountdown: false,
+            cancelledMatchId: null as string | null,
+          };
+        }
+
+        deps.assertActiveSocket?.();
+
+        await tx.roomMembership.update({
+          where: {
+            roomId_guestId: {
+              roomId,
+              guestId: guest.guestId,
+            },
+          },
+          data: {
+            isReady,
+          },
+        });
+
+        const updatedRoom = await tx.room.update({
+          where: { id: roomId },
+          data: {
+            lastActivityAt: now,
+          },
+          include: ACTIVE_MEMBERSHIPS_INCLUDE,
+        });
+
+        deps.assertActiveSocket?.();
+
+        return {
+          roomState: mapRoomToState(updatedRoom, (id) =>
+            lifecycleManager.getConnectionStatus(id),
+          ),
+          changed: true,
+          cancelledCountdown: false,
+          cancelledMatchId: null as string | null,
+        };
+      }),
     );
-    if (!activeMembership) {
-      throw new AppError(
-        403,
-        'FORBIDDEN',
-        'Only active room members can change readiness.',
-      );
-    }
 
-    if (activeMembership.isReady === isReady) {
-      return {
-        roomState: mapRoomToState(txRoom, (id) =>
-          lifecycleManager.getConnectionStatus(id),
-        ),
-        changed: false,
-      };
-    }
-
-    deps.assertActiveSocket?.();
-
-    await tx.roomMembership.update({
-      where: {
-        roomId_guestId: {
-          roomId,
-          guestId: guest.guestId,
-        },
-      },
-      data: {
-        isReady,
-      },
+  if (cancelledCountdown) {
+    matchCountdownService.emitCancelledCountdown(roomId, cancelledMatchId, {
+      io: deps.io,
+      now: deps.now,
     });
-
-    const updatedRoom = await tx.room.update({
-      where: { id: roomId },
-      data: {
-        lastActivityAt: now,
-      },
-      include: ACTIVE_MEMBERSHIPS_INCLUDE,
-    });
-
-    deps.assertActiveSocket?.();
-
-    return {
-      roomState: mapRoomToState(updatedRoom, (id) =>
-        lifecycleManager.getConnectionStatus(id),
-      ),
-      changed: true,
-    };
-  });
+  }
 
   if (changed && deps.io) {
     deps.io
