@@ -1023,4 +1023,88 @@ describe('M3.7.3c DrawingRecoveryCoordinator', () => {
     resolveDestroyRetry({ ok: true });
     expect(await destroyRetryPromise).toBe(false);
   });
+
+  it('M3.8: preserves pending commands and keeps interaction gated when server returns a corrupt snapshot', async () => {
+    const idb = new IDBFactory();
+    const pendingDraft = {
+      clientOperationId: 'local_keep_1',
+      operation: makeStroke(0, 0.25) as DrawingCommandOperation,
+    };
+    const localQueued = {
+      clientOperationId: 'local_keep_2',
+      operation: makeStroke(1, 0.55) as DrawingCommandOperation,
+    };
+
+    const { coordinator, controller, draftStore } = setupHarness({
+      idb,
+      syncImpl: async () =>
+        ({
+          mode: 'snapshot',
+          roomId: SCOPE.roomId,
+          roundId: SCOPE.roundId,
+          snapshot: {
+            ...makeSnapshot({ lastSequence: 0 }),
+            version: 999,
+          },
+          subsequentOperations: [],
+        }) as unknown as DrawingSyncResponse,
+    });
+
+    controller.enqueue(pendingDraft);
+    controller.enqueue(localQueued);
+
+    const res = await coordinator.recover(SCOPE);
+    expect(res).toMatchObject({
+      ok: false,
+      reason: 'validation_error',
+      retryable: false,
+    });
+    expect(coordinator.getState().status).toBe('failed');
+    expect(coordinator.getState().isInteractionAllowed).toBe(false);
+    expect(controller.getPendingCommands()).toEqual([
+      pendingDraft,
+      localQueued,
+    ]);
+    expect(await draftStore.loadPendingCommands(SCOPE)).toEqual({
+      ok: true,
+      commands: [],
+    });
+  });
+
+  it('M3.8: preserves pending commands and keeps interaction gated when server returns a sequence gap', async () => {
+    const local1 = {
+      clientOperationId: 'gap_keep_1',
+      operation: makeStroke(0, 0.15) as DrawingCommandOperation,
+    };
+    const local2 = {
+      clientOperationId: 'gap_keep_2',
+      operation: makeStroke(1, 0.45) as DrawingCommandOperation,
+    };
+
+    const { coordinator, controller, engine } = setupHarness({
+      syncImpl: async () => ({
+        mode: 'delta',
+        roomId: SCOPE.roomId,
+        roundId: SCOPE.roundId,
+        lastSequence: 2,
+        operations: [
+          {
+            clientOperationId: 'srv_gap_2',
+            sequence: 2,
+            operation: makeStroke(2, 0.7),
+          },
+        ],
+      }),
+    });
+
+    controller.enqueue(local1);
+    controller.enqueue(local2);
+
+    const res = await coordinator.recover(SCOPE);
+    expect(res.ok).toBe(false);
+    expect(coordinator.getState().status).toBe('failed');
+    expect(coordinator.getState().isInteractionAllowed).toBe(false);
+    expect(engine.getCanonicalSequence()).toBe(-1);
+    expect(controller.getPendingCommands()).toEqual([local1, local2]);
+  });
 });
