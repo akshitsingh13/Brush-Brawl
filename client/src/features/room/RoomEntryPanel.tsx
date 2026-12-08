@@ -6,6 +6,7 @@ import {
 } from '@draw-battle/shared';
 import { useEffect, useState, type FormEvent } from 'react';
 import { createRoom, requestJoinRoom } from '../../services/api';
+import { getErrorMessage } from '../../utils/errors';
 import { AVATAR_DISPLAY } from '../guest/avatarDisplay';
 import { formatRemainingSeconds, normalizeRoomCodeInput } from './roomHelpers';
 import type { OutgoingJoinOutcome, RoomTransientNotice } from './useRoomSocket';
@@ -98,9 +99,7 @@ export function RoomEntryPanel({
       onClearOutgoingJoinOutcome();
       onRoomCreated(created);
     } catch (error) {
-      setCreateError(
-        error instanceof Error ? error.message : 'Unable to create room.',
-      );
+      setCreateError(getErrorMessage(error, 'Unable to create room.'));
     } finally {
       setIsCreating(false);
     }
@@ -129,9 +128,7 @@ export function RoomEntryPanel({
       setPendingRequest(pending);
       setNowMs(Date.now());
     } catch (error) {
-      setJoinError(
-        error instanceof Error ? error.message : 'Unable to send join request.',
-      );
+      setJoinError(getErrorMessage(error, 'Unable to send join request.'));
     } finally {
       setIsJoining(false);
     }

@@ -7,6 +7,7 @@ import {
   type CreateGuestRequest,
 } from '@draw-battle/shared';
 import { useState, type FormEvent } from 'react';
+import { getErrorMessage } from '../../utils/errors';
 import { AVATAR_DISPLAY } from './avatarDisplay';
 
 export interface GuestEntryFormProps {
@@ -51,9 +52,10 @@ export function GuestEntryForm({
       });
     } catch (error) {
       setSubmitError(
-        error instanceof Error
-          ? error.message
-          : 'Unable to start guest session. Please try again.',
+        getErrorMessage(
+          error,
+          'Unable to start guest session. Please try again.',
+        ),
       );
     } finally {
       setIsSubmitting(false);

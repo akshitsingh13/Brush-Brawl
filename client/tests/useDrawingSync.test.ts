@@ -146,7 +146,12 @@ describe('M3.7.3d useDrawingSync & room recovery integration', () => {
 
   it('triggers recovery exactly once after successful room reconnect sync, skips failed sync, and deduplicates repeated reconnects', async () => {
     const socket = createMockRoomSocket(true);
-    const engine = new DrawingEngine({ surface: createMockSurface() });
+    const engine = new DrawingEngine({
+      surface: {
+        ...createMockSurface(),
+        clientToLogical: (x: number, y: number) => ({ x, y }),
+      } as never,
+    });
     const controller = new DrawingSyncController({
       socket: socket as unknown as DrawingSyncSocket,
       roomId: SCOPE.roomId,
@@ -292,7 +297,12 @@ describe('M3.7.3d useDrawingSync & room recovery integration', () => {
 
   it('handles SESSION_REPLACED exactly once, cancels active recovery, stops controller, and exposes replaced', async () => {
     const socket = createMockRoomSocket(true);
-    const engine = new DrawingEngine({ surface: createMockSurface() });
+    const engine = new DrawingEngine({
+      surface: {
+        ...createMockSurface(),
+        clientToLogical: (x: number, y: number) => ({ x, y }),
+      } as never,
+    });
     const controller = new DrawingSyncController({
       socket: socket as unknown as DrawingSyncSocket,
       roomId: SCOPE.roomId,
@@ -378,7 +388,12 @@ describe('M3.7.3d useDrawingSync & room recovery integration', () => {
 
   it('cleans up listeners on unmount while preserving externally owned controller and coordinator', () => {
     const socket = createMockRoomSocket(true);
-    const engine = new DrawingEngine({ surface: createMockSurface() });
+    const engine = new DrawingEngine({
+      surface: {
+        ...createMockSurface(),
+        clientToLogical: (x: number, y: number) => ({ x, y }),
+      } as never,
+    });
     const controller = new DrawingSyncController({
       socket: socket as unknown as DrawingSyncSocket,
       roomId: SCOPE.roomId,
@@ -519,5 +534,53 @@ describe('M3.7.3d useDrawingSync & room recovery integration', () => {
       roomId: SCOPE.roomId,
       lastSequence: -1,
     });
+  });
+
+  it('resumes an internally owned controller when re-bound after engine transitions from null to ready', () => {
+    const socket = createMockRoomSocket(true);
+    const controller = new DrawingSyncController({
+      socket: socket as unknown as DrawingSyncSocket,
+      roomId: SCOPE.roomId,
+      roundId: SCOPE.roundId,
+    });
+    const engine = new DrawingEngine({ surface: createMockSurface() });
+
+    // First mount with engine: null, then cleanup runs when engine becomes ready
+    const cleanupInitial = bindDrawingSyncLifecycle({
+      controller,
+      isInternallyOwned: true,
+      onState: vi.fn(),
+      engine: null,
+    });
+    cleanupInitial();
+
+    // Second bind with ready engine must resume controller so drawn strokes enqueue
+    const cleanupReady = bindDrawingSyncLifecycle({
+      controller,
+      isInternallyOwned: true,
+      onState: vi.fn(),
+      engine,
+    });
+
+    const enqueued = controller.enqueue({
+      clientOperationId: 'op_after_rebind',
+      operation: {
+        sequence: 1,
+        type: 'stroke',
+        tool: 'brush',
+        color: '#111827',
+        size: 4,
+        opacity: 1,
+        points: [
+          { x: 0.2, y: 0.2 },
+          { x: 0.4, y: 0.4 },
+        ],
+      },
+    });
+    expect(enqueued).toBe(true);
+    expect(controller.getState().pendingCount).toBe(1);
+
+    cleanupReady();
+    engine.destroy();
   });
 });

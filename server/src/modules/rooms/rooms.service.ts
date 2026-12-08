@@ -32,7 +32,6 @@ import {
   roomResponseSchema,
   roomSettingsSchema,
   roomStateSchema,
-  roomUpdatedPayloadSchema,
   sendChatMessageRequestSchema,
   setPlayerReadyRequestSchema,
   setRoomJoinOpenRequestSchema,
@@ -88,6 +87,7 @@ import {
 import { generateRoomCode } from './room.code.js';
 import {
   ACTIVE_MEMBERSHIPS_INCLUDE,
+  emitRoomUpdated,
   lockRoomForUpdate,
   mapRoomToState,
   type RoomWithActiveMemberships,
@@ -611,12 +611,7 @@ export async function approveJoinRequest(
           SOCKET_EVENTS.ROOM_JOIN_APPROVED,
           roomJoinApprovedPayloadSchema.parse(response),
         );
-      deps.io
-        .to(roomChannel(roomId))
-        .emit(
-          SOCKET_EVENTS.ROOM_UPDATED,
-          roomUpdatedPayloadSchema.parse({ room: response.room }),
-        );
+      emitRoomUpdated(deps.io, roomId, response.room);
     }
 
     return response;
@@ -938,12 +933,7 @@ export async function leaveRoom(
       await deps.io
         .in(guestChannel(guest.guestId))
         .socketsLeave(roomChannel(roomId));
-      deps.io
-        .to(roomChannel(roomId))
-        .emit(
-          SOCKET_EVENTS.ROOM_UPDATED,
-          roomUpdatedPayloadSchema.parse({ room: txResult.room }),
-        );
+      emitRoomUpdated(deps.io, roomId, txResult.room);
     }
   }
 
@@ -1098,12 +1088,7 @@ export async function kickPlayer(
         SOCKET_EVENTS.ROOM_KICKED,
         roomKickedPayloadSchema.parse({ roomId }),
       );
-    deps.io
-      .to(roomChannel(roomId))
-      .emit(
-        SOCKET_EVENTS.ROOM_UPDATED,
-        roomUpdatedPayloadSchema.parse({ room: roomState }),
-      );
+    emitRoomUpdated(deps.io, roomId, roomState);
   }
 
   return kickPlayerResponseSchema.parse({
@@ -1202,12 +1187,7 @@ export async function regenerateRoomCode(
   joinRequestStore.cancelRequestsByRoom(roomId);
 
   if (deps.io) {
-    deps.io
-      .to(roomChannel(roomId))
-      .emit(
-        SOCKET_EVENTS.ROOM_UPDATED,
-        roomUpdatedPayloadSchema.parse({ room: roomState }),
-      );
+    emitRoomUpdated(deps.io, roomId, roomState);
   }
 
   return roomState;
@@ -1273,12 +1253,7 @@ export async function setRoomJoinOpen(
   });
 
   if (deps.io) {
-    deps.io
-      .to(roomChannel(roomId))
-      .emit(
-        SOCKET_EVENTS.ROOM_UPDATED,
-        roomUpdatedPayloadSchema.parse({ room: roomState }),
-      );
+    emitRoomUpdated(deps.io, roomId, roomState);
   }
 
   return roomState;
@@ -1512,12 +1487,7 @@ export async function acceptHostTransfer(
           SOCKET_EVENTS.ROOM_HOST_TRANSFER_ACCEPTED,
           roomHostTransferAcceptedPayloadSchema.parse(response),
         );
-      deps.io
-        .to(roomChannel(roomId))
-        .emit(
-          SOCKET_EVENTS.ROOM_UPDATED,
-          roomUpdatedPayloadSchema.parse({ room: response.room }),
-        );
+      emitRoomUpdated(deps.io, roomId, response.room);
     }
 
     return response;
@@ -1717,12 +1687,7 @@ export async function updateRoomSettings(
   });
 
   if (deps.io) {
-    deps.io
-      .to(roomChannel(roomId))
-      .emit(
-        SOCKET_EVENTS.ROOM_UPDATED,
-        roomUpdatedPayloadSchema.parse({ room: roomState }),
-      );
+    emitRoomUpdated(deps.io, roomId, roomState);
   }
 
   return roomState;
@@ -1888,13 +1853,8 @@ export async function setPlayerReady(
     });
   }
 
-  if (changed && deps.io) {
-    deps.io
-      .to(roomChannel(roomId))
-      .emit(
-        SOCKET_EVENTS.ROOM_UPDATED,
-        roomUpdatedPayloadSchema.parse({ room: roomState }),
-      );
+  if (changed) {
+    emitRoomUpdated(deps.io, roomId, roomState);
   }
 
   return roomState;

@@ -22,6 +22,7 @@ import { MatchProgressionService } from '../dist/modules/match/matchProgression.
 import { MatchRecoveryService } from '../dist/modules/match/matchRecovery.service.js';
 import { MatchRevealService } from '../dist/modules/match/matchReveal.service.js';
 import { MatchTimerService } from '../dist/modules/match/matchTimer.service.js';
+import { InMemorySubmissionArtifactStore } from '../dist/modules/match/submissionArtifact.store.js';
 import {
   DISCONNECT_GRACE_TTL_MS,
   RoomLifecycleManager,
@@ -191,14 +192,43 @@ function createInMemoryRecoveryDb() {
         async ({
           where,
         }: {
-          where?: { closedAt?: null; status?: { in: MatchStatus[] } };
+          where?: {
+            closedAt?: null;
+            status?: { in: MatchStatus[] };
+            OR?: Array<{
+              status?: { in: MatchStatus[] };
+              matches?: { some?: { status?: { in: MatchStatus[] } } };
+            }>;
+          };
         }) =>
           [...rooms.values()]
-            .filter(
-              (r) =>
-                (where?.closedAt === undefined || r.closedAt === null) &&
-                (!where?.status?.in || where.status.in.includes(r.status)),
-            )
+            .filter((r) => {
+              if (where?.closedAt !== undefined && r.closedAt !== null) {
+                return false;
+              }
+              if (where?.status?.in && !where.status.in.includes(r.status)) {
+                return false;
+              }
+              if (where?.OR) {
+                const roomMatches = [...matches.values()].filter(
+                  (m) => m.roomId === r.id,
+                );
+                return where.OR.some((clause) => {
+                  if (
+                    clause.status?.in &&
+                    clause.status.in.includes(r.status)
+                  ) {
+                    return true;
+                  }
+                  const matchIn = clause.matches?.some?.status?.in;
+                  if (matchIn) {
+                    return roomMatches.some((m) => matchIn.includes(m.status));
+                  }
+                  return false;
+                });
+              }
+              return true;
+            })
             .map((r) => ({
               ...r,
               memberships: memberships
@@ -365,6 +395,7 @@ function createInMemoryRecoveryDb() {
       hostId: string;
       guestId: string;
       status: MatchStatus;
+      roomStatus?: MatchStatus;
       currentRoundNumber: number;
       playerOneScore?: number;
       playerTwoScore?: number;
@@ -388,7 +419,7 @@ function createInMemoryRecoveryDb() {
         id: opts.roomId,
         code: 'REC234',
         hostId: opts.hostId,
-        status: opts.status,
+        status: opts.roomStatus ?? opts.status,
         joinOpen: false,
         difficulty: 'medium',
         rounds: 3,
@@ -896,5 +927,182 @@ describe('M4.9 MatchRecoveryService & Active Match Grace/Reconnect/Startup', () 
     await vi.advanceTimersByTimeAsync(1_000);
     expect(onCountdownCompleted).toHaveBeenCalledTimes(1);
     expect(timerService.hasActiveTimer('room_ra', 'round_ra')).toBe(true);
+  });
+
+  it('reconciles Room=ROUND_ACTIVE with Match=EVALUATING, resumes reveal when artifacts exist, and disables caching on /recovery', async () => {
+    const now = new Date('2026-12-06T12:00:10.000Z');
+    const p1 = await createGuest('MismatchP1');
+    const p2 = await createGuest('MismatchP2');
+    const artifactStore = new InMemorySubmissionArtifactStore();
+
+    const { imagePath: p1Path } = await artifactStore.saveCanonicalDrawing({
+      roomId: 'room_mismatch',
+      matchId: 'match_mismatch',
+      roundId: 'round_mismatch',
+      guestId: p1.guest.guestId,
+      operations: [
+        {
+          sequence: 1,
+          type: 'stroke',
+          tool: 'brush',
+          color: '#111827',
+          size: 4,
+          opacity: 1,
+          points: [
+            { x: 0.1, y: 0.1 },
+            { x: 0.5, y: 0.5 },
+          ],
+        },
+      ],
+      savedAt: now,
+    });
+
+    db.seedMatchState({
+      roomId: 'room_mismatch',
+      matchId: 'match_mismatch',
+      hostId: p1.guest.guestId,
+      guestId: p2.guest.guestId,
+      roomStatus: 'ROUND_ACTIVE',
+      status: 'EVALUATING',
+      currentRoundNumber: 1,
+      round: {
+        id: 'round_mismatch',
+        roundNumber: 1,
+        isSuddenDeath: false,
+        targetWord: 'cat',
+        status: 'ENDED',
+        startedAt: new Date(now.getTime() - 60_000),
+        endsAt: now,
+        endedAt: now,
+      },
+      submissions: [
+        {
+          id: 'sub_mm_1',
+          roundId: 'round_mismatch',
+          guestId: p1.guest.guestId,
+          imagePath: p1Path,
+          isBlank: false,
+          submittedAt: now,
+        },
+        {
+          id: 'sub_mm_2',
+          roundId: 'round_mismatch',
+          guestId: p2.guest.guestId,
+          imagePath: null,
+          isBlank: true,
+          submittedAt: now,
+        },
+      ],
+    });
+
+    const app = createApp({
+      prisma: db.prisma as never,
+      lifecycleManager,
+      matchRevealService: revealService,
+      matchRecoveryService: recoveryService,
+      submissionArtifactStore: artifactStore,
+    });
+    const customServer = createServer(app);
+    await new Promise<void>((resolve) => customServer.listen(0, resolve));
+    try {
+      const port = (customServer.address() as AddressInfo).port;
+
+      const response = await fetch(
+        `http://127.0.0.1:${port}/api/rooms/room_mismatch/recovery`,
+        {
+          headers: {
+            cookie: `${GUEST_SESSION_COOKIE_NAME}=${p1.rawToken}`,
+          },
+        },
+      );
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('etag')).toBeNull();
+
+      const body = (await response.json()) as MatchRecoveryResponse;
+      expect(body.room.status).toBe('EVALUATING');
+      expect(body.match?.status).toBe('EVALUATING');
+      expect(body.activeRound).toBeNull();
+      expect(body.reveal).not.toBeNull();
+      expect(body.reveal?.roundId).toBe('round_mismatch');
+      expect(db.getRoom('room_mismatch')?.status).toBe('EVALUATING');
+    } finally {
+      await new Promise<void>((resolve) => customServer.close(() => resolve()));
+    }
+  });
+
+  it('transitions EVALUATING match with missing non-blank artifacts to INTERRUPTED on startup and recovery', async () => {
+    const now = new Date('2026-12-06T12:00:10.000Z');
+    const p1 = await createGuest('LostArtP1');
+    const p2 = await createGuest('LostArtP2');
+    const emptyArtifactStore = new InMemorySubmissionArtifactStore();
+
+    db.seedMatchState({
+      roomId: 'room_lost_art',
+      matchId: 'match_lost_art',
+      hostId: p1.guest.guestId,
+      guestId: p2.guest.guestId,
+      roomStatus: 'ROUND_ACTIVE',
+      status: 'EVALUATING',
+      currentRoundNumber: 1,
+      round: {
+        id: 'round_lost_art',
+        roundNumber: 1,
+        isSuddenDeath: false,
+        targetWord: 'dog',
+        status: 'ENDED',
+        startedAt: new Date(now.getTime() - 60_000),
+        endsAt: now,
+        endedAt: now,
+      },
+      submissions: [
+        {
+          id: 'sub_la_1',
+          roundId: 'round_lost_art',
+          guestId: p1.guest.guestId,
+          imagePath: 'submissions/room_lost_art/round_lost_art/p1.json',
+          isBlank: false,
+          submittedAt: now,
+        },
+        {
+          id: 'sub_la_2',
+          roundId: 'round_lost_art',
+          guestId: p2.guest.guestId,
+          imagePath: null,
+          isBlank: true,
+          submittedAt: now,
+        },
+      ],
+    });
+
+    const startup = await recoveryService.recoverActiveMatchesOnStartup({
+      prisma: db.prisma as never,
+      io,
+      lifecycleManager,
+      matchCountdownService: countdownService,
+      matchTimerService: timerService,
+      matchRevealService: revealService,
+      matchProgressionService: progressionService,
+      artifactStore: emptyArtifactStore,
+    });
+
+    expect(startup.interruptedMatchIds).toEqual(['match_lost_art']);
+    expect(db.getRoom('room_lost_art')?.status).toBe('INTERRUPTED');
+    expect(db.getMatch('match_lost_art')?.status).toBe('INTERRUPTED');
+
+    const recovered = await recoveryService.getRecoveryState(
+      p1.guest,
+      'room_lost_art',
+      {
+        prisma: db.prisma as never,
+        lifecycleManager,
+        matchRevealService: revealService,
+        artifactStore: emptyArtifactStore,
+      },
+    );
+    expect(recovered.room.status).toBe('INTERRUPTED');
+    expect(recovered.match?.status).toBe('INTERRUPTED');
+    expect(recovered.matchResult?.status).toBe('INTERRUPTED');
   });
 });

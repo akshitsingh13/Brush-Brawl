@@ -1,4 +1,5 @@
 import type {
+  GameCountdownPayload,
   GuestIdentity,
   LobbyChatMessage,
   PendingHostTransfer,
@@ -20,6 +21,7 @@ import {
   setRoomJoinOpen,
   updateRoomSettings,
 } from '../../services/api';
+import { getErrorMessage } from '../../utils/errors';
 import { AVATAR_DISPLAY } from '../guest/avatarDisplay';
 import { LobbyChatPanel } from './LobbyChatPanel';
 import { PlayerSlotCard } from './PlayerSlotCard';
@@ -40,6 +42,8 @@ export interface LobbyScreenProps {
   pendingHostTransfer: PendingHostTransfer | null;
   chatMessages: LobbyChatMessage[];
   isLoadingChat: boolean;
+  countdown?: GameCountdownPayload | null;
+  onStartMatch?: (roomId: string) => Promise<unknown>;
   notice: RoomTransientNotice | null;
   onClearNotice: () => void;
   onRoomUpdated: (room: RoomState | null) => void;
@@ -77,6 +81,8 @@ export function LobbyScreen({
   pendingHostTransfer,
   chatMessages,
   isLoadingChat,
+  countdown = null,
+  onStartMatch,
   notice,
   onClearNotice,
   onRoomUpdated,
@@ -85,6 +91,7 @@ export function LobbyScreen({
   const [isBusy, setIsBusy] = useState(false);
   const [isTogglingReady, setIsTogglingReady] = useState(false);
   const [isSavingSettings, setIsSavingSettings] = useState(false);
+  const [isStartingMatch, setIsStartingMatch] = useState(false);
   const [confirmingLeave, setConfirmingLeave] = useState(false);
   const [copiedTarget, setCopiedTarget] = useState<'code' | 'link' | null>(
     null,
@@ -96,21 +103,37 @@ export function LobbyScreen({
     room.players.find((p) => p.guestId === guest.guestId) ?? null;
   const bothPlayersReady =
     room.players.length === 2 && room.players.every((p) => p.isReady);
+  const isCountingDown =
+    room.status === 'COUNTDOWN' || Boolean(countdown && !countdown.cancelled);
+  const canStartMatch =
+    isHost &&
+    room.status === 'LOBBY' &&
+    bothPlayersReady &&
+    connectionState === 'connected' &&
+    Boolean(onStartMatch) &&
+    !isBusy &&
+    !isSavingSettings &&
+    !isTogglingReady &&
+    !isStartingMatch;
   const incomingTransferForGuest =
     pendingHostTransfer && pendingHostTransfer.toGuestId === guest.guestId
       ? pendingHostTransfer
       : null;
 
   useEffect(() => {
-    if (pendingJoinRequests.length === 0 && !pendingHostTransfer) {
+    if (
+      pendingJoinRequests.length === 0 &&
+      !pendingHostTransfer &&
+      !isCountingDown
+    ) {
       return;
     }
     setNowMs(Date.now());
     const interval = setInterval(() => {
       setNowMs(Date.now());
-    }, 1000);
+    }, 500);
     return () => clearInterval(interval);
-  }, [pendingJoinRequests.length, pendingHostTransfer]);
+  }, [pendingJoinRequests.length, pendingHostTransfer, isCountingDown]);
 
   async function copyToClipboard(text: string, target: 'code' | 'link') {
     try {
@@ -133,7 +156,7 @@ export function LobbyScreen({
     try {
       await fn();
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : 'Action failed.');
+      setActionError(getErrorMessage(error, 'Action failed.'));
     } finally {
       setIsBusy(false);
     }
@@ -149,11 +172,24 @@ export function LobbyScreen({
       const updated = await updateRoomSettings(room.id, nextSettings);
       onRoomUpdated(updated);
     } catch (error) {
-      setActionError(
-        error instanceof Error ? error.message : 'Failed to save settings.',
-      );
+      setActionError(getErrorMessage(error, 'Failed to save settings.'));
     } finally {
       setIsSavingSettings(false);
+    }
+  }
+
+  async function handleStartMatch() {
+    if (!onStartMatch || !canStartMatch) {
+      return;
+    }
+    setActionError(null);
+    setIsStartingMatch(true);
+    try {
+      await onStartMatch(room.id);
+    } catch (error) {
+      setActionError(getErrorMessage(error, 'Unable to start the match.'));
+    } finally {
+      setIsStartingMatch(false);
     }
   }
 
@@ -167,9 +203,7 @@ export function LobbyScreen({
       const updated = await setPlayerReady(room.id, !selfPlayer.isReady);
       onRoomUpdated(updated);
     } catch (error) {
-      setActionError(
-        error instanceof Error ? error.message : 'Failed to update readiness.',
-      );
+      setActionError(getErrorMessage(error, 'Failed to update readiness.'));
     } finally {
       setIsTogglingReady(false);
     }
@@ -484,6 +518,22 @@ export function LobbyScreen({
             />
           </div>
 
+          {isCountingDown ? (
+            <div
+              className="banner banner-info"
+              role="status"
+              data-testid="lobby-countdown-banner"
+            >
+              <span>
+                Match starting in{' '}
+                {countdown
+                  ? formatRemainingSeconds(countdown.endsAt, nowMs)
+                  : 5}
+                s…
+              </span>
+            </div>
+          ) : null}
+
           {selfPlayer ? (
             <div className="ready-bar" data-testid="ready-bar">
               <span className="ready-bar-status">
@@ -493,22 +543,39 @@ export function LobbyScreen({
                     ? 'You are ready. Waiting for opponent…'
                     : 'Mark yourself ready when you are set.'}
               </span>
-              <button
-                type="button"
-                className={`btn ${
-                  selfPlayer.isReady ? 'btn-secondary' : 'btn-primary'
-                }`}
-                disabled={isTogglingReady || isBusy}
-                aria-pressed={selfPlayer.isReady}
-                data-testid="ready-toggle-btn"
-                onClick={() => void handleToggleReady()}
-              >
-                {isTogglingReady
-                  ? 'Updating…'
-                  : selfPlayer.isReady
-                    ? 'Cancel Ready'
-                    : 'Ready Up'}
-              </button>
+              <div className="ready-bar-actions">
+                <button
+                  type="button"
+                  className={`btn ${
+                    selfPlayer.isReady ? 'btn-secondary' : 'btn-primary'
+                  }`}
+                  disabled={isTogglingReady || isBusy || isStartingMatch}
+                  aria-pressed={selfPlayer.isReady}
+                  data-testid="ready-toggle-btn"
+                  onClick={() => void handleToggleReady()}
+                >
+                  {isTogglingReady
+                    ? 'Updating…'
+                    : selfPlayer.isReady
+                      ? 'Cancel Ready'
+                      : 'Ready Up'}
+                </button>
+                {isHost ? (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={!canStartMatch}
+                    data-testid="start-match-btn"
+                    onClick={() => void handleStartMatch()}
+                  >
+                    {isStartingMatch
+                      ? 'Starting…'
+                      : isCountingDown
+                        ? 'Countdown Active…'
+                        : 'Start Match'}
+                  </button>
+                ) : null}
+              </div>
             </div>
           ) : null}
         </section>

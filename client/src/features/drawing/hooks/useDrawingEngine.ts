@@ -1,4 +1,5 @@
 import { ZOOM_STEP } from '@draw-battle/shared';
+import { getErrorMessage } from '../../../utils/errors';
 import {
   useCallback,
   useEffect,
@@ -367,9 +368,7 @@ export function useDrawingEngine(
       await engine.downloadPng(filename);
       return true;
     } catch (error) {
-      setExportError(
-        error instanceof Error ? error.message : 'Failed to export PNG.',
-      );
+      setExportError(getErrorMessage(error, 'Failed to export PNG.'));
       return false;
     }
   }, []);

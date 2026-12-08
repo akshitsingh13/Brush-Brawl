@@ -691,6 +691,13 @@ body {
   color: var(--color-muted);
 }
 
+.ready-bar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
 .chat-panel {
   gap: 0.75rem;
 }

@@ -3,7 +3,6 @@ import {
   matchRecoveryResponseSchema,
   matchResultPayloadSchema,
   roomIdParamsSchema,
-  roomUpdatedPayloadSchema,
   roundResultPayloadSchema,
   SOCKET_EVENTS,
   type GuestIdentity,
@@ -18,6 +17,7 @@ import { roomChannel, type TypedSocketServer } from '../../sockets/channels.js';
 import { authorizeRoomMember } from '../rooms/room.authorization.js';
 import {
   ACTIVE_MEMBERSHIPS_INCLUDE,
+  emitRoomUpdated,
   lockRoomForUpdate,
   mapRoomToState,
 } from '../rooms/room.helpers.js';
@@ -37,6 +37,7 @@ import {
 } from './matchProgression.service.js';
 import {
   defaultMatchRevealService,
+  type MatchRevealPrismaClient,
   type MatchRevealService,
 } from './matchReveal.service.js';
 import {
@@ -48,6 +49,10 @@ import {
   defaultMatchSubmissionService,
   type MatchSubmissionService,
 } from './matchSubmission.service.js';
+import {
+  defaultSubmissionArtifactStore,
+  type SubmissionArtifactStore,
+} from './submissionArtifact.store.js';
 import {
   defaultMatchTimerService,
   type MatchTimerService,
@@ -79,6 +84,7 @@ export interface MatchRecoveryDeps {
   matchSubmissionService?: MatchSubmissionService;
   matchRevealService?: MatchRevealService;
   matchProgressionService?: MatchProgressionService;
+  artifactStore?: SubmissionArtifactStore;
   onCountdownCompleted?: (
     context: CountdownCompletedContext,
   ) => void | Promise<void>;
@@ -286,12 +292,7 @@ export class MatchRecoveryService {
         this.clearAllMatchTimers(roomId, deps);
 
         if (deps.io) {
-          deps.io
-            .to(roomChannel(roomId))
-            .emit(
-              SOCKET_EVENTS.ROOM_UPDATED,
-              roomUpdatedPayloadSchema.parse({ room: txResult.room }),
-            );
+          emitRoomUpdated(deps.io, roomId, txResult.room);
           deps.io
             .to(roomChannel(roomId))
             .emit(SOCKET_EVENTS.MATCH_RESULT, txResult.matchResult);
@@ -413,12 +414,7 @@ export class MatchRecoveryService {
       this.clearAllMatchTimers(roomId, deps);
 
       if (deps.io) {
-        deps.io
-          .to(roomChannel(roomId))
-          .emit(
-            SOCKET_EVENTS.ROOM_UPDATED,
-            roomUpdatedPayloadSchema.parse({ room: txResult.room }),
-          );
+        emitRoomUpdated(deps.io, roomId, txResult.room);
         deps.io
           .to(roomChannel(roomId))
           .emit(SOCKET_EVENTS.MATCH_RESULT, txResult.matchResult);
@@ -457,7 +453,7 @@ export class MatchRecoveryService {
       throw new AppError(404, 'NOT_FOUND', 'Room not found.');
     }
 
-    const roomState = mapRoomToState(room, (id) =>
+    let roomState = mapRoomToState(room, (id) =>
       lifecycleManager.getConnectionStatus(id),
     );
 
@@ -488,6 +484,25 @@ export class MatchRecoveryService {
       );
     }
 
+    let matchStatus = match.status as MatchStatus;
+    let completedAtIso = match.completedAt
+      ? match.completedAt.toISOString()
+      : null;
+
+    if (
+      ACTIVE_MATCH_STATUS_SET.has(matchStatus) &&
+      roomState.status !== matchStatus
+    ) {
+      await prisma.room.update({
+        where: { id: roomId },
+        data: { status: matchStatus, lastActivityAt: now },
+      });
+      roomState = {
+        ...roomState,
+        status: matchStatus,
+      };
+    }
+
     let countdown = null;
     if (match.status === 'COUNTDOWN') {
       const activeCd = matchCountdownService.getActiveCountdown(roomId);
@@ -512,6 +527,7 @@ export class MatchRecoveryService {
     let activeRound = null;
     let reveal = null;
     let roundResult = null;
+    let matchResult = null;
 
     if (match.currentRoundNumber > 0) {
       const currentRound = await prisma.round.findFirst({
@@ -528,8 +544,7 @@ export class MatchRecoveryService {
 
       if (currentRound) {
         if (
-          (match.status === 'ROUND_ACTIVE' ||
-            match.status === 'SUDDEN_DEATH') &&
+          (matchStatus === 'ROUND_ACTIVE' || matchStatus === 'SUDDEN_DEATH') &&
           currentRound.startedAt &&
           currentRound.endsAt
         ) {
@@ -547,14 +562,73 @@ export class MatchRecoveryService {
           };
         }
 
-        if (match.status === 'EVALUATING' || match.status === 'ROUND_RESULT') {
+        if (matchStatus === 'EVALUATING') {
+          reveal = matchRevealService.getCachedRevealForRoom(
+            roomId,
+            currentRound.id,
+          );
+          if (!reveal) {
+            const artifactStore =
+              deps.artifactStore ?? defaultSubmissionArtifactStore;
+            const hasBothEndedSubmissions =
+              currentRound.status === 'ENDED' &&
+              currentRound.submissions.length === 2;
+            const artifactsAvailable =
+              hasBothEndedSubmissions &&
+              (await this.areRoundArtifactsAvailable(
+                currentRound.submissions,
+                artifactStore,
+              ));
+
+            if (artifactsAvailable) {
+              const revealed = await matchRevealService.revealRound(
+                {
+                  roomId,
+                  matchId: match.id,
+                  roundId: currentRound.id,
+                },
+                {
+                  prisma: prisma as unknown as MatchRevealPrismaClient,
+                  io: deps.io,
+                  matchTimerService: deps.matchTimerService,
+                  artifactStore,
+                  now: deps.now,
+                },
+              );
+              if (revealed) {
+                reveal = revealed.reveal;
+              }
+            } else {
+              const matchTimerService =
+                deps.matchTimerService ?? defaultMatchTimerService;
+              const interrupted = await matchTimerService.runWithRoomLock(
+                roomId,
+                () =>
+                  this.interruptWithoutLock(
+                    roomId,
+                    match.id,
+                    hasBothEndedSubmissions
+                      ? 'Drawing artifacts unavailable during match recovery.'
+                      : 'Incomplete evaluation submissions during match recovery.',
+                    deps,
+                  ),
+              );
+              if (interrupted) {
+                roomState = interrupted.room;
+                matchStatus = 'INTERRUPTED';
+                matchResult = interrupted.matchResult;
+                completedAtIso = interrupted.matchResult.completedAt;
+              }
+            }
+          }
+        } else if (matchStatus === 'ROUND_RESULT') {
           reveal = matchRevealService.getCachedRevealForRoom(
             roomId,
             currentRound.id,
           );
         }
 
-        if (match.status === 'ROUND_RESULT') {
+        if (matchStatus === 'ROUND_RESULT') {
           const p1Sub = currentRound.submissions.find(
             (s) => s.guestId === match.playerOneGuestId,
           );
@@ -606,13 +680,15 @@ export class MatchRecoveryService {
       }
     }
 
-    let matchResult = null;
-    if (match.status === 'MATCH_COMPLETED' || match.status === 'INTERRUPTED') {
+    if (
+      !matchResult &&
+      (matchStatus === 'MATCH_COMPLETED' || matchStatus === 'INTERRUPTED')
+    ) {
       const counts = computeRoundCounts(match.currentRoundNumber, room.rounds);
       matchResult = matchResultPayloadSchema.parse({
         roomId,
         matchId: match.id,
-        status: match.status,
+        status: matchStatus,
         winnerGuestId: match.winnerGuestId,
         players: [
           {
@@ -633,7 +709,7 @@ export class MatchRecoveryService {
       room: roomState,
       match: {
         matchId: match.id,
-        status: match.status as MatchStatus,
+        status: matchStatus,
         currentRoundNumber: match.currentRoundNumber,
         totalRegularRounds: room.rounds,
         playerOneGuestId: match.playerOneGuestId,
@@ -641,7 +717,7 @@ export class MatchRecoveryService {
         playerOneScore: match.playerOneScore,
         playerTwoScore: match.playerTwoScore,
         winnerGuestId: match.winnerGuestId,
-        completedAt: match.completedAt ? match.completedAt.toISOString() : null,
+        completedAt: completedAtIso,
       },
       countdown,
       activeRound,
@@ -671,15 +747,31 @@ export class MatchRecoveryService {
     const activeRooms = await prisma.room.findMany({
       where: {
         closedAt: null,
-        status: { in: [...ACTIVE_MATCH_STATUSES] },
+        OR: [
+          { status: { in: [...ACTIVE_MATCH_STATUSES] } },
+          {
+            matches: {
+              some: { status: { in: [...ACTIVE_MATCH_STATUSES] } },
+            },
+          },
+        ],
       },
       include: ACTIVE_MEMBERSHIPS_INCLUDE,
     });
 
+    const matchRevealService =
+      deps.matchRevealService ?? defaultMatchRevealService;
+    const artifactStore = deps.artifactStore ?? defaultSubmissionArtifactStore;
     const recoveredMatchIds: string[] = [];
     const interruptedMatchIds: string[] = [];
 
     for (const room of activeRooms) {
+      let pendingReveal: {
+        roomId: string;
+        matchId: string;
+        roundId: string;
+      } | null = null;
+
       await matchTimerService.runWithRoomLock(room.id, async () => {
         const match = await prisma.match.findFirst({
           where: { roomId: room.id },
@@ -692,6 +784,13 @@ export class MatchRecoveryService {
           return;
         }
         this.recoveredStartupMatches.add(match.id);
+
+        if (room.status !== match.status) {
+          await prisma.room.update({
+            where: { id: room.id },
+            data: { status: match.status, lastActivityAt: now },
+          });
+        }
 
         if (match.status === 'COUNTDOWN') {
           const startMs =
@@ -776,7 +875,29 @@ export class MatchRecoveryService {
             interruptedMatchIds.push(match.id);
             return;
           }
-          // Preserve EVALUATING state and secured submissions for M5 evaluation recovery
+
+          const artifactsAvailable = await this.areRoundArtifactsAvailable(
+            round.submissions,
+            artifactStore,
+          );
+          if (!artifactsAvailable) {
+            await this.interruptWithoutLock(
+              room.id,
+              match.id,
+              'Drawing artifacts unavailable after server interruption.',
+              deps,
+            );
+            interruptedMatchIds.push(match.id);
+            return;
+          }
+
+          if (!matchRevealService.getCachedRevealForRoom(room.id, round.id)) {
+            pendingReveal = {
+              roomId: room.id,
+              matchId: match.id,
+              roundId: round.id,
+            };
+          }
           recoveredMatchIds.push(match.id);
           return;
         }
@@ -814,9 +935,6 @@ export class MatchRecoveryService {
               roomId: room.id,
               matchId: match.id,
               roundId: round.id,
-              roundNumber: round.roundNumber,
-              isSuddenDeath: round.isSuddenDeath,
-              result: {} as never,
               appliedAt,
             },
             {
@@ -833,9 +951,40 @@ export class MatchRecoveryService {
           recoveredMatchIds.push(match.id);
         }
       });
+
+      if (pendingReveal) {
+        await matchRevealService.revealRound(pendingReveal, {
+          prisma: prisma as unknown as MatchRevealPrismaClient,
+          io: deps.io,
+          matchTimerService,
+          artifactStore,
+          now: deps.now,
+        });
+      }
     }
 
     return { recoveredMatchIds, interruptedMatchIds };
+  }
+
+  private async areRoundArtifactsAvailable(
+    submissions: ReadonlyArray<{
+      readonly isBlank: boolean;
+      readonly imagePath: string | null;
+    }>,
+    artifactStore: SubmissionArtifactStore,
+  ): Promise<boolean> {
+    for (const sub of submissions) {
+      if (!sub.isBlank) {
+        if (!sub.imagePath) {
+          return false;
+        }
+        const artifact = await artifactStore.getArtifact(sub.imagePath);
+        if (!artifact) {
+          return false;
+        }
+      }
+    }
+    return true;
   }
 
   private async interruptWithoutLock(
@@ -843,7 +992,7 @@ export class MatchRecoveryService {
     matchId: string,
     reason: string,
     deps: MatchRecoveryDeps,
-  ): Promise<void> {
+  ) {
     const prisma = deps.prisma ?? getPrismaClient();
     const lifecycleManager =
       deps.lifecycleManager ?? defaultRoomLifecycleManager;
@@ -919,16 +1068,13 @@ export class MatchRecoveryService {
     });
 
     if (txResult && deps.io) {
-      deps.io
-        .to(roomChannel(roomId))
-        .emit(
-          SOCKET_EVENTS.ROOM_UPDATED,
-          roomUpdatedPayloadSchema.parse({ room: txResult.room }),
-        );
+      emitRoomUpdated(deps.io, roomId, txResult.room);
       deps.io
         .to(roomChannel(roomId))
         .emit(SOCKET_EVENTS.MATCH_RESULT, txResult.matchResult);
     }
+
+    return txResult;
   }
 }
 

@@ -235,6 +235,9 @@ export function createDrawingRecoveryBridge(params: {
 export function bindDrawingSyncLifecycle(
   params: DrawingSyncLifecycleParams,
 ): () => void {
+  if (params.isInternallyOwned) {
+    params.controller.resume();
+  }
   const unsubscribeState = params.controller.subscribeState(params.onState);
   const detachEngine = params.engine
     ? params.controller.attachEngine(params.engine)

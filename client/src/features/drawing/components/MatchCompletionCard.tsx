@@ -4,6 +4,9 @@ export interface MatchCompletionCardProps {
   readonly matchResult: MatchResultPayload;
   readonly players: ReadonlyArray<PlayerState>;
   readonly currentGuestId: string;
+  readonly onLeaveRoom?: () => void;
+  readonly isLeavingRoom?: boolean;
+  readonly leaveError?: string | null;
 }
 
 /**
@@ -14,6 +17,9 @@ export function MatchCompletionCard({
   matchResult,
   players,
   currentGuestId,
+  onLeaveRoom,
+  isLeavingRoom = false,
+  leaveError = null,
 }: MatchCompletionCardProps) {
   const playerNameById = new Map(
     players.map((player) => [player.guestId, player.username]),
@@ -21,7 +27,7 @@ export function MatchCompletionCard({
 
   const winnerName = matchResult.winnerGuestId
     ? (playerNameById.get(matchResult.winnerGuestId) ??
-      matchResult.winnerGuestId)
+      (matchResult.winnerGuestId === currentGuestId ? 'You' : 'Opponent'))
     : null;
   const didCurrentUserWin = matchResult.winnerGuestId === currentGuestId;
 
@@ -29,12 +35,24 @@ export function MatchCompletionCard({
     <section
       aria-live="polite"
       className="flex flex-col gap-4 rounded-3xl border-2 border-[var(--db-border-strong,#242238)] bg-[var(--db-paper,#FFFDF7)] p-6 shadow-[0_4px_0_var(--db-border-strong,#242238)]"
+      style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}
       data-testid="match-completion-card"
     >
-      <header className="flex flex-wrap items-center justify-between gap-2">
+      <header
+        className="flex flex-wrap items-center justify-between gap-2"
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '0.5rem',
+        }}
+      >
         <div>
           <p className="text-xs font-bold uppercase tracking-wider text-[var(--db-ink-muted,#6B7280)]">
-            Match Complete
+            {matchResult.status === 'INTERRUPTED'
+              ? 'Match Interrupted'
+              : 'Match Complete'}
             {matchResult.suddenDeathRoundsPlayed &&
             matchResult.suddenDeathRoundsPlayed > 0
               ? ` · ${matchResult.suddenDeathRoundsPlayed} Sudden Death Round${matchResult.suddenDeathRoundsPlayed > 1 ? 's' : ''}`
@@ -55,32 +73,45 @@ export function MatchCompletionCard({
         ) : null}
       </header>
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <div
+        className="grid grid-cols-1 gap-3 sm:grid-cols-2"
+        style={{ display: 'grid', gap: '0.75rem' }}
+      >
         {matchResult.players.map((player) => {
           const isWinner = player.guestId === matchResult.winnerGuestId;
           const isSelf = player.guestId === currentGuestId;
-          const name = playerNameById.get(player.guestId) ?? player.guestId;
+          const name =
+            playerNameById.get(player.guestId) ?? (isSelf ? 'You' : 'Opponent');
           return (
             <div
               key={player.guestId}
               className="flex items-center justify-between rounded-2xl border-2 border-[var(--db-border-strong,#242238)] bg-[var(--db-surface,#FFFFFF)] px-4 py-3"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '0.75rem',
+              }}
               data-testid={
                 isWinner ? 'match-winner-row' : 'match-participant-row'
               }
             >
-              <div className="flex items-center gap-2">
+              <div
+                className="flex items-center gap-2"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '0.5rem',
+                }}
+              >
                 <span className="font-bold text-[var(--db-ink,#242238)]">
                   {name}
                 </span>
                 {isSelf ? (
-                  <span className="rounded-full bg-[var(--db-accent-soft,#EEF2FF)] px-2 py-0.5 text-xs font-semibold text-[var(--db-accent,#4F46E5)]">
-                    You
-                  </span>
+                  <span className="status-pill status-ready">You</span>
                 ) : null}
                 {isWinner ? (
-                  <span className="rounded-full bg-[#DCFCE7] px-2 py-0.5 text-xs font-semibold text-[#166534]">
-                    Winner
-                  </span>
+                  <span className="status-pill status-ready">Winner</span>
                 ) : null}
               </div>
               <span className="text-lg font-extrabold text-[var(--db-ink,#242238)]">
@@ -90,6 +121,32 @@ export function MatchCompletionCard({
           );
         })}
       </div>
+
+      {leaveError ? (
+        <p className="form-alert" role="alert">
+          {leaveError}
+        </p>
+      ) : null}
+
+      {onLeaveRoom ? (
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'flex-end',
+            gap: '0.75rem',
+          }}
+        >
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            disabled={isLeavingRoom}
+            data-testid="leave-completed-room-btn"
+            onClick={onLeaveRoom}
+          >
+            {isLeavingRoom ? 'Leaving…' : 'Leave Room'}
+          </button>
+        </div>
+      ) : null}
     </section>
   );
 }

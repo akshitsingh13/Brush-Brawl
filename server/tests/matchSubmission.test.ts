@@ -17,6 +17,7 @@ import type {
 import { DrawingStreamService } from '../dist/modules/drawing/drawingStream.service.js';
 import { createGuestSession } from '../dist/modules/guest/guest.service.js';
 import { GUEST_SESSION_COOKIE_NAME } from '../dist/modules/guest/guest.tokens.js';
+import { MatchRevealService } from '../dist/modules/match/matchReveal.service.js';
 import { MatchSubmissionService } from '../dist/modules/match/matchSubmission.service.js';
 import { MatchTimerService } from '../dist/modules/match/matchTimer.service.js';
 import { InMemorySubmissionArtifactStore } from '../dist/modules/match/submissionArtifact.store.js';
@@ -343,6 +344,7 @@ function createInMemorySubmissionDb() {
     getSubmissions: (roundId?: string) =>
       submissions.filter((s) => roundId === undefined || s.roundId === roundId),
     getRound: (roundId: string) => rounds.get(roundId),
+    getRoom: (roomId: string) => rooms.get(roomId),
     getMatch: (matchId: string) => matches.get(matchId),
     setFailNextSubmissionCreate: (fail: boolean) => {
       failNextSubmissionCreate = fail;
@@ -362,7 +364,7 @@ function createInMemorySubmissionDb() {
       const now = opts.startedAt;
       rooms.set(opts.roomId, {
         id: opts.roomId,
-        code: 'SUB123',
+        code: 'SUB234',
         hostId: opts.hostId,
         status: opts.matchStatus ?? 'ROUND_ACTIVE',
         joinOpen: false,
@@ -941,5 +943,141 @@ describe('M4.5 MatchSubmissionService & Canvas Locking', () => {
     // Genuinely blank: isBlank=true, imagePath=null
     expect(p2Sub.isBlank).toBe(true);
     expect(p2Sub.imagePath).toBeNull();
+  });
+
+  it('transitions Room and Match to EVALUATING on finalization so MatchRevealService succeeds and logs callback failures without crashing', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    vi.setSystemTime(new Date('2026-12-06T12:00:00.000Z'));
+
+    const p1 = await createGuest('RevFlowP1');
+    const p2 = await createGuest('RevFlowP2');
+    const startedAt = new Date('2026-12-06T12:00:00.000Z');
+    const endsAt = new Date('2026-12-06T12:01:00.000Z');
+    db.seedActiveRound({
+      roomId: 'room_1',
+      matchId: 'match_1',
+      roundId: 'round_1',
+      hostId: p1.guest.guestId,
+      guestId: p2.guest.guestId,
+      startedAt,
+      endsAt,
+    });
+
+    await streamService.acceptBatch(
+      p1.guest,
+      {
+        roomId: 'room_1',
+        roundId: 'round_1',
+        operations: [{ clientOperationId: 's1', operation: makeStrokeOp(0) }],
+      },
+      { prisma: db.prisma as never, now: () => new Date() },
+    );
+
+    const revealService = new MatchRevealService();
+    const roomEmits: Array<{ event: string; payload: unknown }> = [];
+    const originalTo = io.to.bind(io);
+    vi.spyOn(io, 'to').mockImplementation((room) => {
+      const b = originalTo(room);
+      const origEmit = b.emit.bind(b);
+      return {
+        ...b,
+        emit: (ev: string, p: unknown) => {
+          if (room === roomChannel('room_1')) {
+            roomEmits.push({ event: ev, payload: p });
+          }
+          return origEmit(ev as never, p as never);
+        },
+      } as ReturnType<TypedSocketServer['to']>;
+    });
+
+    submissionService.startFinalizationWindow(
+      {
+        roomId: 'room_1',
+        matchId: 'match_1',
+        roundId: 'round_1',
+        roundNumber: 1,
+        isSuddenDeath: false,
+        startedAt,
+        endsAt,
+        expiredAt: endsAt,
+        roundEnded: {
+          roomId: 'room_1',
+          matchId: 'match_1',
+          roundId: 'round_1',
+          roundNumber: 1,
+          reason: 'timer_expired',
+          endedAt: endsAt.toISOString(),
+        },
+      },
+      {
+        prisma: db.prisma as never,
+        io,
+        drawingStreamService: streamService,
+        matchTimerService: timerService,
+        artifactStore,
+        onRoundFinalized: async (ctx) => {
+          await revealService.revealRound(ctx, {
+            prisma: db.prisma as never,
+            io,
+            matchTimerService: timerService,
+            artifactStore,
+          });
+        },
+      },
+    );
+
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect(db.getRoom('room_1')?.status).toBe('EVALUATING');
+    expect(db.getMatch('match_1')?.status).toBe('EVALUATING');
+    expect(db.getRound('round_1')?.status).toBe('ENDED');
+    expect(
+      roomEmits.filter((e) => e.event === SOCKET_EVENTS.ROUND_REVEAL),
+    ).toHaveLength(1);
+    revealService.shutdown();
+
+    // Callback failure in finalization timer is caught & logged instead of crashing
+    const consoleErrorSpy = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => undefined);
+    db.seedActiveRound({
+      roomId: 'room_err',
+      matchId: 'match_err',
+      roundId: 'round_err',
+      hostId: p1.guest.guestId,
+      guestId: p2.guest.guestId,
+      startedAt,
+      endsAt,
+    });
+    submissionService.startFinalizationWindow(
+      {
+        roomId: 'room_err',
+        matchId: 'match_err',
+        roundId: 'round_err',
+        roundNumber: 1,
+        isSuddenDeath: false,
+        startedAt,
+        endsAt,
+        expiredAt: endsAt,
+        roundEnded: {
+          roomId: 'room_err',
+          matchId: 'match_err',
+          roundId: 'round_err',
+          roundNumber: 1,
+          reason: 'timer_expired',
+          endedAt: endsAt.toISOString(),
+        },
+      },
+      {
+        prisma: db.prisma as never,
+        drawingStreamService: streamService,
+        matchTimerService: timerService,
+        artifactStore,
+        onRoundFinalized: async () => {
+          throw new Error('Unexpected reveal failure');
+        },
+      },
+    );
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect(consoleErrorSpy).toHaveBeenCalled();
   });
 });

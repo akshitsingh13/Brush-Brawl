@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import {
   matchResultParamsSchema,
   matchResultPayloadSchema,
-  roomUpdatedPayloadSchema,
   SOCKET_EVENTS,
   type GuestIdentity,
   type MatchResultPayload,
@@ -16,6 +15,7 @@ import { roomChannel, type TypedSocketServer } from '../../sockets/channels.js';
 import { authorizeRoomMember } from '../rooms/room.authorization.js';
 import {
   ACTIVE_MEMBERSHIPS_INCLUDE,
+  emitRoomUpdated,
   lockRoomForUpdate,
   mapRoomToState,
 } from '../rooms/room.helpers.js';
@@ -44,6 +44,11 @@ export const RESULT_DISPLAY_MS = RESULT_DISPLAY_SECONDS * 1000;
 
 export type MatchProgressionPrismaClient = MatchCountdownPrismaClient &
   Pick<PrismaClient, 'round'>;
+
+export type ResultTransitionScheduleContext = Pick<
+  RoundResultAppliedContext,
+  'roomId' | 'matchId' | 'roundId' | 'appliedAt'
+>;
 
 export interface MatchProgressionDeps {
   prisma?: MatchProgressionPrismaClient;
@@ -208,7 +213,7 @@ export class MatchProgressionService {
    * has persisted the round's scores.
    */
   scheduleResultTransition(
-    context: RoundResultAppliedContext,
+    context: ResultTransitionScheduleContext,
     deps: MatchProgressionDeps = {},
   ): boolean {
     if (this.isShuttingDown || this.progressedRoundIds.has(context.roundId)) {
@@ -239,7 +244,12 @@ export class MatchProgressionService {
         context.roundId,
         token,
         deps,
-      );
+      ).catch((error) => {
+        console.error(
+          `[matchProgression] error advancing from round result ${context.roundId} in room ${context.roomId}:`,
+          error,
+        );
+      });
     }, delayMs);
     timer.unref?.();
 
@@ -435,12 +445,7 @@ export class MatchProgressionService {
         this.progressedRoundIds.add(roundId);
 
         if (txResult.kind === 'match_completed' && deps.io) {
-          deps.io
-            .to(roomChannel(roomId))
-            .emit(
-              SOCKET_EVENTS.ROOM_UPDATED,
-              roomUpdatedPayloadSchema.parse({ room: txResult.room }),
-            );
+          emitRoomUpdated(deps.io, roomId, txResult.room);
           deps.io
             .to(roomChannel(roomId))
             .emit(SOCKET_EVENTS.MATCH_RESULT, txResult.matchResult);

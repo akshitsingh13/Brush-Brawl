@@ -198,7 +198,12 @@ export class MatchTimerService {
     roomRounds.add(params.roundId);
 
     const timer = setTimeout(() => {
-      void this.handleRoundExpiry(params.roomId, token, deps);
+      void this.handleRoundExpiry(params.roomId, token, deps).catch((error) => {
+        console.error(
+          `[matchTimer] error handling round expiry for round ${params.roundId} in room ${params.roomId}:`,
+          error,
+        );
+      });
     }, delayMs);
     timer.unref?.();
 

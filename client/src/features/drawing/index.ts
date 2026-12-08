@@ -37,6 +37,10 @@ export {
 } from './canvas/HistoryManager';
 export { replayDrawingOperations } from './canvas/replay';
 export {
+  ActiveMatchScreen,
+  type ActiveMatchScreenProps,
+} from './components/ActiveMatchScreen';
+export {
   DrawingCanvas,
   type DrawingCanvasProps,
 } from './components/DrawingCanvas';

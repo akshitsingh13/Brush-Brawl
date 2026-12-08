@@ -4,15 +4,18 @@ import type {
   RoomState,
 } from '@draw-battle/shared';
 import { useEffect, useState } from 'react';
+import { getErrorMessage } from '../utils/errors';
 import { GuestEntryForm } from '../features/guest/GuestEntryForm';
 import {
   readGuestPreferences,
   writeGuestPreferences,
 } from '../features/guest/guestPreferences';
+import { ActiveMatchScreen } from '../features/drawing/components/ActiveMatchScreen';
 import { LobbyScreen } from '../features/room/LobbyScreen';
 import { RoomEntryPanel } from '../features/room/RoomEntryPanel';
 import { extractInviteCode } from '../features/room/roomHelpers';
 import { useRoomSocket } from '../features/room/useRoomSocket';
+import { resolveAppScreen } from './appScreen';
 import {
   createGuestSession,
   fetchCurrentRoom,
@@ -43,6 +46,10 @@ export default function App() {
     pendingHostTransfer,
     chatMessages,
     isLoadingChat,
+    socket,
+    countdown,
+    activeRound,
+    startMatch,
     notice,
     clearNotice,
   } = useRoomSocket({
@@ -69,9 +76,10 @@ export default function App() {
       } catch (error) {
         if (!cancelled) {
           setRestoreError(
-            error instanceof Error
-              ? error.message
-              : 'Could not check your previous guest session.',
+            getErrorMessage(
+              error,
+              'Could not check your previous guest session.',
+            ),
           );
         }
       } finally {
@@ -100,11 +108,12 @@ export default function App() {
   }
 
   const isWideView = Boolean(guest && !isRestoring);
+  const screen = resolveAppScreen({ isRestoring, guest, room });
 
   return (
     <main className="shell">
       <section className={`shell-card ${isWideView ? 'shell-card--wide' : ''}`}>
-        {isRestoring ? (
+        {screen === 'RESTORING' ? (
           <>
             <p className="shell-badge">Draw Battle · Guest Entry</p>
             <h1 className="shell-title">Draw Battle</h1>
@@ -112,41 +121,49 @@ export default function App() {
               Restoring guest session…
             </p>
           </>
-        ) : guest ? (
-          room ? (
-            <LobbyScreen
+        ) : screen === 'ACTIVE_MATCH' && guest && room ? (
+          <ActiveMatchScreen
+            guest={guest}
+            room={room}
+            socket={socket}
+            connectionState={connectionState}
+            initialActiveRound={activeRound}
+            onRoomUpdated={setRoom}
+          />
+        ) : screen === 'LOBBY' && guest && room ? (
+          <LobbyScreen
+            guest={guest}
+            room={room}
+            connectionState={connectionState}
+            socketError={socketError}
+            pendingJoinRequests={pendingJoinRequests}
+            onRemovePendingJoinRequest={removePendingJoinRequest}
+            pendingHostTransfer={pendingHostTransfer}
+            chatMessages={chatMessages}
+            isLoadingChat={isLoadingChat}
+            countdown={countdown}
+            onStartMatch={startMatch}
+            notice={notice}
+            onClearNotice={clearNotice}
+            onRoomUpdated={setRoom}
+          />
+        ) : screen === 'ROOM_ENTRY' && guest ? (
+          <>
+            <p className="shell-badge">Draw Battle · Private Rooms</p>
+            <h1 className="shell-title">Draw Battle</h1>
+            <p className="shell-subtitle">
+              Create a private 1v1 room or join with a friend&apos;s room code.
+            </p>
+            <RoomEntryPanel
               guest={guest}
-              room={room}
-              connectionState={connectionState}
-              socketError={socketError}
-              pendingJoinRequests={pendingJoinRequests}
-              onRemovePendingJoinRequest={removePendingJoinRequest}
-              pendingHostTransfer={pendingHostTransfer}
-              chatMessages={chatMessages}
-              isLoadingChat={isLoadingChat}
+              initialInviteCode={inviteCode}
+              outgoingJoinOutcome={outgoingJoinOutcome}
+              onClearOutgoingJoinOutcome={clearOutgoingJoinOutcome}
               notice={notice}
               onClearNotice={clearNotice}
-              onRoomUpdated={setRoom}
+              onRoomCreated={setRoom}
             />
-          ) : (
-            <>
-              <p className="shell-badge">Draw Battle · Private Rooms</p>
-              <h1 className="shell-title">Draw Battle</h1>
-              <p className="shell-subtitle">
-                Create a private 1v1 room or join with a friend&apos;s room
-                code.
-              </p>
-              <RoomEntryPanel
-                guest={guest}
-                initialInviteCode={inviteCode}
-                outgoingJoinOutcome={outgoingJoinOutcome}
-                onClearOutgoingJoinOutcome={clearOutgoingJoinOutcome}
-                notice={notice}
-                onClearNotice={clearNotice}
-                onRoomCreated={setRoom}
-              />
-            </>
-          )
+          </>
         ) : (
           <>
             <p className="shell-badge">Draw Battle · Guest Entry</p>

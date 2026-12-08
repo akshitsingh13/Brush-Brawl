@@ -145,6 +145,7 @@ export function createRoomsRouter(options: RoomsRouterOptions): Router {
         lifecycleManager: options.lifecycleManager,
       });
 
+      res.setHeader('Cache-Control', 'no-store');
       res.status(200).json(currentRoomResponseSchema.parse({ room }));
     },
   );
@@ -456,6 +457,7 @@ export function createRoomsRouter(options: RoomsRouterOptions): Router {
           prisma: options.prisma as MatchRevealPrismaClient | undefined,
         },
       );
+      res.setHeader('Cache-Control', 'no-store');
       res.status(200).json({ reveal });
     },
   );
@@ -497,6 +499,7 @@ export function createRoomsRouter(options: RoomsRouterOptions): Router {
           prisma: options.prisma as MatchResultPrismaClient | undefined,
         },
       );
+      res.setHeader('Cache-Control', 'no-store');
       res.status(200).json({ result });
     },
   );
@@ -515,6 +518,7 @@ export function createRoomsRouter(options: RoomsRouterOptions): Router {
           prisma: options.prisma as MatchProgressionPrismaClient | undefined,
         },
       );
+      res.setHeader('Cache-Control', 'no-store');
       res.status(200).json({ result });
     },
   );
@@ -530,10 +534,13 @@ export function createRoomsRouter(options: RoomsRouterOptions): Router {
         roomId,
         {
           prisma: options.prisma as MatchRecoveryPrismaClient | undefined,
+          io: options.getSocketServer?.(),
           lifecycleManager: options.lifecycleManager,
           matchRevealService,
+          artifactStore: options.submissionArtifactStore,
         },
       );
+      res.setHeader('Cache-Control', 'no-store');
       res.status(200).json(matchRecoveryResponseSchema.parse(recovery));
     },
   );

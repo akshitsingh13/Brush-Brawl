@@ -475,6 +475,13 @@ export class MatchSubmissionService {
                   status: 'EVALUATING',
                 },
               });
+              await tx.room.update({
+                where: { id: parsed.roomId },
+                data: {
+                  status: 'EVALUATING',
+                  lastActivityAt: now,
+                },
+              });
               roundEnded = roundEndedPayloadSchema.parse({
                 roomId: parsed.roomId,
                 matchId: txRound.matchId,
@@ -605,7 +612,12 @@ export class MatchSubmissionService {
         context.roundId,
         token,
         deps,
-      );
+      ).catch((error) => {
+        console.error(
+          `[matchSubmission] error finalizing expired round ${context.roundId} in room ${context.roomId}:`,
+          error,
+        );
+      });
     }, delayMs);
     timer.unref?.();
 
@@ -826,6 +838,13 @@ export class MatchSubmissionService {
                 where: { id: txRound.matchId },
                 data: {
                   status: 'EVALUATING',
+                },
+              });
+              await tx.room.update({
+                where: { id: roomId },
+                data: {
+                  status: 'EVALUATING',
+                  lastActivityAt: now,
                 },
               });
             }

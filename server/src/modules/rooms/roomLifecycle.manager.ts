@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import {
   roomClosedPayloadSchema,
   roomHostTransferCancelledPayloadSchema,
-  roomUpdatedPayloadSchema,
   sessionReplacedPayloadSchema,
   SOCKET_EVENTS,
   type PlayerConnectionStatus,
@@ -39,6 +38,7 @@ import {
 } from './social.service.js';
 import {
   ACTIVE_MEMBERSHIPS_INCLUDE,
+  emitRoomUpdated,
   lockRoomForUpdate,
   mapRoomToState,
 } from './room.helpers.js';
@@ -303,12 +303,7 @@ export class RoomLifecycleManager {
             return;
           }
           if (updatedState && deps.io) {
-            deps.io
-              .to(roomChannel(membership.roomId))
-              .emit(
-                SOCKET_EVENTS.ROOM_UPDATED,
-                roomUpdatedPayloadSchema.parse({ room: updatedState }),
-              );
+            emitRoomUpdated(deps.io, membership.roomId, updatedState);
           }
           continue;
         }
@@ -325,12 +320,7 @@ export class RoomLifecycleManager {
             const roomState = mapRoomToState(activeRoom, (id) =>
               this.getConnectionStatus(id),
             );
-            deps.io
-              .to(roomChannel(membership.roomId))
-              .emit(
-                SOCKET_EVENTS.ROOM_UPDATED,
-                roomUpdatedPayloadSchema.parse({ room: roomState }),
-              );
+            emitRoomUpdated(deps.io, membership.roomId, roomState);
           }
         }
       }
@@ -449,12 +439,7 @@ export class RoomLifecycleManager {
             );
           })();
       if (roomState && deps.io) {
-        deps.io
-          .to(roomChannel(membership.roomId))
-          .emit(
-            SOCKET_EVENTS.ROOM_UPDATED,
-            roomUpdatedPayloadSchema.parse({ room: roomState }),
-          );
+        emitRoomUpdated(deps.io, membership.roomId, roomState);
       }
     }
 
@@ -634,12 +619,7 @@ export class RoomLifecycleManager {
 
     if (deps.io) {
       await deps.io.in(guestChannel(guestId)).socketsLeave(roomChannel(roomId));
-      deps.io
-        .to(roomChannel(roomId))
-        .emit(
-          SOCKET_EVENTS.ROOM_UPDATED,
-          roomUpdatedPayloadSchema.parse({ room: txResult.room }),
-        );
+      emitRoomUpdated(deps.io, roomId, txResult.room);
     }
   }
 

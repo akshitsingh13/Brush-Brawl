@@ -1,6 +1,7 @@
 import type { MatchRecoveryResponse, RoomState } from '@draw-battle/shared';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchMatchRecovery } from '../../../services/api';
+import { getErrorMessage } from '../../../utils/errors';
 import type { MatchProgressionCoordinator } from './useMatchProgression';
 import type { RoundResultCoordinator } from './useRoundResult';
 import type { RoundRevealCoordinator } from './useRoundReveal';
@@ -182,10 +183,7 @@ export class MatchRecoveryCoordinator {
       this.setState({
         ...this.state,
         status: 'error',
-        error:
-          error instanceof Error
-            ? error.message
-            : 'Unable to recover match state.',
+        error: getErrorMessage(error, 'Unable to recover match state.'),
       });
       return null;
     }

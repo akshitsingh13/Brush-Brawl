@@ -6,7 +6,10 @@ import { defaultHostTransferStore } from './modules/rooms/hostTransfer.store.js'
 import { defaultJoinRequestStore } from './modules/rooms/joinRequests.store.js';
 import { defaultLobbyChatStore } from './modules/rooms/lobbyChat.store.js';
 import { defaultDrawingStreamService } from './modules/drawing/drawingStream.service.js';
-import { defaultMatchCountdownService } from './modules/match/matchCountdown.service.js';
+import {
+  defaultMatchCountdownService,
+  type CountdownCompletedContext,
+} from './modules/match/matchCountdown.service.js';
 import { defaultMatchProgressionService } from './modules/match/matchProgression.service.js';
 import { defaultMatchRecoveryService } from './modules/match/matchRecovery.service.js';
 import { defaultMatchResultService } from './modules/match/matchResult.service.js';
@@ -16,7 +19,10 @@ import {
   defaultMatchSubmissionService,
   type RoundFinalizedContext,
 } from './modules/match/matchSubmission.service.js';
-import { defaultMatchTimerService } from './modules/match/matchTimer.service.js';
+import {
+  defaultMatchTimerService,
+  type RoundExpiredContext,
+} from './modules/match/matchTimer.service.js';
 import { defaultSubmissionArtifactStore } from './modules/match/submissionArtifact.store.js';
 import { defaultRoomLifecycleManager } from './modules/rooms/roomLifecycle.manager.js';
 import { createSocketServer, type TypedSocketServer } from './sockets/index.js';
@@ -51,10 +57,36 @@ const httpServer = createServer(app);
 const handleRoundFinalized = async (
   finalizedContext: RoundFinalizedContext,
 ): Promise<void> => {
-  await defaultMatchRevealService.revealRound(finalizedContext, {
+  try {
+    await defaultMatchRevealService.revealRound(finalizedContext, {
+      io: ioRef.current,
+      matchTimerService: defaultMatchTimerService,
+      artifactStore: defaultSubmissionArtifactStore,
+    });
+  } catch (error) {
+    console.error(
+      `[server] failed to reveal round ${finalizedContext.roundId} in room ${finalizedContext.roomId}:`,
+      error,
+    );
+  }
+};
+const handleRoundExpired = (expiredContext: RoundExpiredContext): void => {
+  defaultMatchSubmissionService.startFinalizationWindow(expiredContext, {
     io: ioRef.current,
+    drawingStreamService: defaultDrawingStreamService,
     matchTimerService: defaultMatchTimerService,
     artifactStore: defaultSubmissionArtifactStore,
+    onRoundFinalized: handleRoundFinalized,
+  });
+};
+const handleCountdownCompleted = async (
+  context: CountdownCompletedContext,
+): Promise<void> => {
+  await defaultMatchRoundSetupService.setupNextRound(context, {
+    io: ioRef.current,
+    lifecycleManager: defaultRoomLifecycleManager,
+    matchTimerService: defaultMatchTimerService,
+    onRoundExpired: handleRoundExpired,
   });
 };
 const io = createSocketServer(httpServer, {
@@ -68,22 +100,7 @@ const io = createSocketServer(httpServer, {
   matchSubmissionService: defaultMatchSubmissionService,
   submissionArtifactStore: defaultSubmissionArtifactStore,
   onRoundFinalized: handleRoundFinalized,
-  onCountdownCompleted: async (context) => {
-    await defaultMatchRoundSetupService.setupNextRound(context, {
-      io: ioRef.current,
-      lifecycleManager: defaultRoomLifecycleManager,
-      matchTimerService: defaultMatchTimerService,
-      onRoundExpired: (expiredContext) => {
-        defaultMatchSubmissionService.startFinalizationWindow(expiredContext, {
-          io: ioRef.current,
-          drawingStreamService: defaultDrawingStreamService,
-          matchTimerService: defaultMatchTimerService,
-          artifactStore: defaultSubmissionArtifactStore,
-          onRoundFinalized: handleRoundFinalized,
-        });
-      },
-    });
-  },
+  onCountdownCompleted: handleCountdownCompleted,
 });
 ioRef.current = io;
 defaultRoomLifecycleManager.startInactivitySweep({
@@ -163,34 +180,9 @@ httpServer.listen(port, () => {
       matchSubmissionService: defaultMatchSubmissionService,
       matchRevealService: defaultMatchRevealService,
       matchProgressionService: defaultMatchProgressionService,
-      onCountdownCompleted: async (context) => {
-        await defaultMatchRoundSetupService.setupNextRound(context, {
-          io: ioRef.current,
-          lifecycleManager: defaultRoomLifecycleManager,
-          matchTimerService: defaultMatchTimerService,
-          onRoundExpired: (expiredContext) => {
-            defaultMatchSubmissionService.startFinalizationWindow(
-              expiredContext,
-              {
-                io: ioRef.current,
-                drawingStreamService: defaultDrawingStreamService,
-                matchTimerService: defaultMatchTimerService,
-                artifactStore: defaultSubmissionArtifactStore,
-                onRoundFinalized: handleRoundFinalized,
-              },
-            );
-          },
-        });
-      },
-      onRoundExpired: (expiredContext) => {
-        defaultMatchSubmissionService.startFinalizationWindow(expiredContext, {
-          io: ioRef.current,
-          drawingStreamService: defaultDrawingStreamService,
-          matchTimerService: defaultMatchTimerService,
-          artifactStore: defaultSubmissionArtifactStore,
-          onRoundFinalized: handleRoundFinalized,
-        });
-      },
+      artifactStore: defaultSubmissionArtifactStore,
+      onCountdownCompleted: handleCountdownCompleted,
+      onRoundExpired: handleRoundExpired,
     })
     .catch((err) => {
       console.error(

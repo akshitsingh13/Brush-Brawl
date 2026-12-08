@@ -9,6 +9,7 @@ import {
   fetchRevealedArtifact,
   fetchRevealedRound,
 } from '../../../services/api';
+import { getErrorMessage } from '../../../utils/errors';
 import type { DrawingSyncSocket } from '../sync/DrawingSyncController';
 
 export type RoundRevealStatus = 'idle' | 'loading' | 'ready' | 'error';
@@ -174,10 +175,7 @@ export class RoundRevealCoordinator {
         status: 'error',
         reveal: payload,
         artifactsBySubmissionId: {},
-        error:
-          error instanceof Error
-            ? error.message
-            : 'Unable to load revealed drawings.',
+        error: getErrorMessage(error, 'Unable to load revealed drawings.'),
       });
     }
   }

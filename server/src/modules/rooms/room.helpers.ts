@@ -1,10 +1,13 @@
 import {
   roomResponseSchema,
   roomStateSchema,
+  roomUpdatedPayloadSchema,
+  SOCKET_EVENTS,
   type PlayerConnectionStatus,
   type RoomState,
 } from '@draw-battle/shared';
 import type { PrismaClient } from '../../generated/prisma/client.js';
+import { roomChannel, type TypedSocketServer } from '../../sockets/channels.js';
 
 export interface ActiveRoomMembershipRecord {
   guestId: string;
@@ -86,4 +89,21 @@ export function mapRoomToState(
   });
 
   return roomResponseSchema.parse({ room: roomState }).room;
+}
+
+/**
+ * Broadcasts a validated `room:updated` event to all sockets in the room channel.
+ */
+export function emitRoomUpdated(
+  io: TypedSocketServer | undefined,
+  roomId: string,
+  room: RoomState,
+): void {
+  if (!io) {
+    return;
+  }
+  io.to(roomChannel(roomId)).emit(
+    SOCKET_EVENTS.ROOM_UPDATED,
+    roomUpdatedPayloadSchema.parse({ room }),
+  );
 }

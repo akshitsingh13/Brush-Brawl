@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
   gameStartedPayloadSchema,
-  roomUpdatedPayloadSchema,
   SOCKET_EVENTS,
   type GameStartedPayload,
   type RoomState,
@@ -15,6 +14,7 @@ import { AppError } from '../../middleware/errorHandler.js';
 import { roomChannel, type TypedSocketServer } from '../../sockets/channels.js';
 import {
   ACTIVE_MEMBERSHIPS_INCLUDE,
+  emitRoomUpdated,
   lockRoomForUpdate,
   mapRoomToState,
 } from '../rooms/room.helpers.js';
@@ -247,12 +247,7 @@ export class MatchRoundSetupService {
     );
 
     if (deps.io) {
-      deps.io
-        .to(roomChannel(context.roomId))
-        .emit(
-          SOCKET_EVENTS.ROOM_UPDATED,
-          roomUpdatedPayloadSchema.parse({ room: roomState }),
-        );
+      emitRoomUpdated(deps.io, context.roomId, roomState);
       deps.io
         .to(roomChannel(context.roomId))
         .emit(SOCKET_EVENTS.GAME_STARTED, gameStartedPayload);

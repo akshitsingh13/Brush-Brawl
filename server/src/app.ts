@@ -65,6 +65,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
   const clientOrigin = options.clientOrigin ?? DEFAULT_CLIENT_ORIGIN;
   const isProduction = options.isProduction ?? false;
   const app = express();
+  app.set('etag', false);
 
   app.use((req: Request, res: Response, next: NextFunction) => {
     res.setHeader('Vary', 'Origin');

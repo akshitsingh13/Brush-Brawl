@@ -91,6 +91,8 @@ describe('bindRoomSocket', () => {
     const onRoomClosed = vi.fn();
     const onRoomKicked = vi.fn();
     const onPlayerUpdated = vi.fn();
+    const onGameCountdown = vi.fn();
+    const onGameStarted = vi.fn();
     const onChatMessage = vi.fn();
     const onPresetMessage = vi.fn();
     const onReactionReceived = vi.fn();
@@ -110,6 +112,8 @@ describe('bindRoomSocket', () => {
       onRoomClosed,
       onRoomKicked,
       onPlayerUpdated,
+      onGameCountdown,
+      onGameStarted,
       onChatMessage,
       onPresetMessage,
       onReactionReceived,
@@ -199,6 +203,34 @@ describe('bindRoomSocket', () => {
     expect(onPlayerUpdated).toHaveBeenCalledTimes(1);
     expect(onPlayerUpdated).toHaveBeenCalledWith(updatedPlayer);
 
+    const validCountdown = {
+      roomId: 'room_1',
+      matchId: 'match_1',
+      secondsRemaining: 5,
+      endsAt: '2026-12-03T00:00:05.000Z',
+      cancelled: false,
+    };
+    socket.emitLocal(SOCKET_EVENTS.GAME_COUNTDOWN, validCountdown);
+    socket.emitLocal(SOCKET_EVENTS.GAME_COUNTDOWN, { bad: true });
+    expect(onGameCountdown).toHaveBeenCalledTimes(1);
+    expect(onGameCountdown).toHaveBeenCalledWith(validCountdown);
+
+    const validStarted = {
+      roomId: 'room_1',
+      matchId: 'match_1',
+      roundId: 'round_1',
+      roundNumber: 1,
+      totalRegularRounds: 3,
+      isSuddenDeath: false,
+      targetWord: 'mountain',
+      startedAt: '2026-12-03T00:00:05.000Z',
+      endsAt: '2026-12-03T00:01:05.000Z',
+    };
+    socket.emitLocal(SOCKET_EVENTS.GAME_STARTED, validStarted);
+    socket.emitLocal(SOCKET_EVENTS.GAME_STARTED, { bad: true });
+    expect(onGameStarted).toHaveBeenCalledTimes(1);
+    expect(onGameStarted).toHaveBeenCalledWith(validStarted);
+
     // Valid preset:message and reaction:received deliver; malformed are ignored
     const validPreset = {
       id: 'preset_1',
@@ -234,6 +266,8 @@ describe('bindRoomSocket', () => {
     expect(socket.listenerCount(SOCKET_EVENTS.ROOM_CLOSED)).toBe(0);
     expect(socket.listenerCount(SOCKET_EVENTS.ROOM_KICKED)).toBe(0);
     expect(socket.listenerCount(SOCKET_EVENTS.PLAYER_UPDATED)).toBe(0);
+    expect(socket.listenerCount(SOCKET_EVENTS.GAME_COUNTDOWN)).toBe(0);
+    expect(socket.listenerCount(SOCKET_EVENTS.GAME_STARTED)).toBe(0);
     expect(socket.listenerCount(SOCKET_EVENTS.CHAT_MESSAGE)).toBe(0);
     expect(socket.listenerCount(SOCKET_EVENTS.PRESET_MESSAGE)).toBe(0);
     expect(socket.listenerCount(SOCKET_EVENTS.REACTION_RECEIVED)).toBe(0);

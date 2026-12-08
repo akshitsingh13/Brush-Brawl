@@ -1,6 +1,9 @@
 import {
   SOCKET_EVENTS,
   chatMessagePayloadSchema,
+  gameCountdownPayloadSchema,
+  gameStartPayloadSchema,
+  gameStartedPayloadSchema,
   playerUpdatedPayloadSchema,
   presetMessagePayloadSchema,
   reactionReceivedPayloadSchema,
@@ -18,6 +21,8 @@ import {
   roomUpdatedPayloadSchema,
   sessionReplacedPayloadSchema,
   type ClientToServerEvents,
+  type GameCountdownPayload,
+  type GameStartedPayload,
   type GuestIdentity,
   type LobbyChatMessage,
   type PendingHostTransfer,
@@ -27,6 +32,7 @@ import {
   type ReactionReceivedPayload,
   type RoomState,
   type ServerToClientEvents,
+  type SocketAck,
 } from '@draw-battle/shared';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Socket } from 'socket.io-client';
@@ -83,6 +89,10 @@ export interface UseRoomSocketResult {
   presetMessages: PresetMessagePayload[];
   reactions: ReactionReceivedPayload[];
   isLoadingChat: boolean;
+  socket: TypedClientSocket | null;
+  countdown: GameCountdownPayload | null;
+  activeRound: GameStartedPayload | null;
+  startMatch: (roomId: string) => Promise<void>;
   notice: RoomTransientNotice | null;
   clearNotice: () => void;
 }
@@ -104,6 +114,8 @@ export interface BindRoomSocketHandlers {
   onRoomClosed: (notice: RoomTransientNotice) => void;
   onRoomKicked: (notice: RoomTransientNotice) => void;
   onPlayerUpdated?: (player: PlayerState) => void;
+  onGameCountdown?: (countdown: GameCountdownPayload) => void;
+  onGameStarted?: (started: GameStartedPayload) => void;
   onChatMessage?: (message: LobbyChatMessage) => void;
   onPresetMessage?: (message: PresetMessagePayload) => void;
   onReactionReceived?: (reaction: ReactionReceivedPayload) => void;
@@ -327,6 +339,20 @@ export function bindRoomSocket(
     }
   };
 
+  const handleGameCountdown = (raw: unknown) => {
+    const parsed = gameCountdownPayloadSchema.safeParse(raw);
+    if (parsed.success && !cancelled) {
+      handlers.onGameCountdown?.(parsed.data);
+    }
+  };
+
+  const handleGameStarted = (raw: unknown) => {
+    const parsed = gameStartedPayloadSchema.safeParse(raw);
+    if (parsed.success && !cancelled) {
+      handlers.onGameStarted?.(parsed.data);
+    }
+  };
+
   const handleChatMessage = (raw: unknown) => {
     const parsed = chatMessagePayloadSchema.safeParse(raw);
     if (parsed.success && !cancelled) {
@@ -388,6 +414,8 @@ export function bindRoomSocket(
     handleHostTransferExpired,
   );
   socket.on(SOCKET_EVENTS.PLAYER_UPDATED, handlePlayerUpdated);
+  socket.on(SOCKET_EVENTS.GAME_COUNTDOWN, handleGameCountdown);
+  socket.on(SOCKET_EVENTS.GAME_STARTED, handleGameStarted);
   socket.on(SOCKET_EVENTS.CHAT_MESSAGE, handleChatMessage);
   socket.on(SOCKET_EVENTS.PRESET_MESSAGE, handlePresetMessage);
   socket.on(SOCKET_EVENTS.REACTION_RECEIVED, handleReactionReceived);
@@ -431,6 +459,8 @@ export function bindRoomSocket(
       handleHostTransferExpired,
     );
     socket.off(SOCKET_EVENTS.PLAYER_UPDATED, handlePlayerUpdated);
+    socket.off(SOCKET_EVENTS.GAME_COUNTDOWN, handleGameCountdown);
+    socket.off(SOCKET_EVENTS.GAME_STARTED, handleGameStarted);
     socket.off(SOCKET_EVENTS.CHAT_MESSAGE, handleChatMessage);
     socket.off(SOCKET_EVENTS.PRESET_MESSAGE, handlePresetMessage);
     socket.off(SOCKET_EVENTS.REACTION_RECEIVED, handleReactionReceived);
@@ -474,7 +504,15 @@ export function useRoomSocket(
   );
   const [reactions, setReactions] = useState<ReactionReceivedPayload[]>([]);
   const [isLoadingChat, setIsLoadingChat] = useState(false);
+  const [socketState, setSocketState] = useState<TypedClientSocket | null>(
+    null,
+  );
+  const [countdown, setCountdown] = useState<GameCountdownPayload | null>(null);
+  const [activeRound, setActiveRound] = useState<GameStartedPayload | null>(
+    null,
+  );
   const [notice, setNotice] = useState<RoomTransientNotice | null>(null);
+  const socketRef = useRef<TypedClientSocket | null>(null);
 
   const guestId = guest?.guestId ?? null;
   const activeRoomId = room?.id ?? null;
@@ -536,6 +574,37 @@ export function useRoomSocket(
     setNotice((prev) => (prev?.type === 'session_replaced' ? prev : null));
   }, []);
 
+  const startMatch = useCallback((roomId: string): Promise<void> => {
+    const socket = socketRef.current;
+    if (!socket || !socket.connected) {
+      return Promise.reject(
+        new Error('Socket is not connected; unable to start match.'),
+      );
+    }
+    const payload = gameStartPayloadSchema.parse({ roomId });
+    return new Promise<void>((resolve, reject) => {
+      socket.emit(
+        SOCKET_EVENTS.GAME_START,
+        payload,
+        (response: SocketAck<void>) => {
+          if (!response || typeof response.ok !== 'boolean') {
+            reject(new Error('Malformed game:start acknowledgement.'));
+            return;
+          }
+          if (!response.ok) {
+            reject(
+              new Error(
+                response.error?.message ?? 'Unable to start the match.',
+              ),
+            );
+            return;
+          }
+          resolve();
+        },
+      );
+    });
+  }, []);
+
   useEffect(() => {
     if (!guestId) {
       sessionReplacedRef.current = false;
@@ -548,6 +617,9 @@ export function useRoomSocket(
       setChatMessages([]);
       setPresetMessages([]);
       setReactions([]);
+      setSocketState(null);
+      setCountdown(null);
+      setActiveRound(null);
       setNotice(null);
       return;
     }
@@ -557,11 +629,32 @@ export function useRoomSocket(
     }
 
     const socket = createSocket();
+    socketRef.current = socket;
+    setSocketState(socket);
 
-    return bindRoomSocket(socket, {
+    const unbind = bindRoomSocket(socket, {
       onConnectionState: setConnectionState,
       onSocketError: setSocketError,
-      onRoomChange: setRoom,
+      onRoomChange: (nextRoom) => {
+        setRoom(nextRoom);
+        if (!nextRoom || nextRoom.status === 'LOBBY') {
+          setCountdown(null);
+          setActiveRound(null);
+        }
+      },
+      onGameCountdown: (nextCountdown) => {
+        if (nextCountdown.roomId !== activeRoomIdRef.current) {
+          return;
+        }
+        setCountdown(nextCountdown.cancelled ? null : nextCountdown);
+      },
+      onGameStarted: (started) => {
+        if (started.roomId !== activeRoomIdRef.current) {
+          return;
+        }
+        setCountdown(null);
+        setActiveRound(started);
+      },
       onPlayerUpdated: (player) => {
         setRoom((prev) => applyPlayerUpdatedToRoom(prev, player));
       },
@@ -690,6 +783,13 @@ export function useRoomSocket(
       },
       loadCurrentRoom,
     });
+    return () => {
+      unbind();
+      if (socketRef.current === socket) {
+        socketRef.current = null;
+      }
+      setSocketState((prev) => (prev === socket ? null : prev));
+    };
   }, [guestId, createSocket, loadCurrentRoom]);
 
   return {
@@ -707,6 +807,10 @@ export function useRoomSocket(
     presetMessages,
     reactions,
     isLoadingChat,
+    socket: socketState,
+    countdown,
+    activeRound,
+    startMatch,
     notice,
     clearNotice,
   };
