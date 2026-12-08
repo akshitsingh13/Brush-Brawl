@@ -16,6 +16,11 @@ import type {
 import { createGuestSession } from '../dist/modules/guest/guest.service.js';
 import { GUEST_SESSION_COOKIE_NAME } from '../dist/modules/guest/guest.tokens.js';
 import {
+  type DrawingJudge,
+  type EvaluationResultInput,
+} from '../dist/modules/ai-judge/judge.contract.js';
+import type { MatchResultService } from '../dist/modules/match/matchResult.service.js';
+import {
   MatchRevealService,
   type EvaluationHandoffContext,
 } from '../dist/modules/match/matchReveal.service.js';
@@ -662,5 +667,231 @@ describe('M4.6 MatchRevealService & Authorized Artifact Retrieval', () => {
         },
       ),
     ).rejects.toThrow(/room not found/i);
+  });
+
+  it('invokes DrawingJudge when supplied without onRevealCompleted, preserves onRevealCompleted priority, and propagates judge errors', async () => {
+    const p1 = await createGuest('JudgeRevealP1');
+    const p2 = await createGuest('JudgeRevealP2');
+
+    // 1. Neither onRevealCompleted nor drawingJudge configured -> M4.6 reveal only
+    db.seedEvaluatingRound({
+      roomId: 'room_j_none',
+      matchId: 'match_j_none',
+      roundId: 'round_j_none',
+      hostId: p1.guest.guestId,
+      guestId: p2.guest.guestId,
+      submissions: [
+        {
+          id: 'sub_j_none_1',
+          roundId: 'round_j_none',
+          guestId: p1.guest.guestId,
+          imagePath: null,
+          isBlank: true,
+          submittedAt: new Date('2026-12-06T12:00:55.000Z'),
+        },
+        {
+          id: 'sub_j_none_2',
+          roundId: 'round_j_none',
+          guestId: p2.guest.guestId,
+          imagePath: null,
+          isBlank: true,
+          submittedAt: new Date('2026-12-06T12:00:56.000Z'),
+        },
+      ],
+    });
+    const noneRes = await revealService.revealRound(
+      {
+        roomId: 'room_j_none',
+        matchId: 'match_j_none',
+        roundId: 'round_j_none',
+      },
+      {
+        prisma: db.prisma as never,
+        io,
+        matchTimerService: timerService,
+        artifactStore,
+      },
+    );
+    expect(noneRes?.alreadyRevealed).toBe(false);
+    expect(db.getMatch('match_j_none')?.status).toBe('EVALUATING');
+
+    // 2. DrawingJudge supplied without onRevealCompleted -> judge + applyEvaluatedResult invoked without extra judge deps
+    db.seedEvaluatingRound({
+      roomId: 'room_j_only',
+      matchId: 'match_j_only',
+      roundId: 'round_j_only',
+      hostId: p1.guest.guestId,
+      guestId: p2.guest.guestId,
+      submissions: [
+        {
+          id: 'sub_j_only_1',
+          roundId: 'round_j_only',
+          guestId: p1.guest.guestId,
+          imagePath: null,
+          isBlank: true,
+          submittedAt: new Date('2026-12-06T12:00:55.000Z'),
+        },
+        {
+          id: 'sub_j_only_2',
+          roundId: 'round_j_only',
+          guestId: p2.guest.guestId,
+          imagePath: null,
+          isBlank: true,
+          submittedAt: new Date('2026-12-06T12:00:56.000Z'),
+        },
+      ],
+    });
+    const expectedResult: EvaluationResultInput = {
+      roomId: 'room_j_only',
+      matchId: 'match_j_only',
+      roundId: 'round_j_only',
+      modelId: 'test-model',
+      rubricVersion: 'v1',
+      scores: [
+        {
+          submissionId: 'sub_j_only_1',
+          guestId: p1.guest.guestId,
+          totalScore: 0,
+        },
+        {
+          submissionId: 'sub_j_only_2',
+          guestId: p2.guest.guestId,
+          totalScore: 0,
+        },
+      ],
+    };
+    const judge: DrawingJudge = {
+      evaluateRound: vi.fn(async () => expectedResult),
+    };
+    const applyEvaluatedResult = vi.fn(async () => null);
+    const mockResultService = {
+      applyEvaluatedResult,
+    } as unknown as MatchResultService;
+
+    await revealService.revealRound(
+      {
+        roomId: 'room_j_only',
+        matchId: 'match_j_only',
+        roundId: 'round_j_only',
+      },
+      {
+        prisma: db.prisma as never,
+        io,
+        matchTimerService: timerService,
+        artifactStore,
+        drawingJudge: judge,
+        matchResultService: mockResultService,
+      },
+    );
+    expect(judge.evaluateRound).toHaveBeenCalledTimes(1);
+    expect(applyEvaluatedResult).toHaveBeenCalledTimes(1);
+    const passedResultDeps = applyEvaluatedResult.mock.calls[0]?.[1] as Record<
+      string,
+      unknown
+    >;
+    expect('drawingJudge' in passedResultDeps).toBe(false);
+    expect('matchResultService' in passedResultDeps).toBe(false);
+
+    // 3. Both onRevealCompleted and drawingJudge supplied -> onRevealCompleted takes priority
+    db.seedEvaluatingRound({
+      roomId: 'room_j_prio',
+      matchId: 'match_j_prio',
+      roundId: 'round_j_prio',
+      hostId: p1.guest.guestId,
+      guestId: p2.guest.guestId,
+      submissions: [
+        {
+          id: 'sub_j_prio_1',
+          roundId: 'round_j_prio',
+          guestId: p1.guest.guestId,
+          imagePath: null,
+          isBlank: true,
+          submittedAt: new Date('2026-12-06T12:00:55.000Z'),
+        },
+        {
+          id: 'sub_j_prio_2',
+          roundId: 'round_j_prio',
+          guestId: p2.guest.guestId,
+          imagePath: null,
+          isBlank: true,
+          submittedAt: new Date('2026-12-06T12:00:56.000Z'),
+        },
+      ],
+    });
+    const prioJudge: DrawingJudge = {
+      evaluateRound: vi.fn(async () => expectedResult),
+    };
+    const onRevealCompleted = vi.fn();
+    await revealService.revealRound(
+      {
+        roomId: 'room_j_prio',
+        matchId: 'match_j_prio',
+        roundId: 'round_j_prio',
+      },
+      {
+        prisma: db.prisma as never,
+        io,
+        matchTimerService: timerService,
+        artifactStore,
+        drawingJudge: prioJudge,
+        onRevealCompleted,
+      },
+    );
+    expect(onRevealCompleted).toHaveBeenCalledTimes(1);
+    expect(prioJudge.evaluateRound).not.toHaveBeenCalled();
+
+    // 4. Judge failure propagates without calling applyEvaluatedResult
+    db.seedEvaluatingRound({
+      roomId: 'room_j_err',
+      matchId: 'match_j_err',
+      roundId: 'round_j_err',
+      hostId: p1.guest.guestId,
+      guestId: p2.guest.guestId,
+      submissions: [
+        {
+          id: 'sub_j_err_1',
+          roundId: 'round_j_err',
+          guestId: p1.guest.guestId,
+          imagePath: null,
+          isBlank: true,
+          submittedAt: new Date('2026-12-06T12:00:55.000Z'),
+        },
+        {
+          id: 'sub_j_err_2',
+          roundId: 'round_j_err',
+          guestId: p2.guest.guestId,
+          imagePath: null,
+          isBlank: true,
+          submittedAt: new Date('2026-12-06T12:00:56.000Z'),
+        },
+      ],
+    });
+    const failingJudge: DrawingJudge = {
+      evaluateRound: vi.fn(async () => {
+        throw new Error('Provider offline');
+      }),
+    };
+    const errApply = vi.fn(async () => null);
+    await expect(
+      revealService.revealRound(
+        {
+          roomId: 'room_j_err',
+          matchId: 'match_j_err',
+          roundId: 'round_j_err',
+        },
+        {
+          prisma: db.prisma as never,
+          io,
+          matchTimerService: timerService,
+          artifactStore,
+          drawingJudge: failingJudge,
+          matchResultService: {
+            applyEvaluatedResult: errApply,
+          } as unknown as MatchResultService,
+        },
+      ),
+    ).rejects.toThrow('Provider offline');
+    expect(errApply).not.toHaveBeenCalled();
+    expect(db.getMatch('match_j_err')?.status).toBe('EVALUATING');
   });
 });

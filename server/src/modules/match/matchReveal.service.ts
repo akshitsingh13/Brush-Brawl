@@ -16,11 +16,22 @@ import type {
 } from '../../generated/prisma/client.js';
 import { AppError } from '../../middleware/errorHandler.js';
 import { roomChannel, type TypedSocketServer } from '../../sockets/channels.js';
+import type {
+  DrawingJudge,
+  JudgeEvaluationRequest,
+} from '../ai-judge/judge.contract.js';
 import { authorizeRoomMember } from '../rooms/room.authorization.js';
 import {
   ACTIVE_MEMBERSHIPS_INCLUDE,
   lockRoomForUpdate,
 } from '../rooms/room.helpers.js';
+import {
+  defaultMatchResultService,
+  type ApplyRoundResultOutcome,
+  type MatchResultDeps,
+  type MatchResultPrismaClient,
+  type MatchResultService,
+} from './matchResult.service.js';
 import {
   defaultMatchTimerService,
   type MatchTimerService,
@@ -81,9 +92,64 @@ export interface MatchRevealDeps {
   now?: () => Date;
   matchTimerService?: MatchTimerService;
   artifactStore?: SubmissionArtifactStore;
+  drawingJudge?: DrawingJudge;
+  matchResultService?: MatchResultService;
   onRevealCompleted?: (
     context: EvaluationHandoffContext,
   ) => void | Promise<void>;
+}
+
+/**
+ * Projects the match-layer reveal handoff onto the narrower,
+ * provider-independent `JudgeEvaluationRequest` contract.
+ */
+export function toJudgeEvaluationRequest(
+  context: EvaluationHandoffContext,
+): JudgeEvaluationRequest {
+  const [first, second] = context.submissions;
+  return {
+    roomId: context.roomId,
+    matchId: context.matchId,
+    roundId: context.roundId,
+    targetWord: context.targetWord,
+    difficulty: context.difficulty,
+    submissions: [
+      {
+        submissionId: first.submissionId,
+        guestId: first.guestId,
+        isBlank: first.isBlank,
+        imagePath: first.imagePath,
+      },
+      {
+        submissionId: second.submissionId,
+        guestId: second.guestId,
+        isBlank: second.isBlank,
+        imagePath: second.imagePath,
+      },
+    ],
+  };
+}
+
+/**
+ * Requests round evaluation through the provider-independent `DrawingJudge`
+ * interface and forwards the result to `MatchResultService.applyEvaluatedResult`.
+ */
+export async function evaluateRevealedRoundWithJudge(
+  context: EvaluationHandoffContext,
+  deps: MatchResultDeps & {
+    readonly drawingJudge: DrawingJudge;
+    readonly matchResultService?: MatchResultService;
+  },
+): Promise<ApplyRoundResultOutcome> {
+  const { drawingJudge, matchResultService, ...resultDeps } = deps;
+  const evaluationResult = await drawingJudge.evaluateRound(
+    toJudgeEvaluationRequest(context),
+  );
+  const resolvedResultService = matchResultService ?? defaultMatchResultService;
+  return resolvedResultService.applyEvaluatedResult(
+    evaluationResult,
+    resultDeps,
+  );
 }
 
 export interface RevealRoundResult {
@@ -356,7 +422,18 @@ export class MatchRevealService {
     );
 
     if (handoffToNotify) {
-      await deps.onRevealCompleted?.(handoffToNotify);
+      if (deps.onRevealCompleted) {
+        await deps.onRevealCompleted(handoffToNotify);
+      } else if (deps.drawingJudge) {
+        await evaluateRevealedRoundWithJudge(handoffToNotify, {
+          prisma: deps.prisma as MatchResultPrismaClient | undefined,
+          io: deps.io,
+          now: deps.now,
+          matchTimerService: deps.matchTimerService,
+          drawingJudge: deps.drawingJudge,
+          matchResultService: deps.matchResultService,
+        });
+      }
     }
 
     return result;

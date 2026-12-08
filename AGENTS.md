@@ -210,6 +210,7 @@ A task that changes UI should consult both `DESIGN.md` and the `ui-implementatio
 ### Skill selection rules
 
 - Read only the skills relevant to the task; a task may require more than one.
+- **Mandatory across all implementation phases:** Always read and follow `.agents/skills/ai-slop-cleaner/SKILL.md` to prevent AI-generated code slop, duplication, dead code, unnecessary abstractions, and error-masking fallbacks.
 - For a UI task, consult `ui-implementation` and, when building React screens/components, `frontend-development`.
 - For canvas behaviour, consult `canvas-engine`; if strokes are synchronized, also consult `realtime-multiplayer`.
 - For socket or room communication, consult `realtime-multiplayer` and `security-and-privacy`.

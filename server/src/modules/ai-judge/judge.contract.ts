@@ -1,0 +1,89 @@
+import {
+  MAX_PLAYERS_PER_ROOM,
+  MAX_ROUND_SCORE,
+  type Difficulty,
+} from '@draw-battle/shared';
+import { z } from 'zod';
+
+export const evaluationBreakdownInputSchema = z.object({
+  recognizabilityScore: z.number().int().min(0).max(40),
+  keyFeaturesScore: z.number().int().min(0).max(30),
+  relevanceScore: z.number().int().min(0).max(15),
+  completenessScore: z.number().int().min(0).max(15),
+});
+
+export const playerEvaluationScoreInputSchema = z.object({
+  submissionId: z.string().trim().min(1),
+  guestId: z.string().trim().min(1),
+  totalScore: z.number().int().min(0).max(MAX_ROUND_SCORE),
+  breakdown: evaluationBreakdownInputSchema.optional(),
+});
+
+export const evaluationResultInputSchema = z
+  .object({
+    roomId: z.string().trim().min(1),
+    matchId: z.string().trim().min(1),
+    roundId: z.string().trim().min(1),
+    modelId: z.string().trim().min(1),
+    rubricVersion: z.string().trim().min(1),
+    scores: z
+      .array(playerEvaluationScoreInputSchema)
+      .length(MAX_PLAYERS_PER_ROOM),
+  })
+  .superRefine((data, ctx) => {
+    const [first, second] = data.scores;
+    if (first && second) {
+      if (first.guestId === second.guestId) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Round result scores must belong to two distinct players.',
+          path: ['scores'],
+        });
+      }
+      if (first.submissionId === second.submissionId) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message:
+            'Round result scores must reference two distinct submissions.',
+          path: ['scores'],
+        });
+      }
+    }
+  });
+
+export type EvaluationBreakdownInput = z.infer<
+  typeof evaluationBreakdownInputSchema
+>;
+
+export type PlayerEvaluationScoreInput = z.infer<
+  typeof playerEvaluationScoreInputSchema
+>;
+
+export type EvaluationResultInput = z.infer<typeof evaluationResultInputSchema>;
+
+export interface JudgeSubmissionInput {
+  readonly submissionId: string;
+  readonly guestId: string;
+  readonly isBlank: boolean;
+  readonly imagePath: string | null;
+}
+
+export interface JudgeEvaluationRequest {
+  readonly roomId: string;
+  readonly matchId: string;
+  readonly roundId: string;
+  readonly targetWord: string;
+  readonly difficulty: Difficulty;
+  readonly submissions: readonly [JudgeSubmissionInput, JudgeSubmissionInput];
+}
+
+/**
+ * Provider-independent judge boundary consumed by the match engine.
+ * Evaluates a revealed round and returns validated official score inputs
+ * without exposing provider SDKs or mutating match state.
+ */
+export interface DrawingJudge {
+  evaluateRound(
+    request: JudgeEvaluationRequest,
+  ): Promise<EvaluationResultInput>;
+}

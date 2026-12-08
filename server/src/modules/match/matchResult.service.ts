@@ -1,6 +1,4 @@
 import {
-  MAX_PLAYERS_PER_ROOM,
-  MAX_ROUND_SCORE,
   roundResultParamsSchema,
   roundResultPayloadSchema,
   SOCKET_EVENTS,
@@ -8,11 +6,16 @@ import {
   type MatchStatus,
   type RoundResultPayload,
 } from '@draw-battle/shared';
-import { z } from 'zod';
 import { getPrismaClient } from '../../database/prisma.js';
 import type { PrismaClient } from '../../generated/prisma/client.js';
 import { AppError } from '../../middleware/errorHandler.js';
 import { roomChannel, type TypedSocketServer } from '../../sockets/channels.js';
+import {
+  evaluationBreakdownInputSchema,
+  evaluationResultInputSchema,
+  playerEvaluationScoreInputSchema,
+  type EvaluationResultInput,
+} from '../ai-judge/judge.contract.js';
 import { authorizeRoomMember } from '../rooms/room.authorization.js';
 import {
   ACTIVE_MEMBERSHIPS_INCLUDE,
@@ -35,53 +38,12 @@ const POST_RESULT_ALLOWED_MATCH_STATUSES: ReadonlySet<MatchStatus> = new Set([
   'MATCH_COMPLETED',
 ]);
 
-export const evaluationBreakdownInputSchema = z.object({
-  recognizabilityScore: z.number().int().min(0).max(40),
-  keyFeaturesScore: z.number().int().min(0).max(30),
-  relevanceScore: z.number().int().min(0).max(15),
-  completenessScore: z.number().int().min(0).max(15),
-});
-
-export const playerEvaluationScoreInputSchema = z.object({
-  submissionId: z.string().trim().min(1),
-  guestId: z.string().trim().min(1),
-  totalScore: z.number().int().min(0).max(MAX_ROUND_SCORE),
-  breakdown: evaluationBreakdownInputSchema.optional(),
-});
-
-export const evaluationResultInputSchema = z
-  .object({
-    roomId: z.string().trim().min(1),
-    matchId: z.string().trim().min(1),
-    roundId: z.string().trim().min(1),
-    modelId: z.string().trim().min(1),
-    rubricVersion: z.string().trim().min(1),
-    scores: z
-      .array(playerEvaluationScoreInputSchema)
-      .length(MAX_PLAYERS_PER_ROOM),
-  })
-  .superRefine((data, ctx) => {
-    const [first, second] = data.scores;
-    if (first && second) {
-      if (first.guestId === second.guestId) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: 'Round result scores must belong to two distinct players.',
-          path: ['scores'],
-        });
-      }
-      if (first.submissionId === second.submissionId) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message:
-            'Round result scores must reference two distinct submissions.',
-          path: ['scores'],
-        });
-      }
-    }
-  });
-
-export type EvaluationResultInput = z.infer<typeof evaluationResultInputSchema>;
+export {
+  evaluationBreakdownInputSchema,
+  evaluationResultInputSchema,
+  playerEvaluationScoreInputSchema,
+  type EvaluationResultInput,
+};
 
 export type MatchResultPrismaClient = Pick<
   PrismaClient,
