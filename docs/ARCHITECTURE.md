@@ -34,13 +34,13 @@ This document describes the V1 design, not a guarantee of production reliability
 | Database | Supabase PostgreSQL | Persistent application data |
 | ORM | Prisma | Database access and migrations |
 | Image storage | Supabase Storage | Temporary storage of drawing images when needed |
-| AI judging | Gemini API | Initial candidate for drawing evaluation |
+| AI judging | NVIDIA Nemotron 3.5 Super VL (`nvidia/nemotron-3.5-super-vl-120b-a12b`) | Initial provider behind `DrawingJudge` (`https://integrate.api.nvidia.com/v1`, superseding earlier Gemini candidate) |
 | Validation | Zod | Validate API, socket and AI payloads |
 | Testing | Vitest + Playwright | Unit, integration and browser E2E tests |
 | Source control | Git + GitHub | Version control and collaboration |
 | Repository | Monorepo | Client, server and shared code in one repository |
 
-The initial AI provider is Gemini, subject to free-tier quota checks and evaluation-quality testing. Do not assume unlimited free usage.
+The initial AI provider is NVIDIA (`nvidia/nemotron-3.5-super-vl-120b-a12b` via `https://integrate.api.nvidia.com/v1`, OpenAI-compatible `/chat/completions`, superseding the earlier Gemini candidate), subject to trial-term, quota and evaluation-quality checks. Do not assume unlimited free usage or production rights on trial endpoints.
 
 ## 3. High-level system design
 
@@ -67,8 +67,8 @@ The initial AI provider is Gemini, subject to free-tier quota checks and evaluat
                     └───────────┬───────────┬──────┘
                                 │           │
                    ┌────────────▼───┐   ┌───▼────────────┐
-                   │ Supabase       │   │ Gemini API     │
-                   │ PostgreSQL     │   │ Vision judging │
+                   │ Supabase       │   │ AI Provider    │
+                   │ PostgreSQL     │   │ (NVIDIA NIM)   │
                    │ Storage        │   └────────────────┘
                    └────────────────┘
 ```
@@ -79,7 +79,7 @@ The initial AI provider is Gemini, subject to free-tier quota checks and evaluat
 - **Socket.IO:** lobby updates, player presence, countdowns, gameplay, drawing operations, chat, reactions and results.
 - **Backend:** validates requests and owns all authoritative game decisions.
 - **Supabase:** stores persistent data and drawing files that need temporary retention.
-- **Gemini:** evaluates submitted drawings through a backend-only API integration.
+- **AI Provider (initial: NVIDIA NIM):** evaluates submitted drawings through a backend-only adapter implementing the provider-independent `DrawingJudge` contract.
 
 The frontend must never call the AI provider directly or contain provider API keys.
 
@@ -173,7 +173,7 @@ server/
 | `lobby` | Ready status and lobby chat |
 | `game` | State machine, round lifecycle, timers and scoring |
 | `drawing` | Validate drawing operations, synchronize and create snapshots |
-| `ai-judge` | Prepare evaluation requests, call Gemini and validate responses |
+| `ai-judge` | Define provider-independent `DrawingJudge` contract, prepare evaluation requests, invoke configured provider adapter and validate responses |
 | `results` | Match results, drawing downloads and rematches |
 | `reports` | Store user reports |
 | `sockets` | Socket connection setup, authentication and event handlers |
@@ -337,15 +337,26 @@ On restart, recover from the latest valid persisted state where possible. If a m
 
 ## 11. AI judging
 
-Use Gemini as the initial provider, subject to testing its free-tier quota and judging quality.
+Use NVIDIA (`nvidia/nemotron-3.5-super-vl-120b-a12b`) as the initial provider behind the provider-independent `DrawingJudge` contract (`judge.contract.ts`, superseding the earlier Gemini candidate).
 
 ```text
 server/src/modules/ai-judge/
-├── judge.service.ts
-├── judge.prompt.ts
-├── judge.schema.ts
-└── gemini.provider.ts
+├── judge.contract.ts   # Provider-independent DrawingJudge interface & schemas (M5.1)
+├── judge.service.ts    # Judge coordinator & provider registry (M5.3+)
+├── judge.prompt.ts     # Fixed rubric prompt builder (M5.4)
+├── judge.schema.ts     # Provider response schema validation (M5.5)
+└── nvidia.provider.ts  # OpenAI-compatible NVIDIA NIM adapter (M5.3+)
 ```
+
+### Provider independence & environment configuration
+
+- `matchReveal.service.ts`, `matchResult.service.ts`, and `matchStateMachine.ts` depend only on `DrawingJudge` (`judge.contract.ts`) and never import provider SDKs or NVIDIA-specific types.
+- Select and configure the active provider via server-only environment variables (in root `.env`, ignored by Git, never `VITE_`-prefixed):
+  - `AI_PROVIDER=nvidia`
+  - `AI_MODEL=nvidia/nemotron-3.5-super-vl-120b-a12b`
+  - `NVIDIA_API_KEY` (required on server startup when AI judging is enabled; never logged or exposed)
+  - `NVIDIA_BASE_URL=https://integrate.api.nvidia.com/v1`
+- Future providers can be added by: (1) implementing `DrawingJudge` in `server/src/modules/ai-judge/`, (2) adding provider-specific env config, (3) registering the adapter in the provider factory selected by `AI_PROVIDER`, and (4) running the same contract and evaluation tests.
 
 ### Evaluation flow
 
@@ -353,7 +364,7 @@ server/src/modules/ai-judge/
 2. Backend validates submissions and prevents duplicates.
 3. Blank drawings receive zero without an AI request.
 4. Non-blank drawings are placed in a small in-process evaluation queue with limited concurrency.
-5. Judge service sends the image, target word, difficulty and fixed rubric to Gemini.
+5. Judge service prepares the image (text + `image_url`) and sends the target word, difficulty and fixed rubric to the configured provider adapter (`POST /chat/completions` with `response_format: { type: "json_schema", ... }`).
 6. Validate the response using Zod.
 7. Backend calculates and validates the official score.
 8. Persist the evaluation and update match state.
@@ -408,7 +419,7 @@ Do not trust client-provided scores, winner declarations, timer values or player
 | Backend | One persistent Node.js instance with WebSocket support |
 | Database | Supabase PostgreSQL |
 | Image storage | Supabase Storage |
-| AI | Gemini API |
+| AI | NVIDIA (`nvidia/nemotron-3.5-super-vl-120b-a12b`) behind `DrawingJudge` (trial endpoint for dev; production hosting/provider TBD) |
 | Source control | GitHub |
 
 The backend must support long-lived Socket.IO connections. A serverless-only HTTP deployment is not suitable unless it provides a compatible persistent realtime setup.
@@ -528,7 +539,7 @@ Do not implement these unless a validated requirement makes them necessary:
 3. **Drawing engine:** Canvas tools, shapes, undo/redo, touch, snapshots and local rendering.
 4. **Multiplayer:** Socket.IO authentication, room events and drawing synchronization.
 5. **Game engine:** Countdown, timers, round transitions, submissions, scoring and Sudden Death.
-6. **AI judging:** Gemini integration, rubric, response validation, quota handling and retries.
+6. **AI judging:** Provider-independent `DrawingJudge` contract, NVIDIA Nemotron 3.5 Super VL adapter, rubric, response validation, quota handling and retries.
 7. **Results and social features:** Results, downloads, reactions, rematch and reporting.
 8. **Demo and launch:** Simulated opponent, E2E testing, security review, deployment and external user testing.
 
@@ -547,7 +558,7 @@ Do not implement these unless a validated requirement makes them necessary:
 | ORM | Prisma |
 | Validation | Zod |
 | Drawing | HTML Canvas API |
-| AI provider | Gemini API, subject to evaluation |
+| AI provider | NVIDIA (`nvidia/nemotron-3.5-super-vl-120b-a12b`) behind `DrawingJudge`, subject to trial-term/quota evaluation |
 | Testing | Vitest + Playwright |
 | Backend deployment | Single persistent instance |
 | Scaling infrastructure | Deferred until needed |

@@ -51,7 +51,7 @@ Use the agreed stack unless the project owner explicitly approves a change:
 - Database access: Prisma.
 - Validation: Zod.
 - Image storage: Supabase Storage when retained images are required.
-- Initial AI candidate: Gemini API, subject to free-tier quota and drawing-quality validation.
+- Initial AI provider: NVIDIA (`nvidia/nemotron-3.5-super-vl-120b-a12b` via `https://integrate.api.nvidia.com/v1`, OpenAI-compatible chat completions), subject to quota/trial-term checks and drawing-quality validation *(supersedes earlier Gemini API candidate)*.
 - Testing: Vitest and Playwright.
 - Repository: monorepo with `client/`, `server/` and `shared/`.
 
@@ -166,7 +166,8 @@ A task that changes UI should consult both `DESIGN.md` and the `ui-implementatio
 
 ## 10. AI judging rules
 
-- Use the provider-independent judge service; do not call Gemini from client code.
+- Use the provider-independent `DrawingJudge` contract (`server/src/modules/ai-judge/judge.contract.ts`); keep all provider adapters inside `server/src/modules/ai-judge/` and never call AI providers from client code.
+- Select the active provider via server-side configuration (`AI_PROVIDER`, `AI_MODEL`, and provider-specific credentials such as `NVIDIA_API_KEY` / `NVIDIA_BASE_URL`). Never use a `VITE_` prefix for provider credentials.
 - Keep the AI key in server-side environment variables.
 - Apply the same model and rubric version to both players in a match.
 - Use the agreed rubric:

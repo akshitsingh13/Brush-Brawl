@@ -23,7 +23,7 @@ Draw Battle is designed for spontaneous, low-friction play between friends witho
 - **Drawing Engine (M2):** Framework-independent HTML Canvas engine with brush variants, eraser, colour picker, opacity, line/rectangle/circle shapes, undo/redo, zoom/pan, touch support, and PNG export.
 - **Realtime Multiplayer (M3):** Authenticated Socket.IO communication, batched normalized drawing operation sync, snapshots, and 30-second disconnect grace-period recovery.
 - **Match Engine (M4):** Server-authoritative state machine (`LOBBY → COUNTDOWN → ROUND_ACTIVE → EVALUATING → ROUND_RESULT → SUDDEN_DEATH / MATCH_COMPLETED`).
-- **AI Judging (M5):** Provider-independent backend judge service (initial candidate: Gemini API) using a fixed 100-point rubric (Recognizability 40, Key visual features 30, Relevance 15, Completeness 15).
+- **AI Judging (M5):** Provider-independent backend `DrawingJudge` contract (initial provider: NVIDIA Nemotron 3.5 Super VL `nvidia/nemotron-3.5-super-vl-120b-a12b`, superseding earlier Gemini candidate) using a fixed 100-point rubric (Recognizability 40, Key visual features 30, Relevance 15, Completeness 15).
 - **Results, Social & Demo Mode (M6–M7):** Real-time emoji reactions, PNG downloads, mutual rematch, accessibility baseline, and a simulated single-round Demo Mode.
 
 ---

@@ -15,7 +15,7 @@ This plan turns the approved V1 product requirements and architecture into an im
 3. Implement and test game rules as explicit state transitions.
 4. Keep drawing logic independent of React UI components.
 5. Persist critical state and make submission/evaluation operations idempotent.
-6. Keep the AI provider behind a service boundary; Gemini is the initial candidate, subject to quota and quality testing.
+6. Keep the AI provider behind the provider-independent `DrawingJudge` boundary; NVIDIA Nemotron 3.5 Super VL (`nvidia/nemotron-3.5-super-vl-120b-a12b`) is the selected initial provider *(superseding the earlier Gemini API candidate)*, subject to trial-term, quota and quality testing.
 7. Prefer free tiers, verify current limits and never assume uninterrupted free hosting.
 8. Do not introduce Redis, queues, microservices or multi-instance infrastructure in V1.
 9. Do not claim a feature or test is complete until it has been implemented and verified.
@@ -536,8 +536,15 @@ Milestones can overlap where dependencies permit, but do not skip their exit con
 
 ### Evaluation service
 
-- [ ] Implement a provider-independent `judge` service boundary.
-- [ ] Implement the initial Gemini provider adapter.
+- [x] Implement a provider-independent `DrawingJudge` contract (`server/src/modules/ai-judge/judge.contract.ts`) with one-way match-engine dependency *(M5.1 complete, commit `1437753`)*.
+- [~] **M5.2 Provider & quota feasibility check (NVIDIA Nemotron 3.5 Super VL):**
+  - **Selected provider & model:** NVIDIA, `nvidia/nemotron-3.5-super-vl-120b-a12b`, official base URL `https://integrate.api.nvidia.com/v1`, endpoint `POST /chat/completions` (OpenAI-compatible), Bearer auth via server-only `NVIDIA_API_KEY` (`AI_PROVIDER=nvidia`, `AI_MODEL=nvidia/nemotron-3.5-super-vl-120b-a12b`).
+  - **Verified capabilities (via `build.nvidia.com` / `docs.api.nvidia.com`):** Supports multimodal text + `image_url` (including base64 data URI) and OpenAI-compatible `response_format: { type: "json_schema", json_schema: { strict: true, ... } }`. Recommended vision sampling: `temperature: 0.6`, `top_p: 0.95`. Note: Nemotron 3.5 Super VL is a reasoning-capable VLM (`chat_template_kwargs.enable_thinking`); M5.3 smoke testing must verify `enable_thinking: false` behaviour with `json_schema`.
+  - **Trial limits & unknowns:** Free developer access at `integrate.api.nvidia.com` is governed by the **NVIDIA API Trial Terms of Service**. Soft/hard rate limits around ~40 RPM are commonly cited, with no manual free-tier quota increase and HTTP `429` on exhaustion; NVIDIA does not publish guaranteed per-model RPM, daily token quotas, or concurrency SLAs for the trial endpoint. Local live smoke test was **not run** (`NVIDIA_API_KEY` not yet configured; scheduled for M5.3).
+  - **Trial vs. production & pricing:** NVIDIA Trial Terms explicitly state trial access is for evaluation/testing/POCs only and **prohibit production use** of the trial API service or generated content. NVIDIA does not publish a direct pay-as-you-go hosted token price for `integrate.api.nvidia.com` (partner-hosted "Deploy" options use third-party partner pricing, and self-hosted NIM requires NVIDIA AI Enterprise + GPU hosting).
+  - **Per-match usage estimate (labeled estimate):** 3-round match = up to 6 evaluations (5-round = up to 10; Sudden Death = +2/round; max 3 attempts/drawing = up to 18–30 calls worst case; blank drawings = 0 calls). Estimated ~800–2,000 input tokens + ~50–150 output tokens per non-blank evaluation (~5k–12k input + ~300–900 output tokens per 3-round match without retries).
+  - **Budget conclusion (₹100–₹200):** ₹0 for M5.3–M5.8 development/prototyping on the NVIDIA trial endpoint (subject to trial availability); **unresolved / cannot yet be verified for public production launch** because NVIDIA trial terms prohibit production use and no direct NVIDIA pay-as-you-go hosted pricing is published. Before M7.6 launch, confirm either a pay-as-you-go `AI_PROVIDER` within ₹100–₹200 or a paid deployment arrangement.
+- [ ] Implement the initial NVIDIA (`nvidia.provider.ts`) adapter and `AI_PROVIDER` factory/startup config validation *(M5.3)*.
 - [ ] Keep the API key on the backend.
 - [ ] Prepare a fixed prompt and scoring rubric.
 - [ ] Send the target word, difficulty and secured drawing image.
@@ -702,7 +709,7 @@ The source documents intentionally leave these points open or provisional:
 1. Validate the proposed 1200 × 900 logical canvas resolution.
 2. Confirm whether the proposed two-minute rejected-join cooldown is implemented.
 3. Select hosting providers after checking current free-tier terms and persistent WebSocket support.
-4. Confirm the Gemini model and quota after testing current availability and judging quality.
+4. **Initial AI provider & production arrangement:** Initial dev/prototype provider selected as NVIDIA (`nvidia/nemotron-3.5-super-vl-120b-a12b` at `https://integrate.api.nvidia.com/v1`), superseding Gemini; live M5.3 smoke test (`enable_thinking: false` + `json_schema`) and production hosting/pay-as-you-go provider decision for the ₹100–₹200 launch budget remain open before M7.6.
 5. Establish measurable performance targets after a working baseline exists.
 6. Define analytics events and retention before enabling analytics.
 7. Define operational log retention.
