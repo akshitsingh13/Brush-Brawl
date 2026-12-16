@@ -100,13 +100,60 @@ function normalizeBaseUrl(baseUrl: string): string {
   return baseUrl.replace(/\/+$/, '');
 }
 
-function mapHttpStatusToSafeError(status: number): JudgeProviderError {
+function parseRetryAfterMs(
+  retryAfterHeader: string | null,
+  nowMs: number = Date.now(),
+): number | null {
+  if (!retryAfterHeader) {
+    return null;
+  }
+  const trimmed = retryAfterHeader.trim();
+  if (!trimmed) {
+    return null;
+  }
+  const seconds = Number(trimmed);
+  if (Number.isFinite(seconds) && seconds > 0) {
+    return Math.min(Math.max(Math.round(seconds * 1_000), 1_000), 300_000);
+  }
+  const targetMs = Date.parse(trimmed);
+  if (Number.isFinite(targetMs) && targetMs > nowMs) {
+    return Math.min(Math.max(targetMs - nowMs, 1_000), 300_000);
+  }
+  return null;
+}
+
+const QUOTA_EXHAUSTED_PATTERN =
+  /insufficient[_\s-]?quota|quota[_\s-]?(exceeded|exhausted|limit)|out of credits|credit[s]?\s*(exhausted|depleted|balance)|billing|exceeded your current quota/i;
+
+function isQuotaExhaustedBody(errorBody: string): boolean {
+  if (!errorBody) {
+    return false;
+  }
+  return QUOTA_EXHAUSTED_PATTERN.test(errorBody);
+}
+
+function mapHttpStatusToSafeError(
+  status: number,
+  options: {
+    readonly retryAfterMs?: number | null;
+    readonly errorBody?: string;
+  } = {},
+): JudgeProviderError {
   if (status === 401 || status === 403) {
     return new JudgeProviderError(
       502,
       'INTERNAL_ERROR',
       'AUTH_FAILURE',
       'AI judging provider authentication failed.',
+    );
+  }
+  if (status === 402) {
+    return new JudgeProviderError(
+      503,
+      'SERVICE_UNAVAILABLE',
+      'QUOTA_EXHAUSTED',
+      'AI judging quota has been reached. Please try again later.',
+      { retryAfterMs: options.retryAfterMs },
     );
   }
   if (status === 408) {
@@ -118,11 +165,21 @@ function mapHttpStatusToSafeError(status: number): JudgeProviderError {
     );
   }
   if (status === 429) {
+    if (isQuotaExhaustedBody(options.errorBody ?? '')) {
+      return new JudgeProviderError(
+        503,
+        'SERVICE_UNAVAILABLE',
+        'QUOTA_EXHAUSTED',
+        'AI judging quota has been reached. Please try again later.',
+        { retryAfterMs: options.retryAfterMs },
+      );
+    }
     return new JudgeProviderError(
       503,
       'RATE_LIMITED',
       'RATE_LIMITED',
       'AI judging provider rate limit exceeded. Please retry shortly.',
+      { retryAfterMs: options.retryAfterMs },
     );
   }
   if (status === 400) {
@@ -139,6 +196,7 @@ function mapHttpStatusToSafeError(status: number): JudgeProviderError {
       'INTERNAL_ERROR',
       'PROVIDER_UNAVAILABLE',
       `AI judging provider returned server error (${status}).`,
+      { retryAfterMs: options.retryAfterMs },
     );
   }
   return new JudgeProviderError(
@@ -465,7 +523,21 @@ export class NvidiaDrawingJudgeProvider implements DrawingJudge {
       }
 
       if (!response.ok) {
-        throw mapHttpStatusToSafeError(response.status);
+        const retryAfterMs = parseRetryAfterMs(
+          response.headers?.get?.('retry-after') ?? null,
+        );
+        let errorBody = '';
+        if (response.status === 429 || response.status === 402) {
+          try {
+            errorBody = (await response.text()).slice(0, 2048);
+          } catch {
+            errorBody = '';
+          }
+        }
+        throw mapHttpStatusToSafeError(response.status, {
+          retryAfterMs,
+          errorBody,
+        });
       }
 
       try {

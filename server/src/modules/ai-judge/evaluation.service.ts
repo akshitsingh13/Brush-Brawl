@@ -1,5 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import type { GuestIdentity } from '@draw-battle/shared';
+import {
+  roundEvaluationStatusPayloadSchema,
+  type EvaluationFailureReason,
+  type GuestIdentity,
+  type PublicSubmissionEvaluationState,
+  type RoundEvaluationStatusPayload,
+} from '@draw-battle/shared';
 import { getPrismaClient } from '../../database/prisma.js';
 import {
   Prisma,
@@ -24,6 +30,10 @@ import {
   JudgeProviderError,
   type JudgeFailureCategory,
 } from './judge.schema.js';
+import {
+  defaultProviderAvailabilityTracker,
+  type ProviderAvailabilityTracker,
+} from './providerAvailability.js';
 
 const MAX_EVALUATION_LEASE_DURATION_MS = 300_000;
 export const DEFAULT_MAX_CONCURRENT_EVALUATIONS = 2;
@@ -237,6 +247,8 @@ export interface EvaluationExecutionDeps extends EvaluationServiceDeps {
   readonly claimMode?: EvaluationClaimMode;
   readonly enableAutomaticRetries?: boolean;
   readonly sleep?: (ms: number) => Promise<void>;
+  readonly providerAvailability?: ProviderAvailabilityTracker;
+  readonly onAttemptClaimed?: () => void | Promise<void>;
 }
 
 export type ManualRetryPrismaClient = EvaluationPrismaClient &
@@ -244,7 +256,7 @@ export type ManualRetryPrismaClient = EvaluationPrismaClient &
 
 export interface ManualRetryParams {
   readonly roomId: string;
-  readonly matchId: string;
+  readonly matchId?: string;
   readonly roundId: string;
   readonly submissionId: string;
 }
@@ -1140,13 +1152,23 @@ export class EvaluationService {
           return { kind: 'unclaimed', outcome: persisted };
         }
 
+        if (deps.onAttemptClaimed) {
+          await deps.onAttemptClaimed();
+        }
+
         // External judge execution (outside any DB transaction or room lock)
+        const availability =
+          deps.providerAvailability ?? defaultProviderAvailabilityTracker;
+        const requestStartedAtMs = (
+          deps.now ? deps.now() : new Date()
+        ).getTime();
         try {
           const judgeResult = await deps.drawingJudge.evaluateSubmission({
             ...request,
             modelId: pinnedModelId,
             rubricVersion: pinnedRubricVersion,
           });
+          availability.markAvailable(requestStartedAtMs);
 
           if (
             judgeResult.modelId !== pinnedModelId ||
@@ -1184,6 +1206,13 @@ export class EvaluationService {
             score: parsedScore.data,
           };
         } catch (execError) {
+          if (execError instanceof JudgeProviderError) {
+            availability.markUnavailable({
+              category: execError.failureCategory,
+              retryAfterMs: execError.retryAfterMs,
+              now: deps.now ? deps.now() : new Date(),
+            });
+          }
           const classified = classifyExecutionError(execError);
           return {
             kind: 'failed',
@@ -1426,7 +1455,7 @@ export class EvaluationService {
 
     if (
       !round ||
-      round.matchId !== params.matchId ||
+      (params.matchId !== undefined && round.matchId !== params.matchId) ||
       round.match.roomId !== params.roomId
     ) {
       throw new AppError(
@@ -1617,7 +1646,7 @@ export class EvaluationService {
 
     if (
       !round ||
-      round.matchId !== params.matchId ||
+      (params.matchId !== undefined && round.matchId !== params.matchId) ||
       round.match.roomId !== params.roomId
     ) {
       throw new AppError(
@@ -1693,10 +1722,24 @@ export class EvaluationService {
       );
     }
 
+    const availability =
+      deps.providerAvailability ?? defaultProviderAvailabilityTracker;
+    const availabilityStatus = availability.getStatus(
+      deps.now ? deps.now() : new Date(),
+    );
+    if (!availabilityStatus.available) {
+      throw new AppError(
+        503,
+        'SERVICE_UNAVAILABLE',
+        availabilityStatus.message ??
+          'AI judging is temporarily unavailable. Please try again shortly.',
+      );
+    }
+
     return this.executeSingleSubmissionAttempt(
       {
         roomId: params.roomId,
-        matchId: params.matchId,
+        matchId: round.matchId,
         roundId: params.roundId,
         targetWord: round.targetWord,
         difficulty: round.match.room.difficulty,
@@ -1716,6 +1759,220 @@ export class EvaluationService {
         enableAutomaticRetries: false,
       },
     );
+  }
+
+  /**
+   * Builds a sanitized, provider-independent public evaluation status snapshot
+   * for both players in a revealed round.
+   */
+  async getPublicRoundEvaluationStatus(
+    params: ReadRoundResultInputParams,
+    deps: EvaluationServiceDeps & {
+      readonly providerAvailability?: ProviderAvailabilityTracker;
+    } = {},
+  ): Promise<RoundEvaluationStatusPayload | null> {
+    const prisma = deps.prisma ?? getPrismaClient();
+    const now = deps.now ? deps.now() : new Date();
+    const availability =
+      deps.providerAvailability ?? defaultProviderAvailabilityTracker;
+    const providerStatus = availability.getStatus(now);
+
+    const round = await runDbOperation(
+      () =>
+        prisma.round.findUnique({
+          where: { id: params.roundId },
+          include: {
+            match: true,
+            submissions: {
+              include: { evaluation: true },
+            },
+          },
+        }),
+      'Failed to load round evaluation status.',
+    );
+
+    if (
+      !round ||
+      !round.match ||
+      round.matchId !== params.matchId ||
+      round.match.roomId !== params.roomId
+    ) {
+      return null;
+    }
+
+    const p1Sub = round.submissions.find(
+      (s) => s.guestId === round.match.playerOneGuestId,
+    );
+    const p2Sub = round.submissions.find(
+      (s) => s.guestId === round.match.playerTwoGuestId,
+    );
+    if (!p1Sub || !p2Sub || round.submissions.length !== 2) {
+      return null;
+    }
+
+    const mapSubmission = (
+      sub: typeof p1Sub,
+    ): PublicSubmissionEvaluationState => {
+      const evalRow = sub.evaluation;
+      if (!evalRow || evalRow.status === 'PENDING') {
+        return {
+          submissionId: sub.id,
+          guestId: sub.guestId,
+          status: 'PENDING',
+          manualRetryAvailable: false,
+          manualRetryUsed: false,
+          retryExhausted: false,
+          nextAutomaticRetryAt: null,
+          failureReason: null,
+          message: 'Waiting for the Art Master to begin judging…',
+        };
+      }
+
+      if (evalRow.status === 'PROCESSING') {
+        return {
+          submissionId: sub.id,
+          guestId: sub.guestId,
+          status: 'PROCESSING',
+          manualRetryAvailable: false,
+          manualRetryUsed: evalRow.manualRetryBatchesUsed >= 1,
+          retryExhausted: false,
+          nextAutomaticRetryAt: null,
+          failureReason: null,
+          message: 'The Art Master is judging this drawing…',
+        };
+      }
+
+      if (evalRow.status === 'SUCCEEDED') {
+        return {
+          submissionId: sub.id,
+          guestId: sub.guestId,
+          status: 'SUCCEEDED',
+          manualRetryAvailable: false,
+          manualRetryUsed: evalRow.manualRetryBatchesUsed >= 1,
+          retryExhausted: false,
+          nextAutomaticRetryAt: null,
+          failureReason: null,
+          message: 'Judging complete.',
+        };
+      }
+
+      const category =
+        (evalRow.failureCategory as JudgeFailureCategory | null) ?? null;
+      const nextRetryAt = getNextAutomaticRetryAt({
+        failureCategory: category,
+        isRetryable: evalRow.isRetryable,
+        attempts: evalRow.attempts,
+        lastAttemptAt: evalRow.lastAttemptAt,
+      });
+      const manualRetryUsed = evalRow.manualRetryBatchesUsed >= 1;
+      const manualRetryAvailable = !manualRetryUsed && providerStatus.available;
+      const retryExhausted = manualRetryUsed && nextRetryAt === null;
+      const { reason, message } = mapFailureCategoryToPublic(
+        category,
+        nextRetryAt !== null,
+        manualRetryAvailable,
+      );
+
+      return {
+        submissionId: sub.id,
+        guestId: sub.guestId,
+        status: 'FAILED',
+        manualRetryAvailable,
+        manualRetryUsed,
+        retryExhausted,
+        nextAutomaticRetryAt: nextRetryAt ? nextRetryAt.toISOString() : null,
+        failureReason: reason,
+        message,
+      };
+    };
+
+    const s1 = mapSubmission(p1Sub);
+    const s2 = mapSubmission(p2Sub);
+    const states = [s1, s2];
+
+    let overallStatus: RoundEvaluationStatusPayload['overallStatus'];
+    if (states.every((s) => s.status === 'SUCCEEDED')) {
+      overallStatus = 'SUCCEEDED';
+    } else if (states.some((s) => s.status === 'PROCESSING')) {
+      overallStatus = 'PROCESSING';
+    } else if (
+      states.some((s) => s.status === 'FAILED') &&
+      states.some((s) => s.status === 'SUCCEEDED')
+    ) {
+      overallStatus = 'PARTIAL_FAILURE';
+    } else if (states.some((s) => s.status === 'FAILED')) {
+      overallStatus = 'FAILED';
+    } else {
+      overallStatus = 'PENDING';
+    }
+
+    return roundEvaluationStatusPayloadSchema.parse({
+      roomId: params.roomId,
+      matchId: params.matchId,
+      roundId: params.roundId,
+      overallStatus,
+      providerAvailable: providerStatus.available,
+      providerRetryAfterAt: providerStatus.retryAfterAt,
+      providerMessage: providerStatus.message,
+      submissions: [s1, s2],
+      updatedAt: now.toISOString(),
+    });
+  }
+}
+
+function mapFailureCategoryToPublic(
+  category: JudgeFailureCategory | null,
+  hasAutomaticRetryPending: boolean,
+  manualRetryAvailable: boolean,
+): { reason: EvaluationFailureReason; message: string } {
+  const suffix = hasAutomaticRetryPending
+    ? ' Retrying automatically…'
+    : manualRetryAvailable
+      ? ' You can retry judging this drawing.'
+      : ' Your drawing is saved while judging availability is checked.';
+
+  switch (category) {
+    case 'QUOTA_EXHAUSTED':
+      return {
+        reason: 'QUOTA_EXHAUSTED',
+        message: `AI judging quota has been reached.${suffix}`,
+      };
+    case 'RATE_LIMITED':
+      return {
+        reason: 'RATE_LIMITED',
+        message: `AI judging is busy right now.${suffix}`,
+      };
+    case 'PROVIDER_UNAVAILABLE':
+      return {
+        reason: 'TEMPORARY_UNAVAILABLE',
+        message: `AI judging is temporarily unavailable.${suffix}`,
+      };
+    case 'TIMEOUT':
+    case 'NETWORK_FAILURE':
+      return {
+        reason: 'TIMEOUT_OR_NETWORK',
+        message: `Connection to the AI judge timed out.${suffix}`,
+      };
+    case 'PARSE_FAILURE':
+    case 'INCOMPLETE_RESPONSE':
+    case 'SCHEMA_VALIDATION_FAILURE':
+    case 'SCORE_VALIDATION_FAILURE':
+    case 'INVALID_RESPONSE':
+      return {
+        reason: 'INVALID_OUTPUT',
+        message: `The AI judge returned an unreadable response.${suffix}`,
+      };
+    case 'PROVIDER_REFUSAL':
+    case 'AUTH_FAILURE':
+      return {
+        reason: 'NON_RETRYABLE',
+        message: `AI judging could not complete for this drawing.${suffix}`,
+      };
+    default:
+      return {
+        reason: 'UNKNOWN',
+        message: `AI judging could not complete.${suffix}`,
+      };
   }
 }
 

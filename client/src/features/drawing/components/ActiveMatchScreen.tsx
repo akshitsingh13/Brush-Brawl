@@ -4,7 +4,7 @@ import type {
   RoomState,
 } from '@draw-battle/shared';
 import { useCallback, useEffect, useState } from 'react';
-import { leaveRoom } from '../../../services/api';
+import { leaveRoom, retrySubmissionEvaluation } from '../../../services/api';
 import { getErrorMessage } from '../../../utils/errors';
 import { formatRemainingSeconds } from '../../room/roomHelpers';
 import type {
@@ -13,6 +13,7 @@ import type {
 } from '../../room/useRoomSocket';
 import type { DrawingEngine } from '../canvas/DrawingEngine';
 import { useDrawingSync } from '../hooks/useDrawingSync';
+import { useEvaluationStatus } from '../hooks/useEvaluationStatus';
 import { useMatchProgression } from '../hooks/useMatchProgression';
 import { useMatchRecovery } from '../hooks/useMatchRecovery';
 import { useRoundResult } from '../hooks/useRoundResult';
@@ -50,6 +51,10 @@ export function ActiveMatchScreen({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isLeavingRoom, setIsLeavingRoom] = useState(false);
   const [leaveError, setLeaveError] = useState<string | null>(null);
+  const [retryingSubmissionId, setRetryingSubmissionId] = useState<
+    string | null
+  >(null);
+  const [retryError, setRetryError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const syncSocket = socket as DrawingSyncSocket | null;
@@ -64,6 +69,12 @@ export function ActiveMatchScreen({
   const activeRoundId = activeRound?.roundId ?? null;
 
   const reveal = useRoundReveal({
+    socket: syncSocket,
+    roomId: room.id,
+    roundId: activeRoundId,
+  });
+
+  const evaluationStatus = useEvaluationStatus({
     socket: syncSocket,
     roomId: room.id,
     roundId: activeRoundId,
@@ -99,6 +110,8 @@ export function ActiveMatchScreen({
   useEffect(() => {
     setHasSubmitted(false);
     setSubmitError(null);
+    setRetryingSubmissionId(null);
+    setRetryError(null);
   }, [activeRoundId]);
 
   // Keep opponent disconnect presence in sync with ROOM_UPDATED
@@ -110,18 +123,27 @@ export function ActiveMatchScreen({
   const { recover } = matchRecovery;
   const { coordinator: progressionCoord } = progression;
   const { coordinator: revealCoord } = reveal;
+  const { coordinator: evalStatusCoord } = evaluationStatus;
   const { coordinator: resultCoord } = roundResult;
 
   useEffect(() => {
     void recover({
       progression: progressionCoord,
       reveal: revealCoord,
+      evaluationStatus: evalStatusCoord,
       roundResult: resultCoord,
       onRoundSubmittedRestore: (submitted) => {
         setHasSubmitted(submitted);
       },
     });
-  }, [recover, progressionCoord, revealCoord, resultCoord, room.id]);
+  }, [
+    recover,
+    progressionCoord,
+    revealCoord,
+    evalStatusCoord,
+    resultCoord,
+    room.id,
+  ]);
 
   // Enforce read-only canvas when restored or submitted
   useEffect(() => {
@@ -160,6 +182,42 @@ export function ActiveMatchScreen({
       setIsSubmitting(false);
     }
   }, [drawingSync, hasSubmitted, isSubmitting]);
+
+  const handleRetryEvaluation = useCallback(
+    async (submissionId: string) => {
+      if (!activeRoundId || retryingSubmissionId) {
+        return;
+      }
+      setRetryError(null);
+      setRetryingSubmissionId(submissionId);
+      try {
+        const response = await retrySubmissionEvaluation(
+          room.id,
+          activeRoundId,
+          submissionId,
+        );
+        evaluationStatus.coordinator.handleStatusEvent(
+          response.evaluationStatus,
+        );
+        if (response.roundResult) {
+          roundResult.coordinator.handleResultEvent(response.roundResult);
+        }
+      } catch (error) {
+        setRetryError(
+          getErrorMessage(error, 'Unable to retry judging right now.'),
+        );
+      } finally {
+        setRetryingSubmissionId(null);
+      }
+    },
+    [
+      activeRoundId,
+      evaluationStatus.coordinator,
+      retryingSubmissionId,
+      room.id,
+      roundResult.coordinator,
+    ],
+  );
 
   const handleLeaveCompletedRoom = useCallback(async () => {
     if (isLeavingRoom) {
@@ -310,6 +368,10 @@ export function ActiveMatchScreen({
             players={room.players}
             currentGuestId={guest.guestId}
             roundResult={roundResult.result}
+            evaluationStatus={evaluationStatus.status}
+            onRetrySubmission={handleRetryEvaluation}
+            isRetryingSubmissionId={retryingSubmissionId}
+            retryError={retryError}
           />
         ) : (
           <p className="shell-status" data-testid="reveal-pending-status">

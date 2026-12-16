@@ -426,6 +426,75 @@ export const roundResultParamsSchema = z.object({
   roundId: nonEmptyIdSchema,
 });
 
+export const evaluationFailureReasonSchema = z.enum([
+  'TEMPORARY_UNAVAILABLE',
+  'RATE_LIMITED',
+  'QUOTA_EXHAUSTED',
+  'TIMEOUT_OR_NETWORK',
+  'INVALID_OUTPUT',
+  'NON_RETRYABLE',
+  'UNKNOWN',
+]);
+
+export type EvaluationFailureReason = z.infer<
+  typeof evaluationFailureReasonSchema
+>;
+
+export const publicSubmissionEvaluationStateSchema = z.object({
+  submissionId: nonEmptyIdSchema,
+  guestId: nonEmptyIdSchema,
+  status: z.enum(['PENDING', 'PROCESSING', 'SUCCEEDED', 'FAILED']),
+  manualRetryAvailable: z.boolean(),
+  manualRetryUsed: z.boolean(),
+  retryExhausted: z.boolean(),
+  nextAutomaticRetryAt: z.iso.datetime().nullable(),
+  failureReason: evaluationFailureReasonSchema.nullable(),
+  message: z.string().nullable(),
+});
+
+export type PublicSubmissionEvaluationState = z.infer<
+  typeof publicSubmissionEvaluationStateSchema
+>;
+
+export const roundEvaluationStatusPayloadSchema = z.object({
+  roomId: nonEmptyIdSchema,
+  matchId: nonEmptyIdSchema,
+  roundId: nonEmptyIdSchema,
+  overallStatus: z.enum([
+    'PENDING',
+    'PROCESSING',
+    'SUCCEEDED',
+    'PARTIAL_FAILURE',
+    'FAILED',
+  ]),
+  providerAvailable: z.boolean(),
+  providerRetryAfterAt: z.iso.datetime().nullable(),
+  providerMessage: z.string().nullable(),
+  submissions: z
+    .array(publicSubmissionEvaluationStateSchema)
+    .length(MAX_PLAYERS_PER_ROOM),
+  updatedAt: z.iso.datetime(),
+});
+
+export type RoundEvaluationStatusPayload = z.infer<
+  typeof roundEvaluationStatusPayloadSchema
+>;
+
+export const manualRetryParamsSchema = z.object({
+  roomId: nonEmptyIdSchema,
+  roundId: nonEmptyIdSchema,
+  submissionId: nonEmptyIdSchema,
+});
+
+export type ManualRetryParams = z.infer<typeof manualRetryParamsSchema>;
+
+export const manualRetryResponseSchema = z.object({
+  evaluationStatus: roundEvaluationStatusPayloadSchema,
+  roundResult: roundResultPayloadSchema.nullable(),
+});
+
+export type ManualRetryResponse = z.infer<typeof manualRetryResponseSchema>;
+
 export const matchResultPlayerSchema = z.object({
   guestId: nonEmptyIdSchema,
   totalScore: z.number().int().min(0),
@@ -480,6 +549,7 @@ export const matchRecoveryResponseSchema = z.object({
     })
     .nullable(),
   reveal: roundRevealPayloadSchema.nullable(),
+  evaluationStatus: roundEvaluationStatusPayloadSchema.nullable().optional(),
   roundResult: roundResultPayloadSchema.nullable(),
   matchResult: matchResultPayloadSchema.nullable(),
 });
@@ -670,6 +740,9 @@ export interface ServerToClientEvents {
   [SOCKET_EVENTS.DRAWING_SNAPSHOT]: (payload: DrawingSnapshotPayload) => void;
   [SOCKET_EVENTS.ROUND_SUBMITTED]: (payload: RoundSubmittedPayload) => void;
   [SOCKET_EVENTS.ROUND_REVEAL]: (payload: RoundRevealPayload) => void;
+  [SOCKET_EVENTS.EVALUATION_STATUS]: (
+    payload: RoundEvaluationStatusPayload,
+  ) => void;
   [SOCKET_EVENTS.ROUND_RESULT]: (payload: RoundResultPayload) => void;
   [SOCKET_EVENTS.MATCH_RESULT]: (payload: MatchResultPayload) => void;
   [SOCKET_EVENTS.CHAT_MESSAGE]: (payload: ChatMessagePayload) => void;

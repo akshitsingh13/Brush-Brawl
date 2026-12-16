@@ -16,6 +16,8 @@ import {
   kickPlayerRequestSchema,
   kickPlayerResponseSchema,
   leaveRoomResponseSchema,
+  manualRetryParamsSchema,
+  manualRetryResponseSchema,
   matchResultParamsSchema,
   matchRecoveryResponseSchema,
   rejectJoinRequestResponseSchema,
@@ -29,15 +31,23 @@ import {
   sendChatMessageRequestSchema,
   setPlayerReadyRequestSchema,
   setRoomJoinOpenRequestSchema,
+  SOCKET_EVENTS,
   updateRoomSettingsRequestSchema,
 } from '@draw-battle/shared';
 import { Router, type Request, type Response } from 'express';
+import { getPrismaClient } from '../../database/prisma.js';
+import { AppError } from '../../middleware/errorHandler.js';
 import {
   createRequireGuestAuth,
   getAuthenticatedGuest,
 } from '../../middleware/requireGuestAuth.js';
-import type { TypedSocketServer } from '../../sockets/channels.js';
-import type { EvaluationService } from '../ai-judge/evaluation.service.js';
+import { roomChannel, type TypedSocketServer } from '../../sockets/channels.js';
+import {
+  defaultEvaluationService,
+  type EvaluationPrismaClient,
+  type EvaluationService,
+  type ManualRetryPrismaClient,
+} from '../ai-judge/evaluation.service.js';
 import type { DrawingJudge } from '../ai-judge/judge.contract.js';
 import type { GuestPrismaClient } from '../guest/guest.service.js';
 import {
@@ -549,6 +559,110 @@ export function createRoomsRouter(options: RoomsRouterOptions): Router {
       );
       res.setHeader('Cache-Control', 'no-store');
       res.status(200).json(matchRecoveryResponseSchema.parse(recovery));
+    },
+  );
+
+  router.post(
+    '/:roomId/rounds/:roundId/submissions/:submissionId/retry',
+    requireGuestAuth,
+    async (req: Request, res: Response) => {
+      const guest = getAuthenticatedGuest(req);
+      const { roomId, roundId, submissionId } = manualRetryParamsSchema.parse(
+        req.params,
+      );
+      if (!options.drawingJudge) {
+        throw new AppError(
+          503,
+          'SERVICE_UNAVAILABLE',
+          'AI judging is currently unavailable.',
+        );
+      }
+
+      const evaluationService =
+        options.evaluationService ?? defaultEvaluationService;
+      const io = options.getSocketServer?.();
+      const prisma = (options.prisma ??
+        getPrismaClient()) as EvaluationPrismaClient;
+      const roundRecord = await prisma.round.findUnique({
+        where: { id: roundId },
+        select: { matchId: true },
+      });
+      const resolvedMatchId = roundRecord?.matchId;
+
+      await evaluationService.retrySubmissionManually(
+        guest,
+        { roomId, roundId, submissionId },
+        {
+          prisma: options.prisma as ManualRetryPrismaClient | undefined,
+          drawingJudge: options.drawingJudge,
+          onAttemptClaimed:
+            io && resolvedMatchId
+              ? async () => {
+                  const claimedStatus =
+                    await evaluationService.getPublicRoundEvaluationStatus(
+                      { roomId, matchId: resolvedMatchId, roundId },
+                      {
+                        prisma: options.prisma as
+                          EvaluationPrismaClient | undefined,
+                      },
+                    );
+                  if (claimedStatus) {
+                    io.to(roomChannel(roomId)).emit(
+                      SOCKET_EVENTS.EVALUATION_STATUS,
+                      claimedStatus,
+                    );
+                  }
+                }
+              : undefined,
+        },
+      );
+
+      let evaluationStatus = null;
+      let roundResult = null;
+      if (resolvedMatchId) {
+        evaluationStatus =
+          await evaluationService.getPublicRoundEvaluationStatus(
+            { roomId, matchId: resolvedMatchId, roundId },
+            { prisma: options.prisma as EvaluationPrismaClient | undefined },
+          );
+        if (evaluationStatus && io) {
+          io.to(roomChannel(roomId)).emit(
+            SOCKET_EVENTS.EVALUATION_STATUS,
+            evaluationStatus,
+          );
+        }
+
+        const readyInput = await evaluationService.readRoundResultInputIfReady(
+          { roomId, matchId: resolvedMatchId, roundId },
+          { prisma: options.prisma as EvaluationPrismaClient | undefined },
+        );
+        if (readyInput) {
+          const applied = await matchResultService.applyEvaluatedResult(
+            readyInput,
+            {
+              prisma: options.prisma as MatchResultPrismaClient | undefined,
+              io,
+            },
+          );
+          roundResult = applied.result;
+        }
+      }
+
+      if (!evaluationStatus) {
+        throw new AppError(
+          404,
+          'NOT_FOUND',
+          'Evaluation status not found for this round.',
+        );
+      }
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(200).json(
+        manualRetryResponseSchema.parse({
+          evaluationStatus,
+          roundResult,
+        }),
+      );
     },
   );
 

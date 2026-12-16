@@ -1,7 +1,9 @@
 import type {
   PlayerRoundScore,
   PlayerState,
+  PublicSubmissionEvaluationState,
   RevealedDrawingArtifactResponse,
+  RoundEvaluationStatusPayload,
   RoundResultPayload,
 } from '@draw-battle/shared';
 import { useEffect, useRef } from 'react';
@@ -116,6 +118,50 @@ export interface RoundRevealPanelProps {
   readonly players: ReadonlyArray<PlayerState>;
   readonly currentGuestId: string;
   readonly roundResult?: RoundResultPayload | null;
+  readonly evaluationStatus?: RoundEvaluationStatusPayload | null;
+  readonly onRetrySubmission?: (submissionId: string) => void | Promise<void>;
+  readonly isRetryingSubmissionId?: string | null;
+  readonly retryError?: string | null;
+}
+
+function getHeaderBadgeText(
+  roundResult: RoundResultPayload | null | undefined,
+  evaluationStatus: RoundEvaluationStatusPayload | null | undefined,
+  isRetrying: boolean,
+): string {
+  if (roundResult) {
+    return 'Round Complete';
+  }
+  if (isRetrying) {
+    return 'Retrying Judging…';
+  }
+  if (!evaluationStatus) {
+    return 'The Art Master is judging';
+  }
+  switch (evaluationStatus.overallStatus) {
+    case 'FAILED':
+    case 'PARTIAL_FAILURE':
+      return evaluationStatus.providerAvailable
+        ? 'Judging Needs Retry'
+        : 'Judging Paused';
+    case 'SUCCEEDED':
+      return 'Finalizing Scores…';
+    default:
+      return 'The Art Master is judging';
+  }
+}
+
+function getSelfEvaluationEntry(
+  evaluationStatus: RoundEvaluationStatusPayload | null | undefined,
+  currentGuestId: string,
+): PublicSubmissionEvaluationState | null {
+  if (!evaluationStatus) {
+    return null;
+  }
+  return (
+    evaluationStatus.submissions.find((s) => s.guestId === currentGuestId) ??
+    null
+  );
 }
 
 /**
@@ -127,6 +173,10 @@ export function RoundRevealPanel({
   players,
   currentGuestId,
   roundResult,
+  evaluationStatus,
+  onRetrySubmission,
+  isRetryingSubmissionId,
+  retryError,
 }: RoundRevealPanelProps) {
   const { status, reveal, artifactsBySubmissionId, error } = state;
   if (status === 'idle' || !reveal) {
@@ -136,6 +186,17 @@ export function RoundRevealPanel({
   const playerNameById = new Map(
     players.map((player) => [player.guestId, player.username]),
   );
+  const isRetrying = Boolean(isRetryingSubmissionId);
+  const selfEvaluation = getSelfEvaluationEntry(
+    evaluationStatus,
+    currentGuestId,
+  );
+  const hasFailureState =
+    !roundResult &&
+    evaluationStatus != null &&
+    (evaluationStatus.overallStatus === 'FAILED' ||
+      evaluationStatus.overallStatus === 'PARTIAL_FAILURE' ||
+      !evaluationStatus.providerAvailable);
 
   return (
     <section
@@ -155,10 +216,72 @@ export function RoundRevealPanel({
             Word: {reveal.targetWord}
           </h2>
         </div>
-        <span className="rounded-full border border-[var(--db-border-strong,#242238)] bg-[var(--db-surface,#FFFFFF)] px-3 py-1 text-xs font-semibold text-[var(--db-ink,#242238)]">
-          {roundResult ? 'Round Complete' : 'The Art Master is judging'}
+        <span
+          className="rounded-full border border-[var(--db-border-strong,#242238)] bg-[var(--db-surface,#FFFFFF)] px-3 py-1 text-xs font-semibold text-[var(--db-ink,#242238)]"
+          data-testid="reveal-status-badge"
+        >
+          {getHeaderBadgeText(roundResult, evaluationStatus, isRetrying)}
         </span>
       </div>
+
+      {!roundResult && hasFailureState && evaluationStatus ? (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-[#D97706] bg-[#FFFBEB] px-4 py-3 text-sm text-[#92400E]"
+          data-testid="evaluation-failure-banner"
+        >
+          <div className="flex flex-col gap-1">
+            <span className="font-bold">
+              {evaluationStatus.providerMessage ??
+                selfEvaluation?.message ??
+                'AI judging is temporarily unavailable. Both drawings are safely preserved.'}
+            </span>
+            {evaluationStatus.providerRetryAfterAt ? (
+              <span className="text-xs font-medium">
+                Retry available after{' '}
+                {new Date(
+                  evaluationStatus.providerRetryAfterAt,
+                ).toLocaleTimeString([], {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                  second: '2-digit',
+                })}
+                .
+              </span>
+            ) : !evaluationStatus.providerAvailable ? (
+              <span className="text-xs font-medium">
+                Provider availability is being checked.
+              </span>
+            ) : selfEvaluation?.retryExhausted ? (
+              <span className="text-xs font-medium">
+                Manual retry limit reached for this round.
+              </span>
+            ) : null}
+          </div>
+
+          {selfEvaluation?.status === 'FAILED' &&
+          selfEvaluation.manualRetryAvailable &&
+          onRetrySubmission ? (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={isRetrying || !evaluationStatus.providerAvailable}
+              data-testid="retry-evaluation-btn"
+              onClick={() =>
+                void onRetrySubmission(selfEvaluation.submissionId)
+              }
+            >
+              {isRetrying ? 'Retrying…' : 'Retry Judging'}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      {retryError ? (
+        <p className="form-alert" role="alert" data-testid="retry-error-alert">
+          {retryError}
+        </p>
+      ) : null}
 
       {status === 'loading' ? (
         <div

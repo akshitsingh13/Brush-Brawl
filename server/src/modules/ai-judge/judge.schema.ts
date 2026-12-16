@@ -18,6 +18,7 @@ export type JudgeFailureCategory =
   | 'INCOMPLETE_RESPONSE'
   | 'AUTH_FAILURE'
   | 'RATE_LIMITED'
+  | 'QUOTA_EXHAUSTED'
   | 'PROVIDER_UNAVAILABLE'
   | 'NETWORK_FAILURE'
   | 'TIMEOUT';
@@ -38,6 +39,7 @@ const MAX_AUTOMATIC_ATTEMPTS_BY_CATEGORY: Readonly<
   TIMEOUT: 3,
   NETWORK_FAILURE: 3,
   RATE_LIMITED: 3,
+  QUOTA_EXHAUSTED: 1,
   PROVIDER_UNAVAILABLE: 3,
   INCOMPLETE_RESPONSE: 3,
   PARSE_FAILURE: 2,
@@ -52,6 +54,7 @@ const BASE_RETRY_BACKOFF_MS: Readonly<Record<JudgeFailureCategory, number>> = {
   TIMEOUT: 1_500,
   NETWORK_FAILURE: 1_500,
   RATE_LIMITED: 5_000,
+  QUOTA_EXHAUSTED: 0,
   PROVIDER_UNAVAILABLE: 2_000,
   INCOMPLETE_RESPONSE: 1_500,
   PARSE_FAILURE: 1_500,
@@ -144,16 +147,24 @@ export function getNextAutomaticRetryAt(params: {
  */
 export class JudgeProviderError extends AppError {
   readonly failureCategory: JudgeFailureCategory;
+  readonly retryAfterMs: number | null;
 
   constructor(
     statusCode: number,
     code: ApiErrorCode,
     failureCategory: JudgeFailureCategory,
     message: string,
+    options: { readonly retryAfterMs?: number | null } = {},
   ) {
     super(statusCode, code, message);
     this.name = 'JudgeProviderError';
     this.failureCategory = failureCategory;
+    this.retryAfterMs =
+      typeof options.retryAfterMs === 'number' &&
+      Number.isFinite(options.retryAfterMs) &&
+      options.retryAfterMs > 0
+        ? Math.round(options.retryAfterMs)
+        : null;
   }
 }
 

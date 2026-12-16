@@ -151,6 +151,33 @@ export interface EvaluateRevealedRoundOutcome {
  * validated round result to `MatchResultService.applyEvaluatedResult` only
  * when both players' evaluations have succeeded.
  */
+async function emitPublicEvaluationStatus(
+  evaluationService: EvaluationService,
+  params: {
+    readonly roomId: string;
+    readonly matchId: string;
+    readonly roundId: string;
+  },
+  deps: {
+    readonly prisma?: EvaluationPrismaClient;
+    readonly io?: MatchResultDeps['io'];
+    readonly now?: () => Date;
+  },
+): Promise<void> {
+  if (!deps.io) {
+    return;
+  }
+  const statusPayload = await evaluationService.getPublicRoundEvaluationStatus(
+    params,
+    { prisma: deps.prisma, now: deps.now },
+  );
+  if (statusPayload) {
+    deps.io
+      .to(roomChannel(params.roomId))
+      .emit(SOCKET_EVENTS.EVALUATION_STATUS, statusPayload);
+  }
+}
+
 export async function evaluateRevealedRoundWithJudge(
   context: EvaluationHandoffContext,
   deps: MatchResultDeps & {
@@ -177,6 +204,16 @@ export async function evaluateRevealedRoundWithJudge(
     evaluationService ?? defaultEvaluationService;
   const evaluationPrisma = deps.prisma as EvaluationPrismaClient | undefined;
 
+  await emitPublicEvaluationStatus(
+    resolvedEvaluationService,
+    {
+      roomId: context.roomId,
+      matchId: context.matchId,
+      roundId: context.roundId,
+    },
+    { prisma: evaluationPrisma, io: deps.io, now: deps.now },
+  );
+
   const evaluationOutcome =
     await resolvedEvaluationService.evaluateRoundSubmissions(
       toJudgeEvaluationRequest(context),
@@ -202,6 +239,15 @@ export async function evaluateRevealedRoundWithJudge(
     );
 
   if (!readyResultInput) {
+    await emitPublicEvaluationStatus(
+      resolvedEvaluationService,
+      {
+        roomId: context.roomId,
+        matchId: context.matchId,
+        roundId: context.roundId,
+      },
+      { prisma: evaluationPrisma, io: deps.io, now: deps.now },
+    );
     return {
       evaluationOutcome,
       appliedResult: null,

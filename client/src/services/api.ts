@@ -21,6 +21,8 @@ import {
   kickPlayerRequestSchema,
   kickPlayerResponseSchema,
   leaveRoomResponseSchema,
+  manualRetryParamsSchema,
+  manualRetryResponseSchema,
   matchRecoveryResponseSchema,
   matchResultParamsSchema,
   matchResultPayloadSchema,
@@ -51,6 +53,7 @@ import {
   type KickPlayerResponse,
   type LeaveRoomResponse,
   type LobbyChatMessage,
+  type ManualRetryResponse,
   type MatchRecoveryResponse,
   type MatchResultPayload,
   type PendingHostTransfer,
@@ -601,6 +604,30 @@ export async function fetchMatchRecovery(
       schema: matchRecoveryResponseSchema,
       fallbackError: (status) =>
         `Failed to recover match state (status ${status})`,
+    },
+  );
+}
+
+/**
+ * Triggers a controlled manual retry for the caller's failed drawing evaluation.
+ */
+export async function retrySubmissionEvaluation(
+  roomId: string,
+  roundId: string,
+  submissionId: string,
+): Promise<ManualRetryResponse> {
+  const params = manualRetryParamsSchema.parse({
+    roomId,
+    roundId,
+    submissionId,
+  });
+  return requestJson(
+    `/api/rooms/${encodeURIComponent(params.roomId)}/rounds/${encodeURIComponent(params.roundId)}/submissions/${encodeURIComponent(params.submissionId)}/retry`,
+    {
+      method: 'POST',
+      schema: manualRetryResponseSchema,
+      fallbackError: (status) =>
+        `Failed to retry drawing evaluation (status ${status})`,
     },
   );
 }

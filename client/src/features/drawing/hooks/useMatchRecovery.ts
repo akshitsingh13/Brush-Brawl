@@ -2,6 +2,7 @@ import type { MatchRecoveryResponse, RoomState } from '@draw-battle/shared';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchMatchRecovery } from '../../../services/api';
 import { getErrorMessage } from '../../../utils/errors';
+import type { EvaluationStatusCoordinator } from './useEvaluationStatus';
 import type { MatchProgressionCoordinator } from './useMatchProgression';
 import type { RoundResultCoordinator } from './useRoundResult';
 import type { RoundRevealCoordinator } from './useRoundReveal';
@@ -110,6 +111,7 @@ export class MatchRecoveryCoordinator {
   async recover(targets?: {
     progression?: MatchProgressionCoordinator | null;
     reveal?: RoundRevealCoordinator | null;
+    evaluationStatus?: EvaluationStatusCoordinator | null;
     roundResult?: RoundResultCoordinator | null;
     onRoundSubmittedRestore?: (hasSubmitted: boolean) => void;
   }): Promise<MatchRecoveryResponse | null> {
@@ -158,6 +160,14 @@ export class MatchRecoveryCoordinator {
       if (recovery.reveal && targets?.reveal) {
         targets.reveal.setScope(roomId, recovery.reveal.roundId);
         await targets.reveal.handleRevealEvent(recovery.reveal);
+      }
+
+      if (recovery.evaluationStatus && targets?.evaluationStatus) {
+        targets.evaluationStatus.setScope(
+          roomId,
+          recovery.evaluationStatus.roundId,
+        );
+        targets.evaluationStatus.handleStatusEvent(recovery.evaluationStatus);
       }
 
       if (recovery.roundResult && targets?.roundResult) {

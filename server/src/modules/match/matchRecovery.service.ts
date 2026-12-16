@@ -595,6 +595,7 @@ export class MatchRecoveryService {
 
     let activeRound = null;
     let reveal = null;
+    let evaluationStatus = null;
     let roundResult = null;
     let matchResult = null;
 
@@ -778,6 +779,22 @@ export class MatchRecoveryService {
               }
             }
           }
+
+          if (matchStatus === 'EVALUATING' && currentRound.status === 'ENDED') {
+            evaluationStatus = await (
+              deps.evaluationService ?? defaultEvaluationService
+            ).getPublicRoundEvaluationStatus(
+              {
+                roomId,
+                matchId: match.id,
+                roundId: currentRound.id,
+              },
+              {
+                prisma: prisma as unknown as EvaluationPrismaClient,
+                now: deps.now,
+              },
+            );
+          }
         } else if (matchStatus === 'ROUND_RESULT') {
           reveal = matchRevealService.getCachedRevealForRoom(
             roomId,
@@ -879,6 +896,7 @@ export class MatchRecoveryService {
       countdown,
       activeRound,
       reveal,
+      evaluationStatus,
       roundResult,
       matchResult,
     });

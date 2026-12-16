@@ -93,6 +93,7 @@ describe('M3.1 shared socket event names and groups', () => {
       SOCKET_EVENTS.ROUND_REVEAL,
     ]);
     expect(SOCKET_EVENT_GROUPS.results.serverToClient).toEqual([
+      SOCKET_EVENTS.EVALUATION_STATUS,
       SOCKET_EVENTS.ROUND_RESULT,
       SOCKET_EVENTS.MATCH_RESULT,
     ]);

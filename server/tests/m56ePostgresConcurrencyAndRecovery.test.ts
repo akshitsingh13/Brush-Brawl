@@ -3,11 +3,12 @@ import type { DrawingOperation, GuestIdentity } from '@draw-battle/shared';
 import { SOCKET_EVENTS } from '@draw-battle/shared';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { Pool } from 'pg';
-import { afterAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PrismaClient } from '../dist/generated/prisma/client.js';
 import { EvaluationService } from '../dist/modules/ai-judge/evaluation.service.js';
 import type { DrawingJudge } from '../dist/modules/ai-judge/judge.contract.js';
 import { JudgeProviderError } from '../dist/modules/ai-judge/judge.schema.js';
+import { defaultProviderAvailabilityTracker } from '../dist/modules/ai-judge/providerAvailability.js';
 import { MatchRecoveryService } from '../dist/modules/match/matchRecovery.service.js';
 import { MatchResultService } from '../dist/modules/match/matchResult.service.js';
 import { MatchRevealService } from '../dist/modules/match/matchReveal.service.js';
@@ -231,6 +232,10 @@ describe.skipIf(!hasTestDatabaseUrl)(
   'M5.6E Real PostgreSQL Concurrency, Crash Recovery & Durability',
   () => {
     const clientsToClose: IndependentClientHandle[] = [];
+
+    beforeEach(() => {
+      defaultProviderAvailabilityTracker.markAvailable();
+    });
 
     function openClient(): PrismaClient {
       const dbUrl = assertSafeTestDatabase();
