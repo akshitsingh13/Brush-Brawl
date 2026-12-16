@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { GuestIdentity } from '@draw-battle/shared';
 import { getPrismaClient } from '../../database/prisma.js';
 import {
   Prisma,
@@ -6,6 +7,7 @@ import {
   type PrismaClient,
 } from '../../generated/prisma/client.js';
 import { AppError } from '../../middleware/errorHandler.js';
+import { authorizeRoomMember } from '../rooms/room.authorization.js';
 import {
   EVALUATION_LEASE_DURATION_MS,
   evaluationResultInputSchema,
@@ -17,6 +19,7 @@ import {
   type PlayerEvaluationScoreInput,
 } from './judge.contract.js';
 import {
+  getNextAutomaticRetryAt,
   isRetryableJudgeFailure,
   JudgeProviderError,
   type JudgeFailureCategory,
@@ -190,10 +193,14 @@ export interface EnsureRoundEvaluationsResult {
   ];
 }
 
+export type EvaluationClaimMode =
+  'initial_or_expired' | 'auto_retry' | 'manual_retry';
+
 export interface ClaimEvaluationAttemptParams {
   readonly submissionId: string;
   readonly leaseDurationMs?: number;
   readonly attemptToken?: string;
+  readonly mode?: EvaluationClaimMode;
 }
 
 export type ClaimEvaluationAttemptResult =
@@ -211,7 +218,11 @@ export type ClaimEvaluationAttemptResult =
         | 'ALREADY_SUCCEEDED'
         | 'ALREADY_FAILED'
         | 'ACTIVE_LEASE'
-        | 'INCONSISTENT_STATE';
+        | 'INCONSISTENT_STATE'
+        | 'RETRY_NOT_DUE'
+        | 'RETRY_EXHAUSTED'
+        | 'MANUAL_RETRY_EXHAUSTED';
+      readonly nextRetryAt?: Date;
     };
 
 export interface EvaluationServiceDeps {
@@ -223,6 +234,26 @@ export interface EvaluationExecutionDeps extends EvaluationServiceDeps {
   readonly drawingJudge: DrawingJudge;
   readonly leaseDurationMs?: number;
   readonly concurrencyLimiter?: EvaluationConcurrencyLimiter;
+  readonly claimMode?: EvaluationClaimMode;
+  readonly enableAutomaticRetries?: boolean;
+  readonly sleep?: (ms: number) => Promise<void>;
+}
+
+export type ManualRetryPrismaClient = EvaluationPrismaClient &
+  Pick<PrismaClient, 'room' | 'roomMembership'>;
+
+export interface ManualRetryParams {
+  readonly roomId: string;
+  readonly matchId: string;
+  readonly roundId: string;
+  readonly submissionId: string;
+}
+
+export interface ManualRetryDeps extends Omit<
+  EvaluationExecutionDeps,
+  'prisma' | 'claimMode'
+> {
+  readonly prisma?: ManualRetryPrismaClient;
 }
 
 export type EvaluateSingleSubmissionOutcome =
@@ -652,24 +683,188 @@ export class EvaluationService {
     const now = deps.now ? deps.now() : new Date();
     const attemptToken = params.attemptToken?.trim() || randomUUID();
     const leaseExpiresAt = new Date(now.getTime() + leaseDurationMs);
+    const mode: EvaluationClaimMode = params.mode ?? 'initial_or_expired';
 
     return runDbOperation(
       () =>
         prisma.$transaction(async (tx) => {
+          if (mode === 'initial_or_expired') {
+            const updated = await tx.evaluation.updateMany({
+              where: {
+                submissionId,
+                OR: [
+                  { status: 'PENDING' },
+                  {
+                    status: 'PROCESSING',
+                    leaseExpiresAt: { lte: now },
+                  },
+                ],
+              },
+              data: {
+                status: 'PROCESSING',
+                attempts: { increment: 1 },
+                attemptToken,
+                processingStartedAt: now,
+                leaseExpiresAt,
+                lastAttemptAt: now,
+              },
+            });
+
+            const current = await tx.evaluation.findUnique({
+              where: { submissionId },
+            });
+
+            if (updated.count === 1 && current) {
+              return {
+                claimed: true,
+                attemptToken,
+                attempts: current.attempts,
+                processingStartedAt: now,
+                leaseExpiresAt,
+              };
+            }
+
+            if (!current) {
+              return { claimed: false, reason: 'NOT_FOUND' };
+            }
+            if (current.status === 'SUCCEEDED') {
+              return { claimed: false, reason: 'ALREADY_SUCCEEDED' };
+            }
+            if (current.status === 'FAILED') {
+              return { claimed: false, reason: 'ALREADY_FAILED' };
+            }
+            if (current.status === 'PROCESSING') {
+              if (current.leaseExpiresAt === null) {
+                return { claimed: false, reason: 'INCONSISTENT_STATE' };
+              }
+              return { claimed: false, reason: 'ACTIVE_LEASE' };
+            }
+            return { claimed: false, reason: 'INCONSISTENT_STATE' };
+          }
+
+          const existing = await tx.evaluation.findUnique({
+            where: { submissionId },
+          });
+
+          if (!existing) {
+            return { claimed: false, reason: 'NOT_FOUND' };
+          }
+          if (existing.status === 'SUCCEEDED') {
+            return { claimed: false, reason: 'ALREADY_SUCCEEDED' };
+          }
+          if (existing.status === 'PROCESSING') {
+            if (existing.leaseExpiresAt === null) {
+              return { claimed: false, reason: 'INCONSISTENT_STATE' };
+            }
+            if (existing.leaseExpiresAt.getTime() > now.getTime()) {
+              return { claimed: false, reason: 'ACTIVE_LEASE' };
+            }
+          }
+
+          if (mode === 'auto_retry') {
+            let whereClause: Prisma.EvaluationWhereInput;
+            if (
+              existing.status === 'PENDING' ||
+              existing.status === 'PROCESSING'
+            ) {
+              whereClause = {
+                submissionId,
+                OR: [
+                  { status: 'PENDING' },
+                  {
+                    status: 'PROCESSING',
+                    leaseExpiresAt: { lte: now },
+                  },
+                ],
+              };
+            } else if (existing.status === 'FAILED') {
+              if (
+                existing.isRetryable === true &&
+                (existing.failureCategory === null ||
+                  existing.lastAttemptAt === null ||
+                  existing.attempts <= 0)
+              ) {
+                return { claimed: false, reason: 'INCONSISTENT_STATE' };
+              }
+              const nextRetryAt = getNextAutomaticRetryAt({
+                failureCategory:
+                  (existing.failureCategory as JudgeFailureCategory | null) ??
+                  null,
+                isRetryable: existing.isRetryable,
+                attempts: existing.attempts,
+                lastAttemptAt: existing.lastAttemptAt,
+              });
+              if (nextRetryAt === null) {
+                return { claimed: false, reason: 'RETRY_EXHAUSTED' };
+              }
+              if (now.getTime() < nextRetryAt.getTime()) {
+                return {
+                  claimed: false,
+                  reason: 'RETRY_NOT_DUE',
+                  nextRetryAt,
+                };
+              }
+              whereClause = {
+                submissionId,
+                status: 'FAILED',
+                attempts: existing.attempts,
+                lastAttemptAt: existing.lastAttemptAt,
+              };
+            } else {
+              return { claimed: false, reason: 'INCONSISTENT_STATE' };
+            }
+
+            const updated = await tx.evaluation.updateMany({
+              where: whereClause,
+              data: {
+                status: 'PROCESSING',
+                attempts: { increment: 1 },
+                attemptToken,
+                processingStartedAt: now,
+                leaseExpiresAt,
+                lastAttemptAt: now,
+              },
+            });
+            const after = await tx.evaluation.findUnique({
+              where: { submissionId },
+            });
+            if (updated.count === 1 && after) {
+              return {
+                claimed: true,
+                attemptToken,
+                attempts: after.attempts,
+                processingStartedAt: now,
+                leaseExpiresAt,
+              };
+            }
+            if (after?.status === 'SUCCEEDED') {
+              return { claimed: false, reason: 'ALREADY_SUCCEEDED' };
+            }
+            return { claimed: false, reason: 'ACTIVE_LEASE' };
+          }
+
+          // mode === 'manual_retry'
+          if (existing.status !== 'FAILED') {
+            return { claimed: false, reason: 'INCONSISTENT_STATE' };
+          }
+          if (existing.attempts <= 0) {
+            return { claimed: false, reason: 'INCONSISTENT_STATE' };
+          }
+          if (existing.manualRetryBatchesUsed >= 1) {
+            return { claimed: false, reason: 'MANUAL_RETRY_EXHAUSTED' };
+          }
+
           const updated = await tx.evaluation.updateMany({
             where: {
               submissionId,
-              OR: [
-                { status: 'PENDING' },
-                {
-                  status: 'PROCESSING',
-                  leaseExpiresAt: { lte: now },
-                },
-              ],
+              status: 'FAILED',
+              manualRetryBatchesUsed: 0,
+              attempts: existing.attempts,
             },
             data: {
               status: 'PROCESSING',
               attempts: { increment: 1 },
+              manualRetryBatchesUsed: { increment: 1 },
               attemptToken,
               processingStartedAt: now,
               leaseExpiresAt,
@@ -677,40 +872,25 @@ export class EvaluationService {
             },
           });
 
-          const current = await tx.evaluation.findUnique({
+          const after = await tx.evaluation.findUnique({
             where: { submissionId },
           });
-
-          if (updated.count === 1 && current) {
+          if (updated.count === 1 && after) {
             return {
               claimed: true,
               attemptToken,
-              attempts: current.attempts,
+              attempts: after.attempts,
               processingStartedAt: now,
               leaseExpiresAt,
             };
           }
-
-          if (!current) {
-            return { claimed: false, reason: 'NOT_FOUND' };
-          }
-
-          if (current.status === 'SUCCEEDED') {
+          if (after?.status === 'SUCCEEDED') {
             return { claimed: false, reason: 'ALREADY_SUCCEEDED' };
           }
-
-          if (current.status === 'FAILED') {
-            return { claimed: false, reason: 'ALREADY_FAILED' };
+          if (after && after.manualRetryBatchesUsed >= 1) {
+            return { claimed: false, reason: 'MANUAL_RETRY_EXHAUSTED' };
           }
-
-          if (current.status === 'PROCESSING') {
-            if (current.leaseExpiresAt === null) {
-              return { claimed: false, reason: 'INCONSISTENT_STATE' };
-            }
-            return { claimed: false, reason: 'ACTIVE_LEASE' };
-          }
-
-          return { claimed: false, reason: 'INCONSISTENT_STATE' };
+          return { claimed: false, reason: 'ACTIVE_LEASE' };
         }),
       'Failed to claim evaluation attempt.',
     );
@@ -783,6 +963,75 @@ export class EvaluationService {
     request: JudgeSubmissionRequest,
     deps: EvaluationExecutionDeps,
   ): Promise<EvaluateSingleSubmissionOutcome> {
+    if (deps.enableAutomaticRetries) {
+      return this.evaluateSubmissionWithRetries(request, deps);
+    }
+    return this.executeSingleSubmissionAttempt(request, deps);
+  }
+
+  private async evaluateSubmissionWithRetries(
+    request: JudgeSubmissionRequest,
+    deps: EvaluationExecutionDeps,
+  ): Promise<EvaluateSingleSubmissionOutcome> {
+    const prisma = deps.prisma ?? getPrismaClient();
+    const sleep =
+      deps.sleep ??
+      ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+
+    let claimMode: EvaluationClaimMode = deps.claimMode ?? 'auto_retry';
+    // Bounded by persisted maxAutomaticAttempts (at most 3 total attempts).
+    for (let guard = 0; guard < 5; guard++) {
+      const outcome = await this.executeSingleSubmissionAttempt(request, {
+        ...deps,
+        claimMode,
+      });
+
+      if (outcome.status !== 'FAILED') {
+        return outcome;
+      }
+
+      const row = await runDbOperation(
+        () =>
+          prisma.evaluation.findUnique({
+            where: { submissionId: request.submission.submissionId },
+          }),
+        'Failed to read evaluation retry state.',
+      );
+
+      if (!row || row.status !== 'FAILED') {
+        return outcome;
+      }
+
+      const nextRetryAt = getNextAutomaticRetryAt({
+        failureCategory:
+          (row.failureCategory as JudgeFailureCategory | null) ?? null,
+        isRetryable: row.isRetryable,
+        attempts: row.attempts,
+        lastAttemptAt: row.lastAttemptAt,
+      });
+      if (!nextRetryAt) {
+        return outcome;
+      }
+
+      const nowMs = (deps.now ? deps.now() : new Date()).getTime();
+      const delayMs = Math.max(0, nextRetryAt.getTime() - nowMs);
+      if (delayMs > 0) {
+        await sleep(delayMs);
+      }
+      claimMode = 'auto_retry';
+    }
+
+    return this.readPersistedOutcome(
+      prisma,
+      request.submission.submissionId,
+      request.submission.guestId,
+    );
+  }
+
+  private async executeSingleSubmissionAttempt(
+    request: JudgeSubmissionRequest,
+    deps: EvaluationExecutionDeps,
+  ): Promise<EvaluateSingleSubmissionOutcome> {
     const prisma = deps.prisma ?? getPrismaClient();
     const now = deps.now ? deps.now() : new Date();
     const { submission } = request;
@@ -846,6 +1095,7 @@ export class EvaluationService {
           {
             submissionId: submission.submissionId,
             leaseDurationMs: deps.leaseDurationMs,
+            mode: deps.claimMode,
           },
           { prisma, now: deps.now },
         );
@@ -1072,11 +1322,23 @@ export class EvaluationService {
       submission: JudgeEvaluationRequest['submissions'][number],
     ): Promise<EvaluateSingleSubmissionOutcome> => {
       const existing = evalBySubmissionId.get(submission.submissionId);
-      if (
-        existing &&
-        (existing.status === 'SUCCEEDED' || existing.status === 'FAILED')
-      ) {
+      if (existing && existing.status === 'SUCCEEDED') {
         return snapshotToPersistedOutcome(existing, submission.guestId);
+      }
+      if (existing && existing.status === 'FAILED') {
+        const nextRetryAt = deps.enableAutomaticRetries
+          ? getNextAutomaticRetryAt({
+              failureCategory:
+                (existing.failureCategory as JudgeFailureCategory | null) ??
+                null,
+              isRetryable: existing.isRetryable,
+              attempts: existing.attempts,
+              lastAttemptAt: existing.lastAttemptAt,
+            })
+          : null;
+        if (!nextRetryAt) {
+          return snapshotToPersistedOutcome(existing, submission.guestId);
+        }
       }
 
       return this.evaluateSubmissionAttempt(
@@ -1308,6 +1570,152 @@ export class EvaluationService {
         reconstructScore(p2Sub.id, p2Sub.guestId, p2Eval),
       ],
     });
+  }
+
+  /**
+   * Authorizes and executes a single controlled manual retry batch for a
+   * player's own `FAILED` evaluation without resetting cumulative `attempts`.
+   */
+  async retrySubmissionManually(
+    guest: GuestIdentity,
+    params: ManualRetryParams,
+    deps: ManualRetryDeps,
+  ): Promise<EvaluateSingleSubmissionOutcome> {
+    const prisma = (deps.prisma ??
+      getPrismaClient()) as ManualRetryPrismaClient;
+    await authorizeRoomMember(prisma, guest, params.roomId);
+
+    const modelId = deps.drawingJudge.modelId?.trim();
+    const rubricVersion = deps.drawingJudge.rubricVersion?.trim();
+    if (!modelId || !rubricVersion) {
+      throw new AppError(
+        500,
+        'INTERNAL_ERROR',
+        'Configured DrawingJudge must expose modelId and rubricVersion.',
+      );
+    }
+
+    const round = await runDbOperation(
+      () =>
+        prisma.round.findUnique({
+          where: { id: params.roundId },
+          include: {
+            match: {
+              include: {
+                room: true,
+              },
+            },
+            submissions: {
+              include: {
+                evaluation: true,
+              },
+            },
+          },
+        }),
+      'Failed to load evaluation for manual retry.',
+    );
+
+    if (
+      !round ||
+      round.matchId !== params.matchId ||
+      round.match.roomId !== params.roomId
+    ) {
+      throw new AppError(
+        404,
+        'NOT_FOUND',
+        'Round not found for this room and match.',
+      );
+    }
+
+    if (round.status !== 'ENDED' || round.match.status !== 'EVALUATING') {
+      throw new AppError(
+        409,
+        'CONFLICT',
+        'Manual evaluation retry is only allowed while the match is evaluating an ended round.',
+      );
+    }
+
+    const submission = round.submissions.find(
+      (s) => s.id === params.submissionId,
+    );
+    if (!submission) {
+      throw new AppError(
+        404,
+        'NOT_FOUND',
+        'Submission not found for this round.',
+      );
+    }
+
+    if (submission.guestId !== guest.guestId) {
+      throw new AppError(
+        403,
+        'FORBIDDEN',
+        'Players may only retry their own drawing evaluation.',
+      );
+    }
+
+    const evalRow = submission.evaluation;
+    if (!evalRow) {
+      throw new AppError(
+        404,
+        'NOT_FOUND',
+        'Evaluation record not found for this submission.',
+      );
+    }
+
+    assertConsistentEvaluationConfig(evalRow, modelId, rubricVersion);
+
+    if (evalRow.status === 'SUCCEEDED') {
+      throw new AppError(
+        409,
+        'CONFLICT',
+        'Cannot manually retry an evaluation that has already succeeded.',
+      );
+    }
+
+    if (evalRow.status === 'PROCESSING') {
+      throw new AppError(409, 'CONFLICT', 'Evaluation is already in progress.');
+    }
+
+    if (evalRow.status !== 'FAILED') {
+      throw new AppError(
+        409,
+        'CONFLICT',
+        'Manual retry is only allowed for failed evaluations.',
+      );
+    }
+
+    if (evalRow.manualRetryBatchesUsed >= 1) {
+      throw new AppError(
+        409,
+        'CONFLICT',
+        'Manual retry limit has already been used for this submission.',
+      );
+    }
+
+    return this.executeSingleSubmissionAttempt(
+      {
+        roomId: params.roomId,
+        matchId: params.matchId,
+        roundId: params.roundId,
+        targetWord: round.targetWord,
+        difficulty: round.match.room.difficulty,
+        modelId,
+        rubricVersion,
+        submission: {
+          submissionId: submission.id,
+          guestId: submission.guestId,
+          isBlank: submission.isBlank,
+          imagePath: submission.imagePath,
+        },
+      },
+      {
+        ...deps,
+        prisma,
+        claimMode: 'manual_retry',
+        enableAutomaticRetries: false,
+      },
+    );
   }
 }
 

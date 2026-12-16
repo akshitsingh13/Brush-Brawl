@@ -32,6 +32,38 @@ const RETRYABLE_JUDGE_FAILURE_CATEGORIES: ReadonlySet<JudgeFailureCategory> =
     'PARSE_FAILURE',
   ]);
 
+const MAX_AUTOMATIC_ATTEMPTS_BY_CATEGORY: Readonly<
+  Record<JudgeFailureCategory, number>
+> = {
+  TIMEOUT: 3,
+  NETWORK_FAILURE: 3,
+  RATE_LIMITED: 3,
+  PROVIDER_UNAVAILABLE: 3,
+  INCOMPLETE_RESPONSE: 3,
+  PARSE_FAILURE: 2,
+  SCHEMA_VALIDATION_FAILURE: 1,
+  SCORE_VALIDATION_FAILURE: 1,
+  AUTH_FAILURE: 1,
+  INVALID_RESPONSE: 1,
+  PROVIDER_REFUSAL: 1,
+};
+
+const BASE_RETRY_BACKOFF_MS: Readonly<Record<JudgeFailureCategory, number>> = {
+  TIMEOUT: 1_500,
+  NETWORK_FAILURE: 1_500,
+  RATE_LIMITED: 5_000,
+  PROVIDER_UNAVAILABLE: 2_000,
+  INCOMPLETE_RESPONSE: 1_500,
+  PARSE_FAILURE: 1_500,
+  SCHEMA_VALIDATION_FAILURE: 0,
+  SCORE_VALIDATION_FAILURE: 0,
+  AUTH_FAILURE: 0,
+  INVALID_RESPONSE: 0,
+  PROVIDER_REFUSAL: 0,
+};
+
+const MAX_RETRY_BACKOFF_MS = 20_000;
+
 /**
  * Returns whether a classified provider failure is eligible for bounded
  * automatic retry in M5.6D.
@@ -40,6 +72,70 @@ export function isRetryableJudgeFailure(
   category: JudgeFailureCategory,
 ): boolean {
   return RETRYABLE_JUDGE_FAILURE_CATEGORIES.has(category);
+}
+
+/**
+ * Returns the maximum total automatic attempts (including the initial attempt)
+ * permitted for a classified failure category.
+ */
+export function getMaxAutomaticAttempts(
+  category: JudgeFailureCategory | null,
+): number {
+  if (!category) {
+    return 1;
+  }
+  return MAX_AUTOMATIC_ATTEMPTS_BY_CATEGORY[category];
+}
+
+/**
+ * Computes deterministic exponential backoff in milliseconds after `attempts`
+ * have completed for a retryable failure category.
+ */
+export function computeRetryBackoffMs(
+  category: JudgeFailureCategory | null,
+  attempts: number,
+): number {
+  if (!category || !isRetryableJudgeFailure(category) || attempts <= 0) {
+    return 0;
+  }
+  const baseMs = BASE_RETRY_BACKOFF_MS[category];
+  if (baseMs <= 0) {
+    return 0;
+  }
+  const multiplier = Math.pow(2, Math.max(0, attempts - 1));
+  return Math.min(baseMs * multiplier, MAX_RETRY_BACKOFF_MS);
+}
+
+/**
+ * Computes the earliest timestamp at which a `FAILED` evaluation may be
+ * automatically retried, or `null` if it is not eligible for automatic retry.
+ */
+export function getNextAutomaticRetryAt(params: {
+  readonly failureCategory: JudgeFailureCategory | null;
+  readonly isRetryable: boolean | null;
+  readonly attempts: number;
+  readonly lastAttemptAt: Date | null;
+}): Date | null {
+  if (
+    params.isRetryable !== true ||
+    params.failureCategory === null ||
+    !isRetryableJudgeFailure(params.failureCategory) ||
+    params.attempts <= 0 ||
+    params.lastAttemptAt === null
+  ) {
+    return null;
+  }
+
+  const maxAttempts = getMaxAutomaticAttempts(params.failureCategory);
+  if (params.attempts >= maxAttempts) {
+    return null;
+  }
+
+  const backoffMs = computeRetryBackoffMs(
+    params.failureCategory,
+    params.attempts,
+  );
+  return new Date(params.lastAttemptAt.getTime() + backoffMs);
 }
 
 /**

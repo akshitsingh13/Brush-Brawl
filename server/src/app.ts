@@ -6,6 +6,8 @@ import express, {
   type Response,
 } from 'express';
 import { errorHandler } from './middleware/errorHandler.js';
+import type { EvaluationService } from './modules/ai-judge/evaluation.service.js';
+import type { DrawingJudge } from './modules/ai-judge/judge.contract.js';
 import { createGuestRouter } from './modules/guest/guest.routes.js';
 import type { GuestPrismaClient } from './modules/guest/guest.service.js';
 import type {
@@ -54,6 +56,8 @@ export interface CreateAppOptions {
   matchResultService?: MatchResultService;
   matchProgressionService?: MatchProgressionService;
   matchRecoveryService?: MatchRecoveryService;
+  drawingJudge?: DrawingJudge;
+  evaluationService?: EvaluationService;
   submissionArtifactStore?: SubmissionArtifactStore;
   getSocketServer?: () => TypedSocketServer | undefined;
 }
@@ -125,6 +129,8 @@ export function createApp(options: CreateAppOptions = {}): Express {
       matchResultService: options.matchResultService,
       matchProgressionService: options.matchProgressionService,
       matchRecoveryService: options.matchRecoveryService,
+      drawingJudge: options.drawingJudge,
+      evaluationService: options.evaluationService,
       submissionArtifactStore: options.submissionArtifactStore,
       getSocketServer: options.getSocketServer,
     }),

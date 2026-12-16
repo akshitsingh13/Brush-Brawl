@@ -102,6 +102,8 @@ export interface MatchRevealDeps {
   drawingJudge?: DrawingJudge;
   evaluationService?: EvaluationService;
   matchResultService?: MatchResultService;
+  enableAutomaticRetries?: boolean;
+  sleep?: (ms: number) => Promise<void>;
   onRevealCompleted?: (
     context: EvaluationHandoffContext,
   ) => void | Promise<void>;
@@ -157,6 +159,8 @@ export async function evaluateRevealedRoundWithJudge(
     readonly matchResultService?: MatchResultService;
     readonly leaseDurationMs?: number;
     readonly concurrencyLimiter?: EvaluationConcurrencyLimiter;
+    readonly enableAutomaticRetries?: boolean;
+    readonly sleep?: (ms: number) => Promise<void>;
   },
 ): Promise<EvaluateRevealedRoundOutcome> {
   const {
@@ -165,6 +169,8 @@ export async function evaluateRevealedRoundWithJudge(
     matchResultService,
     leaseDurationMs,
     concurrencyLimiter,
+    enableAutomaticRetries,
+    sleep,
     ...resultDeps
   } = deps;
   const resolvedEvaluationService =
@@ -180,6 +186,8 @@ export async function evaluateRevealedRoundWithJudge(
         drawingJudge,
         leaseDurationMs,
         concurrencyLimiter,
+        enableAutomaticRetries,
+        sleep,
       },
     );
 
@@ -592,6 +600,8 @@ export class MatchRevealService {
           drawingJudge: deps.drawingJudge,
           evaluationService: deps.evaluationService,
           matchResultService: deps.matchResultService,
+          enableAutomaticRetries: deps.enableAutomaticRetries ?? true,
+          sleep: deps.sleep,
         });
       }
     }

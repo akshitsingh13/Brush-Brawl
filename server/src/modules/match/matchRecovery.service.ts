@@ -36,7 +36,20 @@ import {
   type MatchProgressionService,
 } from './matchProgression.service.js';
 import {
+  defaultEvaluationService,
+  type EvaluationPrismaClient,
+  type EvaluationService,
+} from '../ai-judge/evaluation.service.js';
+import type { DrawingJudge } from '../ai-judge/judge.contract.js';
+import {
+  defaultMatchResultService,
+  type MatchResultPrismaClient,
+  type MatchResultService,
+} from './matchResult.service.js';
+import {
   defaultMatchRevealService,
+  evaluateRevealedRoundWithJudge,
+  type EvaluationHandoffContext,
   type MatchRevealPrismaClient,
   type MatchRevealService,
 } from './matchReveal.service.js';
@@ -85,6 +98,11 @@ export interface MatchRecoveryDeps {
   matchRevealService?: MatchRevealService;
   matchProgressionService?: MatchProgressionService;
   artifactStore?: SubmissionArtifactStore;
+  drawingJudge?: DrawingJudge;
+  evaluationService?: EvaluationService;
+  matchResultService?: MatchResultService;
+  enableAutomaticRetries?: boolean;
+  sleep?: (ms: number) => Promise<void>;
   onCountdownCompleted?: (
     context: CountdownCompletedContext,
   ) => void | Promise<void>;
@@ -143,6 +161,57 @@ function computeRoundCounts(
  */
 export class MatchRecoveryService {
   private readonly recoveredStartupMatches = new Set<string>();
+  private readonly inFlightEvaluationRecoveries = new Map<
+    string,
+    Promise<void>
+  >();
+
+  waitForInFlightEvaluationRecovery(roundId: string): Promise<void> {
+    return this.inFlightEvaluationRecoveries.get(roundId) ?? Promise.resolve();
+  }
+
+  private scheduleBackgroundEvaluationRecovery(
+    handoffContext: EvaluationHandoffContext,
+    deps: MatchRecoveryDeps,
+  ): void {
+    const drawingJudge = deps.drawingJudge;
+    if (!drawingJudge) {
+      return;
+    }
+    if (this.inFlightEvaluationRecoveries.has(handoffContext.roundId)) {
+      return;
+    }
+
+    const prisma = deps.prisma ?? getPrismaClient();
+    const promise = evaluateRevealedRoundWithJudge(handoffContext, {
+      prisma: prisma as unknown as MatchResultPrismaClient,
+      io: deps.io,
+      matchTimerService: deps.matchTimerService,
+      now: deps.now,
+      drawingJudge,
+      evaluationService: deps.evaluationService,
+      matchResultService: deps.matchResultService ?? defaultMatchResultService,
+      enableAutomaticRetries: deps.enableAutomaticRetries ?? true,
+      sleep: deps.sleep,
+    })
+      .then(() => undefined)
+      .catch((error) => {
+        console.error(
+          `[matchRecovery] failed background evaluation recovery for round ${handoffContext.roundId}:`,
+          error,
+        );
+      })
+      .finally(() => {
+        if (
+          this.inFlightEvaluationRecoveries.get(handoffContext.roundId) ===
+          promise
+        ) {
+          this.inFlightEvaluationRecoveries.delete(handoffContext.roundId);
+        }
+      });
+
+    this.inFlightEvaluationRecoveries.set(handoffContext.roundId, promise);
+  }
 
   private clearAllMatchTimers(roomId: string, deps: MatchRecoveryDeps): void {
     (deps.matchCountdownService ?? defaultMatchCountdownService).clearRoom(
@@ -593,6 +662,11 @@ export class MatchRecoveryService {
                   matchTimerService: deps.matchTimerService,
                   artifactStore,
                   now: deps.now,
+                  drawingJudge: deps.drawingJudge,
+                  evaluationService: deps.evaluationService,
+                  matchResultService: deps.matchResultService,
+                  enableAutomaticRetries: deps.enableAutomaticRetries,
+                  sleep: deps.sleep,
                 },
               );
               if (revealed) {
@@ -618,6 +692,89 @@ export class MatchRecoveryService {
                 matchStatus = 'INTERRUPTED';
                 matchResult = interrupted.matchResult;
                 completedAtIso = interrupted.matchResult.completedAt;
+              }
+            }
+          }
+
+          if (
+            matchStatus === 'EVALUATING' &&
+            reveal &&
+            deps.drawingJudge &&
+            currentRound.status === 'ENDED'
+          ) {
+            const p1Sub = currentRound.submissions.find(
+              (s) => s.guestId === match.playerOneGuestId,
+            );
+            const p2Sub = currentRound.submissions.find(
+              (s) => s.guestId === match.playerTwoGuestId,
+            );
+            if (p1Sub && p2Sub && currentRound.submissions.length === 2) {
+              const bothSucceeded =
+                p1Sub.evaluation?.status === 'SUCCEEDED' &&
+                p2Sub.evaluation?.status === 'SUCCEEDED';
+              if (bothSucceeded) {
+                const evaluationService =
+                  deps.evaluationService ?? defaultEvaluationService;
+                const readyInput =
+                  await evaluationService.readRoundResultInputIfReady(
+                    {
+                      roomId,
+                      matchId: match.id,
+                      roundId: currentRound.id,
+                    },
+                    {
+                      prisma: prisma as unknown as EvaluationPrismaClient,
+                    },
+                  );
+                if (readyInput) {
+                  const applied = await (
+                    deps.matchResultService ?? defaultMatchResultService
+                  ).applyEvaluatedResult(readyInput, {
+                    prisma: prisma as unknown as MatchResultPrismaClient,
+                    io: deps.io,
+                    now: deps.now,
+                    matchTimerService: deps.matchTimerService,
+                  });
+                  roundResult = applied.result;
+                  matchStatus = applied.result.nextMatchStatus;
+                  roomState = {
+                    ...roomState,
+                    status: matchStatus,
+                  };
+                }
+              } else {
+                const artifactStore =
+                  deps.artifactStore ?? defaultSubmissionArtifactStore;
+                this.scheduleBackgroundEvaluationRecovery(
+                  {
+                    roomId,
+                    matchId: match.id,
+                    roundId: currentRound.id,
+                    roundNumber: currentRound.roundNumber,
+                    isSuddenDeath: currentRound.isSuddenDeath,
+                    targetWord: currentRound.targetWord,
+                    difficulty: room.difficulty,
+                    revealedAt: currentRound.revealedAt ?? now,
+                    submissions: [
+                      {
+                        submissionId: p1Sub.id,
+                        guestId: p1Sub.guestId,
+                        isBlank: p1Sub.isBlank,
+                        imagePath: p1Sub.imagePath,
+                        submittedAt: p1Sub.submittedAt,
+                      },
+                      {
+                        submissionId: p2Sub.id,
+                        guestId: p2Sub.guestId,
+                        isBlank: p2Sub.isBlank,
+                        imagePath: p2Sub.imagePath,
+                        submittedAt: p2Sub.submittedAt,
+                      },
+                    ],
+                    artifactStore,
+                  },
+                  deps,
+                );
               }
             }
           }
@@ -771,6 +928,7 @@ export class MatchRecoveryService {
         matchId: string;
         roundId: string;
       } | null = null;
+      let pendingEvaluationRecovery: EvaluationHandoffContext | null = null;
 
       await matchTimerService.runWithRoomLock(room.id, async () => {
         const match = await prisma.match.findFirst({
@@ -900,6 +1058,42 @@ export class MatchRecoveryService {
               matchId: match.id,
               roundId: round.id,
             };
+          } else if (deps.drawingJudge) {
+            const p1Sub = round.submissions.find(
+              (s) => s.guestId === match.playerOneGuestId,
+            );
+            const p2Sub = round.submissions.find(
+              (s) => s.guestId === match.playerTwoGuestId,
+            );
+            if (p1Sub && p2Sub) {
+              pendingEvaluationRecovery = {
+                roomId: room.id,
+                matchId: match.id,
+                roundId: round.id,
+                roundNumber: round.roundNumber,
+                isSuddenDeath: round.isSuddenDeath,
+                targetWord: round.targetWord,
+                difficulty: room.difficulty,
+                revealedAt: round.revealedAt ?? now,
+                submissions: [
+                  {
+                    submissionId: p1Sub.id,
+                    guestId: p1Sub.guestId,
+                    isBlank: p1Sub.isBlank,
+                    imagePath: p1Sub.imagePath,
+                    submittedAt: p1Sub.submittedAt,
+                  },
+                  {
+                    submissionId: p2Sub.id,
+                    guestId: p2Sub.guestId,
+                    isBlank: p2Sub.isBlank,
+                    imagePath: p2Sub.imagePath,
+                    submittedAt: p2Sub.submittedAt,
+                  },
+                ],
+                artifactStore,
+              };
+            }
           }
           recoveredMatchIds.push(match.id);
           return;
@@ -962,6 +1156,24 @@ export class MatchRecoveryService {
           matchTimerService,
           artifactStore,
           now: deps.now,
+          drawingJudge: deps.drawingJudge,
+          evaluationService: deps.evaluationService,
+          matchResultService: deps.matchResultService,
+          enableAutomaticRetries: deps.enableAutomaticRetries,
+          sleep: deps.sleep,
+        });
+      } else if (pendingEvaluationRecovery && deps.drawingJudge) {
+        await evaluateRevealedRoundWithJudge(pendingEvaluationRecovery, {
+          prisma: prisma as unknown as MatchResultPrismaClient,
+          io: deps.io,
+          matchTimerService,
+          now: deps.now,
+          drawingJudge: deps.drawingJudge,
+          evaluationService: deps.evaluationService,
+          matchResultService:
+            deps.matchResultService ?? defaultMatchResultService,
+          enableAutomaticRetries: deps.enableAutomaticRetries ?? true,
+          sleep: deps.sleep,
         });
       }
     }

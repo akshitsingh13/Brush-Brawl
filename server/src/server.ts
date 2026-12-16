@@ -7,6 +7,7 @@ import { defaultJoinRequestStore } from './modules/rooms/joinRequests.store.js';
 import { defaultLobbyChatStore } from './modules/rooms/lobbyChat.store.js';
 import type { DrawingJudge } from './modules/ai-judge/judge.contract.js';
 import { createConfiguredDrawingJudge } from './modules/ai-judge/provider.factory.js';
+import { defaultEvaluationService } from './modules/ai-judge/evaluation.service.js';
 import { defaultDrawingStreamService } from './modules/drawing/drawingStream.service.js';
 import {
   defaultMatchCountdownService,
@@ -56,6 +57,8 @@ const app = createApp({
   matchResultService: defaultMatchResultService,
   matchProgressionService: defaultMatchProgressionService,
   matchRecoveryService: defaultMatchRecoveryService,
+  drawingJudge,
+  evaluationService: defaultEvaluationService,
   submissionArtifactStore: defaultSubmissionArtifactStore,
   getSocketServer: () => ioRef.current,
 });
@@ -187,8 +190,11 @@ httpServer.listen(port, () => {
       matchTimerService: defaultMatchTimerService,
       matchSubmissionService: defaultMatchSubmissionService,
       matchRevealService: defaultMatchRevealService,
+      matchResultService: defaultMatchResultService,
       matchProgressionService: defaultMatchProgressionService,
       artifactStore: defaultSubmissionArtifactStore,
+      drawingJudge,
+      evaluationService: defaultEvaluationService,
       onCountdownCompleted: handleCountdownCompleted,
       onRoundExpired: handleRoundExpired,
     })

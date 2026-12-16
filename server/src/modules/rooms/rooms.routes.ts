@@ -37,6 +37,8 @@ import {
   getAuthenticatedGuest,
 } from '../../middleware/requireGuestAuth.js';
 import type { TypedSocketServer } from '../../sockets/channels.js';
+import type { EvaluationService } from '../ai-judge/evaluation.service.js';
+import type { DrawingJudge } from '../ai-judge/judge.contract.js';
 import type { GuestPrismaClient } from '../guest/guest.service.js';
 import {
   defaultMatchProgressionService,
@@ -106,6 +108,8 @@ export interface RoomsRouterOptions {
   matchResultService?: MatchResultService;
   matchProgressionService?: MatchProgressionService;
   matchRecoveryService?: MatchRecoveryService;
+  drawingJudge?: DrawingJudge;
+  evaluationService?: EvaluationService;
   submissionArtifactStore?: SubmissionArtifactStore;
   getSocketServer?: () => TypedSocketServer | undefined;
 }
@@ -537,6 +541,9 @@ export function createRoomsRouter(options: RoomsRouterOptions): Router {
           io: options.getSocketServer?.(),
           lifecycleManager: options.lifecycleManager,
           matchRevealService,
+          matchResultService: options.matchResultService,
+          drawingJudge: options.drawingJudge,
+          evaluationService: options.evaluationService,
           artifactStore: options.submissionArtifactStore,
         },
       );
