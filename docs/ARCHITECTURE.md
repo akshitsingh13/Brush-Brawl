@@ -357,6 +357,7 @@ server/src/modules/ai-judge/
   - `AI_MODEL=nvidia/nemotron-3.5-super-vl-120b-a12b`
   - `NVIDIA_API_KEY` (required on server startup when AI judging is enabled; never logged or exposed)
   - `NVIDIA_BASE_URL=https://integrate.api.nvidia.com/v1`
+- `judge.prompt.ts` (`JUDGE_PROMPT_VERSION = 'v1'`) builds provider-independent evaluation instructions (fixed 40/30/15/15 rubric, difficulty-aware visual expectations without score bonuses/penalties, semantic fairness, and untrusted-image prompt-injection defenses). Increment `JUDGE_PROMPT_VERSION` whenever prompt instructions or rubric guidance change.
 - Future providers can be added by: (1) implementing `DrawingJudge` in `server/src/modules/ai-judge/`, (2) adding provider-specific env config, (3) registering the adapter in the provider factory selected by `AI_PROVIDER`, and (4) running the same contract and evaluation tests.
 
 ### Evaluation flow

@@ -136,8 +136,8 @@ describe('M5.3B Stage B & C — NvidiaDrawingJudgeProvider & Provider Selection'
       text?: string;
       image_url?: { url: string };
     }>;
-    expect(userContent[0]!.text).toContain('Target word: house');
-    expect(userContent[0]!.text).toContain('Difficulty: easy');
+    expect(userContent[0]!.text).toContain('Authoritative Target Word: house');
+    expect(userContent[0]!.text).toContain('Authoritative Difficulty: easy');
     expect(
       userContent[1]!.image_url?.url.startsWith('data:image/png;base64,'),
     ).toBe(true);

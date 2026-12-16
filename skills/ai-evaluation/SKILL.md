@@ -99,9 +99,9 @@ Rules:
 - Do not silently switch to paid usage when a quota is exhausted.
 - Surface a clear recoverable error when the provider is unavailable or quota-limited.
 
-### 6. Quality and observability
+### 6. Quality, prompt versioning, and observability
 
-- Version the prompt/rubric configuration used for each evaluation.
+- Version the prompt/rubric configuration (`JUDGE_PROMPT_VERSION` in `server/src/modules/ai-judge/judge.prompt.ts`, currently `'v1'`) and increment it whenever prompt instructions, rubric guidance, or difficulty expectations change.
 - Keep enough non-sensitive metadata to diagnose failures and compare judge behaviour.
 - Do not log secrets or unnecessary drawing/user data.
 - Maintain a small test set covering clear, ambiguous, incomplete, blank and unrelated drawings.

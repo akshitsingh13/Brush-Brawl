@@ -546,10 +546,10 @@ Milestones can overlap where dependencies permit, but do not skip their exit con
   - **Budget conclusion (₹100–₹200):** ₹0 for M5.3–M5.8 development/prototyping on the NVIDIA trial endpoint (subject to trial availability); **unresolved / cannot yet be verified for public production launch** because NVIDIA trial terms prohibit production use and no direct NVIDIA pay-as-you-go hosted pricing is published. Before M7.6 launch, confirm either a pay-as-you-go `AI_PROVIDER` within ₹100–₹200 or a paid deployment arrangement.
 - [x] Implement the initial NVIDIA (`nvidia.provider.ts`) adapter, server-side PNG image preparation (`image-preparation.ts`), and `AI_PROVIDER` factory/startup config validation (`provider.factory.ts`, `env.ts`) *(M5.3A live smoke test passed `200 OK` + M5.3B unit tests complete; retries/persistence/live match orchestration deferred to M5.4–M5.7)*.
 - [x] Keep the API key on the backend *(validated via `env.ts` + sanitized error mapping in `nvidia.provider.ts`)*.
-- [ ] Prepare a fixed prompt and scoring rubric *(M5.4)*.
+- [x] Prepare a fixed prompt and scoring rubric *(M5.4 `judge.prompt.ts`, `JUDGE_PROMPT_VERSION = 'v1'`: fixed 40/30/15/15 rubric, difficulty-aware expectations without bonuses/penalties, semantic fairness, and adversarial image-text protections; live evaluation quality benchmarking deferred to M5.8)*.
 - [x] Send the target word, difficulty and secured drawing image *(canonical `DrawingOperation[]` rasterized via `prepareDrawingImage` into `800×600` PNG data URI)*.
 - [x] Skip the AI call for a blank drawing and assign zero *(implemented in `NvidiaDrawingJudgeProvider`)*.
-- [ ] Evaluate unrelated drawings; do not automatically skip them.
+- [x] Evaluate unrelated drawings; do not automatically skip them *(all non-blank drawings evaluated against the fixed rubric in `judge.prompt.ts` / `nvidia.provider.ts`)*.
 - [ ] Require structured output and validate it using Zod.
 - [ ] Enforce category ranges and total score bounds server-side.
 - [ ] Use the same model and rubric version for both players in a match.

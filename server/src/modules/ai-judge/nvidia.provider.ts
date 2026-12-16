@@ -13,20 +13,45 @@ import {
   type JudgeSubmissionInput,
   type PlayerEvaluationScoreInput,
 } from './judge.contract.js';
+import {
+  buildJudgePrompt,
+  JUDGE_PROMPT_VERSION,
+  RUBRIC_WEIGHTS,
+} from './judge.prompt.js';
 
 export const DEFAULT_NVIDIA_MODEL = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
 export const DEFAULT_NVIDIA_BASE_URL = 'https://integrate.api.nvidia.com/v1';
-export const DEFAULT_RUBRIC_VERSION = 'v1';
+export const DEFAULT_RUBRIC_VERSION = JUDGE_PROMPT_VERSION;
 const DEFAULT_REQUEST_TIMEOUT_MS = 20_000;
 
 const EVALUATION_JSON_SCHEMA = {
   type: 'object',
   properties: {
-    recognizability: { type: 'integer', minimum: 0, maximum: 40 },
-    keyVisualFeatures: { type: 'integer', minimum: 0, maximum: 30 },
-    relevance: { type: 'integer', minimum: 0, maximum: 15 },
-    completeness: { type: 'integer', minimum: 0, maximum: 15 },
-    totalScore: { type: 'integer', minimum: 0, maximum: 100 },
+    recognizability: {
+      type: 'integer',
+      minimum: 0,
+      maximum: RUBRIC_WEIGHTS.recognizability,
+    },
+    keyVisualFeatures: {
+      type: 'integer',
+      minimum: 0,
+      maximum: RUBRIC_WEIGHTS.keyVisualFeatures,
+    },
+    relevance: {
+      type: 'integer',
+      minimum: 0,
+      maximum: RUBRIC_WEIGHTS.relevance,
+    },
+    completeness: {
+      type: 'integer',
+      minimum: 0,
+      maximum: RUBRIC_WEIGHTS.completeness,
+    },
+    totalScore: {
+      type: 'integer',
+      minimum: 0,
+      maximum: RUBRIC_WEIGHTS.total,
+    },
     reasoning: { type: 'string' },
   },
   required: [
@@ -39,9 +64,6 @@ const EVALUATION_JSON_SCHEMA = {
   ],
   additionalProperties: false,
 } as const;
-
-const SYSTEM_PROMPT =
-  'You are an impartial drawing judge for Draw Battle. Score the drawing against the target word using the exact rubric: recognizability (0-40), keyVisualFeatures (0-30), relevance (0-15), completeness (0-15), and totalScore (sum of the four, 0-100). Return only JSON matching the schema.';
 
 export interface NvidiaDrawingJudgeOptions {
   readonly apiKey: string;
@@ -282,16 +304,22 @@ export class NvidiaDrawingJudgeProvider implements DrawingJudge {
       return zeroScoreForSubmission(submission);
     }
 
+    const builtPrompt = buildJudgePrompt({
+      targetWord: request.targetWord,
+      difficulty: request.difficulty,
+      promptVersion: this.rubricVersion,
+    });
+
     const payload = {
       model: this.modelId,
       messages: [
-        { role: 'system', content: SYSTEM_PROMPT },
+        { role: 'system', content: builtPrompt.systemPrompt },
         {
           role: 'user',
           content: [
             {
               type: 'text',
-              text: `Target word: ${request.targetWord}. Difficulty: ${request.difficulty}. Evaluate this drawing.`,
+              text: builtPrompt.userPrompt,
             },
             {
               type: 'image_url',
