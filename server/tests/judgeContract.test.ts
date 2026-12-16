@@ -102,8 +102,87 @@ describe('M5.1 Provider-Independent Judge Contract', () => {
     expect('isSuddenDeath' in request).toBe(false);
   });
 
-  it('injects an abstract DrawingJudge test double and forwards its result to MatchResultService.applyEvaluatedResult', async () => {
+  it('injects an abstract DrawingJudge test double and forwards persisted scores to MatchResultService.applyEvaluatedResult', async () => {
     const handoff = makeHandoffContext();
+    const evaluations = new Map<string, Record<string, unknown>>();
+    const mockPrisma = {
+      round: {
+        findUnique: vi.fn(async () => ({
+          id: 'round_1',
+          matchId: 'match_1',
+          status: 'ENDED',
+          match: {
+            id: 'match_1',
+            roomId: 'room_1',
+            status: 'EVALUATING',
+            playerOneGuestId: 'guest_1',
+            playerTwoGuestId: 'guest_2',
+          },
+          submissions: handoff.submissions.map((s) => ({
+            id: s.submissionId,
+            roundId: 'round_1',
+            guestId: s.guestId,
+            evaluation: evaluations.get(s.submissionId) ?? null,
+          })),
+        })),
+      },
+      evaluation: {
+        createMany: vi.fn(
+          async ({ data }: { data: Array<Record<string, unknown>> }) => {
+            let count = 0;
+            for (const item of data) {
+              const subId = item.submissionId as string;
+              if (!evaluations.has(subId)) {
+                evaluations.set(subId, { id: `eval_${subId}`, ...item });
+                count++;
+              }
+            }
+            return { count };
+          },
+        ),
+        findMany: vi.fn(
+          async ({ where }: { where: { submissionId: { in: string[] } } }) =>
+            where.submissionId.in
+              .map((id) => evaluations.get(id))
+              .filter(Boolean),
+        ),
+        findUnique: vi.fn(
+          async ({ where }: { where: { submissionId: string } }) =>
+            evaluations.get(where.submissionId) ?? null,
+        ),
+        updateMany: vi.fn(
+          async ({
+            where,
+            data,
+          }: {
+            where: Record<string, unknown>;
+            data: Record<string, unknown>;
+          }) => {
+            const row = evaluations.get(where.submissionId as string);
+            if (!row) return { count: 0 };
+            if (where.status && row.status !== where.status)
+              return { count: 0 };
+            if (where.attemptToken && row.attemptToken !== where.attemptToken)
+              return { count: 0 };
+            Object.assign(row, {
+              ...data,
+              attempts:
+                typeof data.attempts === 'object' &&
+                data.attempts !== null &&
+                'increment' in data.attempts
+                  ? (row.attempts as number) +
+                    (data.attempts as { increment: number }).increment
+                  : row.attempts,
+            });
+            return { count: 1 };
+          },
+        ),
+      },
+      $transaction: vi.fn(async <T>(cb: (tx: unknown) => Promise<T>) =>
+        cb(mockPrisma),
+      ),
+    };
+
     const expectedResult: EvaluationResultInput = {
       roomId: 'room_1',
       matchId: 'match_1',
@@ -136,10 +215,16 @@ describe('M5.1 Provider-Independent Judge Contract', () => {
       ],
     };
 
-    const evaluateRound = vi.fn(async () => expectedResult);
+    const evaluateSubmission = vi.fn(async () => ({
+      modelId: 'test-judge-model',
+      rubricVersion: 'v1',
+      score: expectedResult.scores[0],
+    }));
     const judge: DrawingJudge = {
-      evaluateSubmission: vi.fn(),
-      evaluateRound,
+      modelId: 'test-judge-model',
+      rubricVersion: 'v1',
+      evaluateSubmission,
+      evaluateRound: vi.fn(),
     };
     const applyEvaluatedResult = vi.fn(async () => null);
     const mockResultService = {
@@ -147,37 +232,123 @@ describe('M5.1 Provider-Independent Judge Contract', () => {
     } as unknown as MatchResultService;
 
     await evaluateRevealedRoundWithJudge(handoff, {
+      prisma: mockPrisma as never,
       drawingJudge: judge,
       matchResultService: mockResultService,
     });
 
-    expect(evaluateRound).toHaveBeenCalledTimes(1);
-    expect(evaluateRound).toHaveBeenCalledWith(
-      toJudgeEvaluationRequest(handoff),
-    );
+    expect(evaluateSubmission).toHaveBeenCalledTimes(1);
     expect(applyEvaluatedResult).toHaveBeenCalledTimes(1);
-    expect(applyEvaluatedResult).toHaveBeenCalledWith(expectedResult, {});
+    expect(applyEvaluatedResult).toHaveBeenCalledWith(expectedResult, {
+      prisma: mockPrisma,
+    });
   });
 
-  it('propagates judge failures without fabricating scores or calling applyEvaluatedResult', async () => {
+  it('persists judge failure without fabricating scores or calling applyEvaluatedResult', async () => {
+    const handoff = makeHandoffContext();
+    const evaluations = new Map<string, Record<string, unknown>>();
+    const mockPrisma = {
+      round: {
+        findUnique: vi.fn(async () => ({
+          id: 'round_1',
+          matchId: 'match_1',
+          status: 'ENDED',
+          match: {
+            id: 'match_1',
+            roomId: 'room_1',
+            status: 'EVALUATING',
+            playerOneGuestId: 'guest_1',
+            playerTwoGuestId: 'guest_2',
+          },
+          submissions: handoff.submissions.map((s) => ({
+            id: s.submissionId,
+            roundId: 'round_1',
+            guestId: s.guestId,
+            evaluation: evaluations.get(s.submissionId) ?? null,
+          })),
+        })),
+      },
+      evaluation: {
+        createMany: vi.fn(
+          async ({ data }: { data: Array<Record<string, unknown>> }) => {
+            let count = 0;
+            for (const item of data) {
+              const subId = item.submissionId as string;
+              if (!evaluations.has(subId)) {
+                evaluations.set(subId, { id: `eval_${subId}`, ...item });
+                count++;
+              }
+            }
+            return { count };
+          },
+        ),
+        findMany: vi.fn(
+          async ({ where }: { where: { submissionId: { in: string[] } } }) =>
+            where.submissionId.in
+              .map((id) => evaluations.get(id))
+              .filter(Boolean),
+        ),
+        findUnique: vi.fn(
+          async ({ where }: { where: { submissionId: string } }) =>
+            evaluations.get(where.submissionId) ?? null,
+        ),
+        updateMany: vi.fn(
+          async ({
+            where,
+            data,
+          }: {
+            where: Record<string, unknown>;
+            data: Record<string, unknown>;
+          }) => {
+            const row = evaluations.get(where.submissionId as string);
+            if (!row) return { count: 0 };
+            if (where.status && row.status !== where.status)
+              return { count: 0 };
+            if (where.attemptToken && row.attemptToken !== where.attemptToken)
+              return { count: 0 };
+            Object.assign(row, {
+              ...data,
+              attempts:
+                typeof data.attempts === 'object' &&
+                data.attempts !== null &&
+                'increment' in data.attempts
+                  ? (row.attempts as number) +
+                    (data.attempts as { increment: number }).increment
+                  : row.attempts,
+            });
+            return { count: 1 };
+          },
+        ),
+      },
+      $transaction: vi.fn(async <T>(cb: (tx: unknown) => Promise<T>) =>
+        cb(mockPrisma),
+      ),
+    };
+
     const judge: DrawingJudge = {
-      evaluateSubmission: vi.fn(),
-      evaluateRound: vi.fn(async () => {
+      modelId: 'test-judge-model',
+      rubricVersion: 'v1',
+      evaluateSubmission: vi.fn(async () => {
         throw new Error('Judge unavailable');
       }),
+      evaluateRound: vi.fn(),
     };
     const applyEvaluatedResult = vi.fn(async () => null);
     const mockResultService = {
       applyEvaluatedResult,
     } as unknown as MatchResultService;
 
-    await expect(
-      evaluateRevealedRoundWithJudge(makeHandoffContext(), {
-        drawingJudge: judge,
-        matchResultService: mockResultService,
-      }),
-    ).rejects.toThrow('Judge unavailable');
+    const outcome = await evaluateRevealedRoundWithJudge(handoff, {
+      prisma: mockPrisma as never,
+      drawingJudge: judge,
+      matchResultService: mockResultService,
+    });
 
+    expect(outcome.appliedResult).toBeNull();
+    expect(outcome.evaluationOutcome.results[0]).toMatchObject({
+      status: 'FAILED',
+      submissionId: 'sub_1',
+    });
     expect(applyEvaluatedResult).not.toHaveBeenCalled();
   });
 });

@@ -10,6 +10,9 @@ import {
 } from '../dist/modules/ai-judge/judge.contract.js';
 import { JudgeProviderError } from '../dist/modules/ai-judge/judge.schema.js';
 import { AppError } from '../dist/middleware/errorHandler.js';
+import { MatchResultService } from '../dist/modules/match/matchResult.service.js';
+import { evaluateRevealedRoundWithJudge } from '../dist/modules/match/matchReveal.service.js';
+import { InMemorySubmissionArtifactStore } from '../dist/modules/match/submissionArtifact.store.js';
 
 /**
  * Unit & shared-state concurrency tests for M5.6C.2 & M5.6C.3 EvaluationService.
@@ -1615,5 +1618,439 @@ describe('M5.6C.3 EvaluationService — Execution & Fenced Persistence', () => {
       claimed: false,
       reason: 'ALREADY_SUCCEEDED',
     });
+  });
+});
+
+describe('M5.6C.4 Match Result Handoff', () => {
+  const MODEL_ID = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
+  const RUBRIC_VERSION = 'v1';
+
+  it('reconstructs persisted Evaluation scores by participant ID regardless of submission array order, and returns null when incomplete', async () => {
+    const harness = createSharedPrismaHarness();
+    // Seed submissions in reversed [playerTwo, playerOne] order
+    harness.seedEndedEvaluatingRound({
+      subs: [
+        { id: 'sub_2', roundId: 'round_1', guestId: 'guest_2' },
+        { id: 'sub_1', roundId: 'round_1', guestId: 'guest_1' },
+      ],
+    });
+    const service = new EvaluationService();
+
+    // Missing evaluations -> null
+    expect(
+      await service.readRoundResultInputIfReady(
+        { roomId: 'room_1', matchId: 'match_1', roundId: 'round_1' },
+        { prisma: harness.prisma as never },
+      ),
+    ).toBeNull();
+
+    // One SUCCEEDED, one FAILED -> null (never partial)
+    harness.evaluations.set('sub_1', {
+      id: 'e1',
+      submissionId: 'sub_1',
+      modelId: MODEL_ID,
+      rubricVersion: RUBRIC_VERSION,
+      status: 'SUCCEEDED',
+      attempts: 1,
+      attemptToken: null,
+      processingStartedAt: null,
+      leaseExpiresAt: null,
+      lastAttemptAt: null,
+      recognizabilityScore: 30,
+      keyFeaturesScore: 25,
+      relevanceScore: 15,
+      completenessScore: 10,
+      totalScore: 80,
+    });
+    harness.evaluations.set('sub_2', {
+      id: 'e2',
+      submissionId: 'sub_2',
+      modelId: MODEL_ID,
+      rubricVersion: RUBRIC_VERSION,
+      status: 'FAILED',
+      attempts: 1,
+      attemptToken: null,
+      processingStartedAt: null,
+      leaseExpiresAt: null,
+      lastAttemptAt: null,
+      totalScore: null,
+    });
+    expect(
+      await service.readRoundResultInputIfReady(
+        { roomId: 'room_1', matchId: 'match_1', roundId: 'round_1' },
+        { prisma: harness.prisma as never },
+      ),
+    ).toBeNull();
+
+    // Both SUCCEEDED -> reconstructs in [p1, p2] participant order
+    harness.evaluations.set('sub_2', {
+      id: 'e2',
+      submissionId: 'sub_2',
+      modelId: MODEL_ID,
+      rubricVersion: RUBRIC_VERSION,
+      status: 'SUCCEEDED',
+      attempts: 1,
+      attemptToken: null,
+      processingStartedAt: null,
+      leaseExpiresAt: null,
+      lastAttemptAt: null,
+      recognizabilityScore: 20,
+      keyFeaturesScore: 15,
+      relevanceScore: 10,
+      completenessScore: 5,
+      totalScore: 50,
+    });
+    const ready = await service.readRoundResultInputIfReady(
+      { roomId: 'room_1', matchId: 'match_1', roundId: 'round_1' },
+      { prisma: harness.prisma as never },
+    );
+    expect(ready).toEqual({
+      roomId: 'room_1',
+      matchId: 'match_1',
+      roundId: 'round_1',
+      modelId: MODEL_ID,
+      rubricVersion: RUBRIC_VERSION,
+      scores: [
+        {
+          submissionId: 'sub_1',
+          guestId: 'guest_1',
+          totalScore: 80,
+          breakdown: {
+            recognizabilityScore: 30,
+            keyFeaturesScore: 25,
+            relevanceScore: 15,
+            completenessScore: 10,
+          },
+        },
+        {
+          submissionId: 'sub_2',
+          guestId: 'guest_2',
+          totalScore: 50,
+          breakdown: {
+            recognizabilityScore: 20,
+            keyFeaturesScore: 15,
+            relevanceScore: 10,
+            completenessScore: 5,
+          },
+        },
+      ],
+    });
+
+    // Incomplete breakdown (missing components) -> 409 CONFLICT, never fabricated as 0
+    harness.evaluations.get('sub_2')!.completenessScore = null;
+    await expect(
+      service.readRoundResultInputIfReady(
+        { roomId: 'room_1', matchId: 'match_1', roundId: 'round_1' },
+        { prisma: harness.prisma as never },
+      ),
+    ).rejects.toMatchObject({ statusCode: 409, code: 'CONFLICT' });
+
+    // Model/rubric mismatch -> 409 CONFLICT
+    harness.evaluations.get('sub_2')!.completenessScore = 5;
+    harness.evaluations.get('sub_2')!.modelId = 'other/model';
+    await expect(
+      service.readRoundResultInputIfReady(
+        { roomId: 'room_1', matchId: 'match_1', roundId: 'round_1' },
+        { prisma: harness.prisma as never },
+      ),
+    ).rejects.toMatchObject({ statusCode: 409, code: 'CONFLICT' });
+  });
+
+  it('hands off persisted SUCCEEDED scores to MatchResultService atomically, prevents duplicate increments, and reapplies without calling judge', async () => {
+    const room = {
+      id: 'room_1',
+      status: 'EVALUATING',
+      rounds: 3,
+      closedAt: null,
+      lastActivityAt: new Date(),
+      memberships: [
+        { guestId: 'guest_1', leftAt: null },
+        { guestId: 'guest_2', leftAt: null },
+      ],
+    };
+    const match = {
+      id: 'match_1',
+      roomId: 'room_1',
+      status: 'EVALUATING',
+      currentRoundNumber: 1,
+      playerOneGuestId: 'guest_1',
+      playerTwoGuestId: 'guest_2',
+      playerOneScore: 0,
+      playerTwoScore: 0,
+      winnerGuestId: null,
+    };
+    const round = {
+      id: 'round_1',
+      matchId: 'match_1',
+      roundNumber: 1,
+      isSuddenDeath: false,
+      targetWord: 'house',
+      status: 'ENDED' as const,
+    };
+    const submissions = [
+      { id: 'sub_1', roundId: 'round_1', guestId: 'guest_1', isBlank: false },
+      { id: 'sub_2', roundId: 'round_1', guestId: 'guest_2', isBlank: false },
+    ];
+    const evaluations = new Map<string, EvalRow>();
+    let evalSeq = 1;
+    let txQueue = Promise.resolve();
+
+    const prisma = {
+      room: {
+        findUnique: vi.fn(async () => room),
+        update: vi.fn(async ({ data }: { data: { status?: string } }) => {
+          if (data.status) room.status = data.status;
+          return room;
+        }),
+      },
+      roomMembership: { findUnique: vi.fn(async () => null) },
+      match: {
+        update: vi.fn(
+          async ({
+            data,
+          }: {
+            data: {
+              status?: string;
+              playerOneScore?: number;
+              playerTwoScore?: number;
+            };
+          }) => {
+            if (data.status) match.status = data.status;
+            if (data.playerOneScore !== undefined) {
+              match.playerOneScore = data.playerOneScore;
+            }
+            if (data.playerTwoScore !== undefined) {
+              match.playerTwoScore = data.playerTwoScore;
+            }
+            return match;
+          },
+        ),
+      },
+      round: {
+        findUnique: vi.fn(async () => ({
+          ...round,
+          match,
+          submissions: submissions.map((s) => ({
+            ...s,
+            evaluation: evaluations.get(s.id) ?? null,
+          })),
+        })),
+      },
+      evaluation: {
+        createMany: vi.fn(
+          async ({
+            data,
+          }: {
+            data: Array<{
+              submissionId: string;
+              modelId: string;
+              rubricVersion: string;
+              status: 'PENDING';
+              attempts: number;
+            }>;
+          }) => {
+            let count = 0;
+            for (const item of data) {
+              if (!evaluations.has(item.submissionId)) {
+                evaluations.set(item.submissionId, {
+                  id: `eval_${evalSeq++}`,
+                  submissionId: item.submissionId,
+                  modelId: item.modelId,
+                  rubricVersion: item.rubricVersion,
+                  status: item.status,
+                  attempts: item.attempts,
+                  attemptToken: null,
+                  processingStartedAt: null,
+                  leaseExpiresAt: null,
+                  lastAttemptAt: null,
+                  totalScore: null,
+                });
+                count++;
+              }
+            }
+            return { count };
+          },
+        ),
+        findMany: vi.fn(
+          async ({ where }: { where: { submissionId: { in: string[] } } }) =>
+            where.submissionId.in
+              .map((id) => evaluations.get(id))
+              .filter((r): r is EvalRow => Boolean(r)),
+        ),
+        findUnique: vi.fn(
+          async ({ where }: { where: { submissionId: string } }) =>
+            evaluations.get(where.submissionId) ?? null,
+        ),
+        updateMany: vi.fn(
+          async ({
+            where,
+            data,
+          }: {
+            where: Record<string, unknown>;
+            data: Record<string, unknown>;
+          }) => {
+            const row = evaluations.get(where.submissionId as string);
+            if (!row) return { count: 0 };
+            if (where.status && row.status !== where.status)
+              return { count: 0 };
+            if (where.attemptToken && row.attemptToken !== where.attemptToken) {
+              return { count: 0 };
+            }
+            if (Array.isArray(where.OR)) {
+              const matchesOr = where.OR.some(
+                (cond: Record<string, unknown>) => {
+                  if (cond.status === 'PENDING') {
+                    return row.status === 'PENDING';
+                  }
+                  if (
+                    cond.status === 'PROCESSING' &&
+                    cond.leaseExpiresAt &&
+                    typeof cond.leaseExpiresAt === 'object' &&
+                    'lte' in cond.leaseExpiresAt
+                  ) {
+                    return (
+                      row.status === 'PROCESSING' &&
+                      row.leaseExpiresAt !== null &&
+                      row.leaseExpiresAt.getTime() <=
+                        (cond.leaseExpiresAt as { lte: Date }).lte.getTime()
+                    );
+                  }
+                  return false;
+                },
+              );
+              if (!matchesOr) return { count: 0 };
+            }
+            for (const [k, v] of Object.entries(data)) {
+              if (
+                k === 'attempts' &&
+                v &&
+                typeof v === 'object' &&
+                'increment' in v
+              ) {
+                row.attempts += (v as { increment: number }).increment;
+              } else {
+                (row as unknown as Record<string, unknown>)[k] = v;
+              }
+            }
+            return { count: 1 };
+          },
+        ),
+      },
+      $executeRaw: vi.fn(async () => 1),
+      $transaction: vi.fn(async <T>(cb: (tx: unknown) => Promise<T>) => {
+        const prev = txQueue;
+        let release!: () => void;
+        txQueue = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        await prev;
+        try {
+          return await cb(prisma);
+        } finally {
+          release();
+        }
+      }),
+    };
+
+    const evaluateSubmissionSpy = vi.fn(async (req) => ({
+      modelId: MODEL_ID,
+      rubricVersion: RUBRIC_VERSION,
+      score: {
+        submissionId: req.submission.submissionId,
+        guestId: req.submission.guestId,
+        totalScore: req.submission.guestId === 'guest_1' ? 88 : 64,
+        breakdown: {
+          recognizabilityScore: req.submission.guestId === 'guest_1' ? 35 : 25,
+          keyFeaturesScore: req.submission.guestId === 'guest_1' ? 25 : 20,
+          relevanceScore: req.submission.guestId === 'guest_1' ? 14 : 10,
+          completenessScore: req.submission.guestId === 'guest_1' ? 14 : 9,
+        },
+      },
+    }));
+
+    const judge: DrawingJudge = {
+      modelId: MODEL_ID,
+      rubricVersion: RUBRIC_VERSION,
+      evaluateSubmission: evaluateSubmissionSpy,
+      evaluateRound: vi.fn(),
+    };
+
+    const handoffContext = {
+      roomId: 'room_1',
+      matchId: 'match_1',
+      roundId: 'round_1',
+      roundNumber: 1,
+      isSuddenDeath: false,
+      targetWord: 'house',
+      difficulty: 'medium' as const,
+      revealedAt: new Date('2026-12-17T01:00:00.000Z'),
+      submissions: [
+        {
+          submissionId: 'sub_1',
+          guestId: 'guest_1',
+          isBlank: false,
+          imagePath: 'p1',
+          submittedAt: new Date('2026-12-17T00:59:30.000Z'),
+        },
+        {
+          submissionId: 'sub_2',
+          guestId: 'guest_2',
+          isBlank: false,
+          imagePath: 'p2',
+          submittedAt: new Date('2026-12-17T00:59:40.000Z'),
+        },
+      ] as const,
+      artifactStore: new InMemorySubmissionArtifactStore(),
+    };
+
+    const resultService = new MatchResultService();
+    const evaluationService = new EvaluationService();
+
+    // 1. Concurrent handoff calls -> scores applied once (88 and 64), second is alreadyApplied=true
+    const [firstHandoff, secondHandoff] = await Promise.all([
+      evaluateRevealedRoundWithJudge(handoffContext, {
+        prisma: prisma as never,
+        drawingJudge: judge,
+        evaluationService,
+        matchResultService: resultService,
+      }),
+      evaluateRevealedRoundWithJudge(handoffContext, {
+        prisma: prisma as never,
+        drawingJudge: judge,
+        evaluationService,
+        matchResultService: resultService,
+      }),
+    ]);
+
+    expect(match.status).toBe('ROUND_RESULT');
+    expect(room.status).toBe('ROUND_RESULT');
+    expect(match.playerOneScore).toBe(88);
+    expect(match.playerTwoScore).toBe(64);
+    expect(evaluateSubmissionSpy).toHaveBeenCalledTimes(2);
+    const appliedFlags = [
+      firstHandoff.appliedResult?.alreadyApplied,
+      secondHandoff.appliedResult?.alreadyApplied,
+    ].sort();
+    expect(appliedFlags).toEqual([false, true]);
+
+    // 2. Simulate crash after both Evaluations SUCCEEDED while Match is still EVALUATING ->
+    //    reapplication reconstructs from DB and applies WITHOUT calling DrawingJudge again
+    match.status = 'EVALUATING';
+    room.status = 'EVALUATING';
+    match.playerOneScore = 0;
+    match.playerTwoScore = 0;
+    evaluateSubmissionSpy.mockClear();
+
+    const reapplied = await evaluateRevealedRoundWithJudge(handoffContext, {
+      prisma: prisma as never,
+      drawingJudge: judge,
+      evaluationService,
+      matchResultService: resultService,
+    });
+    expect(evaluateSubmissionSpy).not.toHaveBeenCalled();
+    expect(reapplied.appliedResult?.alreadyApplied).toBe(false);
+    expect(match.status).toBe('ROUND_RESULT');
+    expect(match.playerOneScore).toBe(88);
+    expect(match.playerTwoScore).toBe(64);
   });
 });

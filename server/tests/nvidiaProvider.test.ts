@@ -371,6 +371,93 @@ describe('M5.3B Stage B & C — NvidiaDrawingJudgeProvider & Provider Selection'
     });
     expect(drawingJudge).toBeDefined();
 
+    const evaluations = new Map<string, Record<string, unknown>>();
+    const mockPrisma = {
+      round: {
+        findUnique: vi.fn(async () => ({
+          id: 'round_1',
+          matchId: 'match_1',
+          status: 'ENDED',
+          match: {
+            id: 'match_1',
+            roomId: 'room_1',
+            status: 'EVALUATING',
+            playerOneGuestId: 'guest_1',
+            playerTwoGuestId: 'guest_2',
+          },
+          submissions: [
+            {
+              id: 'sub_1',
+              roundId: 'round_1',
+              guestId: 'guest_1',
+              evaluation: evaluations.get('sub_1') ?? null,
+            },
+            {
+              id: 'sub_2',
+              roundId: 'round_1',
+              guestId: 'guest_2',
+              evaluation: evaluations.get('sub_2') ?? null,
+            },
+          ],
+        })),
+      },
+      evaluation: {
+        createMany: vi.fn(
+          async ({ data }: { data: Array<Record<string, unknown>> }) => {
+            let count = 0;
+            for (const item of data) {
+              const subId = item.submissionId as string;
+              if (!evaluations.has(subId)) {
+                evaluations.set(subId, { id: `eval_${subId}`, ...item });
+                count++;
+              }
+            }
+            return { count };
+          },
+        ),
+        findMany: vi.fn(
+          async ({ where }: { where: { submissionId: { in: string[] } } }) =>
+            where.submissionId.in
+              .map((id) => evaluations.get(id))
+              .filter(Boolean),
+        ),
+        findUnique: vi.fn(
+          async ({ where }: { where: { submissionId: string } }) =>
+            evaluations.get(where.submissionId) ?? null,
+        ),
+        updateMany: vi.fn(
+          async ({
+            where,
+            data,
+          }: {
+            where: Record<string, unknown>;
+            data: Record<string, unknown>;
+          }) => {
+            const row = evaluations.get(where.submissionId as string);
+            if (!row) return { count: 0 };
+            if (where.status && row.status !== where.status)
+              return { count: 0 };
+            if (where.attemptToken && row.attemptToken !== where.attemptToken)
+              return { count: 0 };
+            Object.assign(row, {
+              ...data,
+              attempts:
+                typeof data.attempts === 'object' &&
+                data.attempts !== null &&
+                'increment' in data.attempts
+                  ? (row.attempts as number) +
+                    (data.attempts as { increment: number }).increment
+                  : row.attempts,
+            });
+            return { count: 1 };
+          },
+        ),
+      },
+      $transaction: vi.fn(async <T>(cb: (tx: unknown) => Promise<T>) =>
+        cb(mockPrisma),
+      ),
+    };
+
     const applyEvaluatedResult = vi.fn(async () => null);
     await evaluateRevealedRoundWithJudge(
       {
@@ -401,6 +488,7 @@ describe('M5.3B Stage B & C — NvidiaDrawingJudgeProvider & Provider Selection'
         artifactStore: store,
       },
       {
+        prisma: mockPrisma as never,
         drawingJudge: drawingJudge!,
         matchResultService: {
           applyEvaluatedResult,

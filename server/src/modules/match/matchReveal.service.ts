@@ -16,6 +16,13 @@ import type {
 } from '../../generated/prisma/client.js';
 import { AppError } from '../../middleware/errorHandler.js';
 import { roomChannel, type TypedSocketServer } from '../../sockets/channels.js';
+import {
+  defaultEvaluationService,
+  type EvaluateRoundSubmissionsOutcome,
+  type EvaluationConcurrencyLimiter,
+  type EvaluationPrismaClient,
+  type EvaluationService,
+} from '../ai-judge/evaluation.service.js';
 import type {
   DrawingJudge,
   JudgeEvaluationRequest,
@@ -93,6 +100,7 @@ export interface MatchRevealDeps {
   matchTimerService?: MatchTimerService;
   artifactStore?: SubmissionArtifactStore;
   drawingJudge?: DrawingJudge;
+  evaluationService?: EvaluationService;
   matchResultService?: MatchResultService;
   onRevealCompleted?: (
     context: EvaluationHandoffContext,
@@ -130,26 +138,77 @@ export function toJudgeEvaluationRequest(
   };
 }
 
+export interface EvaluateRevealedRoundOutcome {
+  readonly evaluationOutcome: EvaluateRoundSubmissionsOutcome;
+  readonly appliedResult: ApplyRoundResultOutcome | null;
+}
+
 /**
- * Requests round evaluation through the provider-independent `DrawingJudge`
- * interface and forwards the result to `MatchResultService.applyEvaluatedResult`.
+ * Coordinates durable per-submission evaluation through `EvaluationService`,
+ * reconstructs persisted `SUCCEEDED` scores from PostgreSQL, and forwards the
+ * validated round result to `MatchResultService.applyEvaluatedResult` only
+ * when both players' evaluations have succeeded.
  */
 export async function evaluateRevealedRoundWithJudge(
   context: EvaluationHandoffContext,
   deps: MatchResultDeps & {
     readonly drawingJudge: DrawingJudge;
+    readonly evaluationService?: EvaluationService;
     readonly matchResultService?: MatchResultService;
+    readonly leaseDurationMs?: number;
+    readonly concurrencyLimiter?: EvaluationConcurrencyLimiter;
   },
-): Promise<ApplyRoundResultOutcome> {
-  const { drawingJudge, matchResultService, ...resultDeps } = deps;
-  const evaluationResult = await drawingJudge.evaluateRound(
-    toJudgeEvaluationRequest(context),
-  );
+): Promise<EvaluateRevealedRoundOutcome> {
+  const {
+    drawingJudge,
+    evaluationService,
+    matchResultService,
+    leaseDurationMs,
+    concurrencyLimiter,
+    ...resultDeps
+  } = deps;
+  const resolvedEvaluationService =
+    evaluationService ?? defaultEvaluationService;
+  const evaluationPrisma = deps.prisma as EvaluationPrismaClient | undefined;
+
+  const evaluationOutcome =
+    await resolvedEvaluationService.evaluateRoundSubmissions(
+      toJudgeEvaluationRequest(context),
+      {
+        prisma: evaluationPrisma,
+        now: deps.now,
+        drawingJudge,
+        leaseDurationMs,
+        concurrencyLimiter,
+      },
+    );
+
+  const readyResultInput =
+    await resolvedEvaluationService.readRoundResultInputIfReady(
+      {
+        roomId: context.roomId,
+        matchId: context.matchId,
+        roundId: context.roundId,
+      },
+      { prisma: evaluationPrisma },
+    );
+
+  if (!readyResultInput) {
+    return {
+      evaluationOutcome,
+      appliedResult: null,
+    };
+  }
+
   const resolvedResultService = matchResultService ?? defaultMatchResultService;
-  return resolvedResultService.applyEvaluatedResult(
-    evaluationResult,
+  const appliedResult = await resolvedResultService.applyEvaluatedResult(
+    readyResultInput,
     resultDeps,
   );
+  return {
+    evaluationOutcome,
+    appliedResult,
+  };
 }
 
 export interface RevealRoundResult {
@@ -531,6 +590,7 @@ export class MatchRevealService {
           now: deps.now,
           matchTimerService: deps.matchTimerService,
           drawingJudge: deps.drawingJudge,
+          evaluationService: deps.evaluationService,
           matchResultService: deps.matchResultService,
         });
       }

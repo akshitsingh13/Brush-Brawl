@@ -119,6 +119,7 @@ function createInMemoryRevealDb() {
   const matches = new Map<string, StoredMatch>();
   const rounds = new Map<string, StoredRound>();
   const submissions: StoredSubmission[] = [];
+  const evaluations = new Map<string, Record<string, unknown>>();
   let guestCounter = 1;
   let membershipCounter = 1;
 
@@ -226,7 +227,10 @@ function createInMemoryRevealDb() {
         const match = matches.get(round.matchId)!;
         const roundSubs = submissions
           .filter((s) => s.roundId === round.id)
-          .map((s) => ({ ...s }));
+          .map((s) => ({
+            ...s,
+            evaluation: evaluations.get(s.id) ?? null,
+          }));
         return {
           ...round,
           match: { ...match },
@@ -257,6 +261,57 @@ function createInMemoryRevealDb() {
     },
     drawingSubmission: {
       findUnique: vi.fn(async () => null),
+    },
+    evaluation: {
+      createMany: vi.fn(
+        async ({ data }: { data: Array<Record<string, unknown>> }) => {
+          let count = 0;
+          for (const item of data) {
+            const subId = item.submissionId as string;
+            if (!evaluations.has(subId)) {
+              evaluations.set(subId, { id: `eval_${subId}`, ...item });
+              count++;
+            }
+          }
+          return { count };
+        },
+      ),
+      findMany: vi.fn(
+        async ({ where }: { where: { submissionId: { in: string[] } } }) =>
+          where.submissionId.in
+            .map((id) => evaluations.get(id))
+            .filter(Boolean),
+      ),
+      findUnique: vi.fn(
+        async ({ where }: { where: { submissionId: string } }) =>
+          evaluations.get(where.submissionId) ?? null,
+      ),
+      updateMany: vi.fn(
+        async ({
+          where,
+          data,
+        }: {
+          where: Record<string, unknown>;
+          data: Record<string, unknown>;
+        }) => {
+          const row = evaluations.get(where.submissionId as string);
+          if (!row) return { count: 0 };
+          if (where.status && row.status !== where.status) return { count: 0 };
+          if (where.attemptToken && row.attemptToken !== where.attemptToken)
+            return { count: 0 };
+          Object.assign(row, {
+            ...data,
+            attempts:
+              typeof data.attempts === 'object' &&
+              data.attempts !== null &&
+              'increment' in data.attempts
+                ? (row.attempts as number) +
+                  (data.attempts as { increment: number }).increment
+                : row.attempts,
+          });
+          return { count: 1 };
+        },
+      ),
     },
     $executeRaw: vi.fn(async () => 1),
     $transaction: vi.fn(async <T>(cb: (tx: unknown) => Promise<T>) =>
@@ -782,6 +837,8 @@ describe('M4.6 MatchRevealService & Authorized Artifact Retrieval', () => {
       ],
     };
     const judge: DrawingJudge = {
+      modelId: 'test-model',
+      rubricVersion: 'v1',
       evaluateSubmission: vi.fn(),
       evaluateRound: vi.fn(async () => expectedResult),
     };
@@ -805,7 +862,7 @@ describe('M4.6 MatchRevealService & Authorized Artifact Retrieval', () => {
         matchResultService: mockResultService,
       },
     );
-    expect(judge.evaluateRound).toHaveBeenCalledTimes(1);
+    expect(judge.evaluateSubmission).not.toHaveBeenCalled();
     expect(applyEvaluatedResult).toHaveBeenCalledTimes(1);
     const passedResultDeps = applyEvaluatedResult.mock.calls[0]?.[1] as Record<
       string,
@@ -841,6 +898,8 @@ describe('M4.6 MatchRevealService & Authorized Artifact Retrieval', () => {
       ],
     });
     const prioJudge: DrawingJudge = {
+      modelId: 'test-model',
+      rubricVersion: 'v1',
       evaluateSubmission: vi.fn(),
       evaluateRound: vi.fn(async () => expectedResult),
     };
@@ -863,7 +922,27 @@ describe('M4.6 MatchRevealService & Authorized Artifact Retrieval', () => {
     expect(onRevealCompleted).toHaveBeenCalledTimes(1);
     expect(prioJudge.evaluateRound).not.toHaveBeenCalled();
 
-    // 4. Judge failure propagates without calling applyEvaluatedResult
+    // 4. Judge failure persists FAILED without calling applyEvaluatedResult
+    const savedErrArtifact = await artifactStore.saveCanonicalDrawing({
+      roomId: 'room_j_err',
+      matchId: 'match_j_err',
+      roundId: 'round_j_err',
+      guestId: p1.guest.guestId,
+      operations: [
+        {
+          sequence: 1,
+          type: 'stroke',
+          tool: 'brush',
+          color: '#1F2937',
+          size: 6,
+          opacity: 1,
+          points: [
+            { x: 0.1, y: 0.1 },
+            { x: 0.4, y: 0.5 },
+          ],
+        },
+      ],
+    });
     db.seedEvaluatingRound({
       roomId: 'room_j_err',
       matchId: 'match_j_err',
@@ -875,8 +954,8 @@ describe('M4.6 MatchRevealService & Authorized Artifact Retrieval', () => {
           id: 'sub_j_err_1',
           roundId: 'round_j_err',
           guestId: p1.guest.guestId,
-          imagePath: null,
-          isBlank: true,
+          imagePath: savedErrArtifact.imagePath,
+          isBlank: false,
           submittedAt: new Date('2026-12-06T12:00:55.000Z'),
         },
         {
@@ -890,31 +969,32 @@ describe('M4.6 MatchRevealService & Authorized Artifact Retrieval', () => {
       ],
     });
     const failingJudge: DrawingJudge = {
-      evaluateSubmission: vi.fn(),
-      evaluateRound: vi.fn(async () => {
+      modelId: 'test-model',
+      rubricVersion: 'v1',
+      evaluateSubmission: vi.fn(async () => {
         throw new Error('Provider offline');
       }),
+      evaluateRound: vi.fn(),
     };
     const errApply = vi.fn(async () => null);
-    await expect(
-      revealService.revealRound(
-        {
-          roomId: 'room_j_err',
-          matchId: 'match_j_err',
-          roundId: 'round_j_err',
-        },
-        {
-          prisma: db.prisma as never,
-          io,
-          matchTimerService: timerService,
-          artifactStore,
-          drawingJudge: failingJudge,
-          matchResultService: {
-            applyEvaluatedResult: errApply,
-          } as unknown as MatchResultService,
-        },
-      ),
-    ).rejects.toThrow('Provider offline');
+    await revealService.revealRound(
+      {
+        roomId: 'room_j_err',
+        matchId: 'match_j_err',
+        roundId: 'round_j_err',
+      },
+      {
+        prisma: db.prisma as never,
+        io,
+        matchTimerService: timerService,
+        artifactStore,
+        drawingJudge: failingJudge,
+        matchResultService: {
+          applyEvaluatedResult: errApply,
+        } as unknown as MatchResultService,
+      },
+    );
+    expect(failingJudge.evaluateSubmission).toHaveBeenCalledTimes(1);
     expect(errApply).not.toHaveBeenCalled();
     expect(db.getMatch('match_j_err')?.status).toBe('EVALUATING');
   });

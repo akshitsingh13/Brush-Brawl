@@ -351,44 +351,135 @@ describe('M5.5 Structured Response Validation & Failure Classification', () => {
       ) as unknown as typeof fetch,
     });
 
-    const applyEvaluatedResult = vi.fn(async () => null);
-    await expect(
-      evaluateRevealedRoundWithJudge(
-        {
-          roomId: 'room_1',
+    const evaluations = new Map<string, Record<string, unknown>>();
+    const mockPrisma = {
+      round: {
+        findUnique: vi.fn(async () => ({
+          id: 'round_1',
           matchId: 'match_1',
-          roundId: 'round_1',
-          roundNumber: 1,
-          isSuddenDeath: false,
-          targetWord: 'house',
-          difficulty: 'medium',
-          revealedAt: new Date('2026-12-17T00:00:00.000Z'),
+          status: 'ENDED',
+          match: {
+            id: 'match_1',
+            roomId: 'room_1',
+            status: 'EVALUATING',
+            playerOneGuestId: 'guest_1',
+            playerTwoGuestId: 'guest_2',
+          },
           submissions: [
             {
-              submissionId: 'sub_1',
+              id: 'sub_1',
+              roundId: 'round_1',
               guestId: 'guest_1',
-              isBlank: false,
-              imagePath,
-              submittedAt: new Date('2026-12-17T00:00:00.000Z'),
+              evaluation: evaluations.get('sub_1') ?? null,
             },
             {
-              submissionId: 'sub_2',
+              id: 'sub_2',
+              roundId: 'round_1',
               guestId: 'guest_2',
-              isBlank: true,
-              imagePath: null,
-              submittedAt: new Date('2026-12-17T00:00:00.000Z'),
+              evaluation: evaluations.get('sub_2') ?? null,
             },
           ],
-          artifactStore: store,
-        },
-        {
-          drawingJudge: failingProvider,
-          matchResultService: {
-            applyEvaluatedResult,
-          } as unknown as MatchResultService,
-        },
+        })),
+      },
+      evaluation: {
+        createMany: vi.fn(
+          async ({ data }: { data: Array<Record<string, unknown>> }) => {
+            let count = 0;
+            for (const item of data) {
+              const subId = item.submissionId as string;
+              if (!evaluations.has(subId)) {
+                evaluations.set(subId, { id: `eval_${subId}`, ...item });
+                count++;
+              }
+            }
+            return { count };
+          },
+        ),
+        findMany: vi.fn(
+          async ({ where }: { where: { submissionId: { in: string[] } } }) =>
+            where.submissionId.in
+              .map((id) => evaluations.get(id))
+              .filter(Boolean),
+        ),
+        findUnique: vi.fn(
+          async ({ where }: { where: { submissionId: string } }) =>
+            evaluations.get(where.submissionId) ?? null,
+        ),
+        updateMany: vi.fn(
+          async ({
+            where,
+            data,
+          }: {
+            where: Record<string, unknown>;
+            data: Record<string, unknown>;
+          }) => {
+            const row = evaluations.get(where.submissionId as string);
+            if (!row) return { count: 0 };
+            if (where.status && row.status !== where.status)
+              return { count: 0 };
+            if (where.attemptToken && row.attemptToken !== where.attemptToken)
+              return { count: 0 };
+            Object.assign(row, {
+              ...data,
+              attempts:
+                typeof data.attempts === 'object' &&
+                data.attempts !== null &&
+                'increment' in data.attempts
+                  ? (row.attempts as number) +
+                    (data.attempts as { increment: number }).increment
+                  : row.attempts,
+            });
+            return { count: 1 };
+          },
+        ),
+      },
+      $transaction: vi.fn(async <T>(cb: (tx: unknown) => Promise<T>) =>
+        cb(mockPrisma),
       ),
-    ).rejects.toThrow(/inconsistent totalScore/i);
+    };
+
+    const applyEvaluatedResult = vi.fn(async () => null);
+    const handoffOutcome = await evaluateRevealedRoundWithJudge(
+      {
+        roomId: 'room_1',
+        matchId: 'match_1',
+        roundId: 'round_1',
+        roundNumber: 1,
+        isSuddenDeath: false,
+        targetWord: 'house',
+        difficulty: 'medium',
+        revealedAt: new Date('2026-12-17T00:00:00.000Z'),
+        submissions: [
+          {
+            submissionId: 'sub_1',
+            guestId: 'guest_1',
+            isBlank: false,
+            imagePath,
+            submittedAt: new Date('2026-12-17T00:00:00.000Z'),
+          },
+          {
+            submissionId: 'sub_2',
+            guestId: 'guest_2',
+            isBlank: true,
+            imagePath: null,
+            submittedAt: new Date('2026-12-17T00:00:00.000Z'),
+          },
+        ],
+        artifactStore: store,
+      },
+      {
+        prisma: mockPrisma as never,
+        drawingJudge: failingProvider,
+        matchResultService: {
+          applyEvaluatedResult,
+        } as unknown as MatchResultService,
+      },
+    );
+    expect(handoffOutcome.appliedResult).toBeNull();
+    expect(handoffOutcome.evaluationOutcome.results[0]).toMatchObject({
+      status: 'FAILED',
+      failureCategory: 'SCORE_VALIDATION_FAILURE',
+    });
     expect(applyEvaluatedResult).not.toHaveBeenCalled();
 
     // Blank-only round makes 0 API calls

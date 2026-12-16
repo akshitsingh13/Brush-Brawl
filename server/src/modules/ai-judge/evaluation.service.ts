@@ -8,8 +8,10 @@ import {
 import { AppError } from '../../middleware/errorHandler.js';
 import {
   EVALUATION_LEASE_DURATION_MS,
+  evaluationResultInputSchema,
   playerEvaluationScoreInputSchema,
   type DrawingJudge,
+  type EvaluationResultInput,
   type JudgeEvaluationRequest,
   type JudgeSubmissionRequest,
   type PlayerEvaluationScoreInput,
@@ -271,6 +273,12 @@ export interface EvaluateRoundSubmissionsOutcome {
   readonly modelId: string;
   readonly rubricVersion: string;
   readonly results: readonly [RoundSubmissionOutcome, RoundSubmissionOutcome];
+}
+
+export interface ReadRoundResultInputParams {
+  readonly roomId: string;
+  readonly matchId: string;
+  readonly roundId: string;
 }
 
 function toEvaluationSnapshot(row: {
@@ -1125,6 +1133,181 @@ export class EvaluationService {
         mapSettled(settled[1], secondSub),
       ],
     };
+  }
+
+  /**
+   * Reconstructs `EvaluationResultInput` strictly from persisted PostgreSQL
+   * `Evaluation` records when both round participants have `SUCCEEDED`.
+   * Returns `null` if either evaluation is not yet `SUCCEEDED`.
+   */
+  async readRoundResultInputIfReady(
+    params: ReadRoundResultInputParams,
+    deps: EvaluationServiceDeps = {},
+  ): Promise<EvaluationResultInput | null> {
+    const prisma = deps.prisma ?? getPrismaClient();
+
+    const round = await runDbOperation(
+      () =>
+        prisma.round.findUnique({
+          where: { id: params.roundId },
+          include: {
+            match: true,
+            submissions: {
+              include: {
+                evaluation: true,
+              },
+            },
+          },
+        }),
+      'Failed to read persisted round evaluations.',
+    );
+
+    if (
+      !round ||
+      round.matchId !== params.matchId ||
+      round.match.roomId !== params.roomId
+    ) {
+      throw new AppError(
+        404,
+        'NOT_FOUND',
+        'Round not found for this room and match.',
+      );
+    }
+
+    if (round.status !== 'ENDED') {
+      throw new AppError(
+        409,
+        'CONFLICT',
+        `Cannot read round evaluations when round is in state ${round.status}.`,
+      );
+    }
+
+    if (round.match.playerOneGuestId === round.match.playerTwoGuestId) {
+      throw new AppError(
+        409,
+        'CONFLICT',
+        'Match participants must be two distinct players.',
+      );
+    }
+
+    const p1Subs = round.submissions.filter(
+      (s) =>
+        s.roundId === round.id && s.guestId === round.match.playerOneGuestId,
+    );
+    const p2Subs = round.submissions.filter(
+      (s) =>
+        s.roundId === round.id && s.guestId === round.match.playerTwoGuestId,
+    );
+
+    if (
+      round.submissions.length !== 2 ||
+      p1Subs.length !== 1 ||
+      p2Subs.length !== 1
+    ) {
+      throw new AppError(
+        409,
+        'CONFLICT',
+        'Exactly one submission per match participant is required for result handoff.',
+      );
+    }
+
+    const p1Sub = p1Subs[0]!;
+    const p2Sub = p2Subs[0]!;
+    const p1Eval = p1Sub.evaluation;
+    const p2Eval = p2Sub.evaluation;
+
+    if (
+      !p1Eval ||
+      !p2Eval ||
+      p1Eval.status !== 'SUCCEEDED' ||
+      p2Eval.status !== 'SUCCEEDED'
+    ) {
+      return null;
+    }
+
+    if (
+      p1Eval.modelId !== p2Eval.modelId ||
+      p1Eval.rubricVersion !== p2Eval.rubricVersion
+    ) {
+      throw new AppError(
+        409,
+        'CONFLICT',
+        'Round evaluations have inconsistent modelId or rubricVersion.',
+      );
+    }
+
+    const reconstructScore = (
+      submissionId: string,
+      guestId: string,
+      evalRow: typeof p1Eval,
+    ): PlayerEvaluationScoreInput => {
+      if (evalRow.totalScore === null) {
+        throw new AppError(
+          409,
+          'CONFLICT',
+          'Persisted SUCCEEDED evaluation is missing totalScore.',
+        );
+      }
+
+      const breakdownFields = [
+        evalRow.recognizabilityScore,
+        evalRow.keyFeaturesScore,
+        evalRow.relevanceScore,
+        evalRow.completenessScore,
+      ];
+      const nonNullCount = breakdownFields.filter((v) => v !== null).length;
+
+      if (nonNullCount > 0 && nonNullCount < 4) {
+        throw new AppError(
+          409,
+          'CONFLICT',
+          'Incomplete persisted evaluation breakdown data.',
+        );
+      }
+
+      if (nonNullCount === 4) {
+        const computedSum =
+          evalRow.recognizabilityScore! +
+          evalRow.keyFeaturesScore! +
+          evalRow.relevanceScore! +
+          evalRow.completenessScore!;
+        if (computedSum !== evalRow.totalScore) {
+          throw new AppError(
+            409,
+            'CONFLICT',
+            'Persisted evaluation breakdown does not sum to totalScore.',
+          );
+        }
+      }
+
+      return playerEvaluationScoreInputSchema.parse({
+        submissionId,
+        guestId,
+        totalScore: evalRow.totalScore,
+        ...(nonNullCount === 4
+          ? {
+              breakdown: {
+                recognizabilityScore: evalRow.recognizabilityScore!,
+                keyFeaturesScore: evalRow.keyFeaturesScore!,
+                relevanceScore: evalRow.relevanceScore!,
+                completenessScore: evalRow.completenessScore!,
+              },
+            }
+          : {}),
+      });
+    };
+
+    return evaluationResultInputSchema.parse({
+      roomId: params.roomId,
+      matchId: params.matchId,
+      roundId: params.roundId,
+      modelId: p1Eval.modelId,
+      rubricVersion: p1Eval.rubricVersion,
+      scores: [
+        reconstructScore(p1Sub.id, p1Sub.guestId, p1Eval),
+        reconstructScore(p2Sub.id, p2Sub.guestId, p2Eval),
+      ],
+    });
   }
 }
 
