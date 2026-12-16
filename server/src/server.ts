@@ -5,6 +5,8 @@ import { disconnectPrisma } from './database/prisma.js';
 import { defaultHostTransferStore } from './modules/rooms/hostTransfer.store.js';
 import { defaultJoinRequestStore } from './modules/rooms/joinRequests.store.js';
 import { defaultLobbyChatStore } from './modules/rooms/lobbyChat.store.js';
+import type { DrawingJudge } from './modules/ai-judge/judge.contract.js';
+import { createConfiguredDrawingJudge } from './modules/ai-judge/provider.factory.js';
 import { defaultDrawingStreamService } from './modules/drawing/drawingStream.service.js';
 import {
   defaultMatchCountdownService,
@@ -30,8 +32,12 @@ import { createSocketServer, type TypedSocketServer } from './sockets/index.js';
 const SHUTDOWN_TIMEOUT_MS = 10_000;
 
 let env: EnvConfig;
+let drawingJudge: DrawingJudge | undefined;
 try {
   env = loadServerEnv();
+  drawingJudge = createConfiguredDrawingJudge(env, {
+    artifactStore: defaultSubmissionArtifactStore,
+  });
 } catch (error) {
   const message =
     error instanceof Error
@@ -62,6 +68,8 @@ const handleRoundFinalized = async (
       io: ioRef.current,
       matchTimerService: defaultMatchTimerService,
       artifactStore: defaultSubmissionArtifactStore,
+      drawingJudge,
+      matchResultService: defaultMatchResultService,
     });
   } catch (error) {
     console.error(

@@ -544,11 +544,11 @@ Milestones can overlap where dependencies permit, but do not skip their exit con
   - **Trial vs. production & pricing:** NVIDIA Trial Terms explicitly state trial access is for evaluation/testing/POCs only and **prohibit production use** of the trial API service or generated content. NVIDIA does not publish a direct pay-as-you-go hosted token price for `integrate.api.nvidia.com` (partner-hosted "Deploy" options use third-party partner pricing, and self-hosted NIM requires NVIDIA AI Enterprise + GPU hosting).
   - **Per-match usage estimate (labeled estimate):** 3-round match = up to 6 evaluations (5-round = up to 10; Sudden Death = +2/round; max 3 attempts/drawing = up to 18–30 calls worst case; blank drawings = 0 calls). Estimated ~800–2,000 input tokens + ~50–150 output tokens per non-blank evaluation (~5k–12k input + ~300–900 output tokens per 3-round match without retries).
   - **Budget conclusion (₹100–₹200):** ₹0 for M5.3–M5.8 development/prototyping on the NVIDIA trial endpoint (subject to trial availability); **unresolved / cannot yet be verified for public production launch** because NVIDIA trial terms prohibit production use and no direct NVIDIA pay-as-you-go hosted pricing is published. Before M7.6 launch, confirm either a pay-as-you-go `AI_PROVIDER` within ₹100–₹200 or a paid deployment arrangement.
-- [ ] Implement the initial NVIDIA (`nvidia.provider.ts`) adapter and `AI_PROVIDER` factory/startup config validation *(M5.3)*.
-- [ ] Keep the API key on the backend.
-- [ ] Prepare a fixed prompt and scoring rubric.
-- [ ] Send the target word, difficulty and secured drawing image.
-- [ ] Skip the AI call for a blank drawing and assign zero.
+- [x] Implement the initial NVIDIA (`nvidia.provider.ts`) adapter, server-side PNG image preparation (`image-preparation.ts`), and `AI_PROVIDER` factory/startup config validation (`provider.factory.ts`, `env.ts`) *(M5.3A live smoke test passed `200 OK` + M5.3B unit tests complete; retries/persistence/live match orchestration deferred to M5.4–M5.7)*.
+- [x] Keep the API key on the backend *(validated via `env.ts` + sanitized error mapping in `nvidia.provider.ts`)*.
+- [ ] Prepare a fixed prompt and scoring rubric *(M5.4)*.
+- [x] Send the target word, difficulty and secured drawing image *(canonical `DrawingOperation[]` rasterized via `prepareDrawingImage` into `800×600` PNG data URI)*.
+- [x] Skip the AI call for a blank drawing and assign zero *(implemented in `NvidiaDrawingJudgeProvider`)*.
 - [ ] Evaluate unrelated drawings; do not automatically skip them.
 - [ ] Require structured output and validate it using Zod.
 - [ ] Enforce category ranges and total score bounds server-side.

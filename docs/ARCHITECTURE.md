@@ -341,11 +341,12 @@ Use NVIDIA (`nvidia/nemotron-3.5-super-vl-120b-a12b`) as the initial provider be
 
 ```text
 server/src/modules/ai-judge/
-├── judge.contract.ts   # Provider-independent DrawingJudge interface & schemas (M5.1)
-├── judge.service.ts    # Judge coordinator & provider registry (M5.3+)
-├── judge.prompt.ts     # Fixed rubric prompt builder (M5.4)
-├── judge.schema.ts     # Provider response schema validation (M5.5)
-└── nvidia.provider.ts  # OpenAI-compatible NVIDIA NIM adapter (M5.3+)
+├── judge.contract.ts     # Provider-independent DrawingJudge interface & schemas (M5.1)
+├── image-preparation.ts  # Server-side canonical DrawingOperation[] -> PNG rasterizer (M5.3B)
+├── nvidia.provider.ts    # OpenAI-compatible NVIDIA NIM adapter (M5.3B)
+├── provider.factory.ts   # AI_PROVIDER startup selection factory (M5.3B)
+├── judge.prompt.ts       # Fixed rubric prompt builder (M5.4)
+└── judge.schema.ts       # Provider response schema validation (M5.5)
 ```
 
 ### Provider independence & environment configuration

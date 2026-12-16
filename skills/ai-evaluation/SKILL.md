@@ -58,7 +58,7 @@ Rules:
 - Keep provider-specific request/response logic behind the provider-independent `DrawingJudge` contract (`server/src/modules/ai-judge/judge.contract.ts`).
 - The game engine (`matchReveal.service.ts`, `matchResult.service.ts`, `matchStateMachine.ts`) must depend exclusively on `DrawingJudge`, never on NVIDIA or any provider SDK.
 - Select the provider via server-side configuration (`AI_PROVIDER`, `AI_MODEL`, `NVIDIA_API_KEY`, `NVIDIA_BASE_URL` in root `.env`). Validate required provider config at server startup when AI judging is enabled.
-- Current initial provider: **NVIDIA Nemotron 3.5 Super VL** (`nvidia/nemotron-3.5-super-vl-120b-a12b`) via `https://integrate.api.nvidia.com/v1/chat/completions` (OpenAI-compatible text + `image_url` + `response_format: { type: "json_schema" }`).
+- Current initial provider: **NVIDIA Nemotron 3.5 Super VL** (`nvidia/nemotron-3.5-super-vl-120b-a12b`) via `https://integrate.api.nvidia.com/v1/chat/completions` (OpenAI-compatible text + `image_url` + `response_format: { type: "json_schema" }` with `enable_thinking: false`), implemented in `server/src/modules/ai-judge/nvidia.provider.ts` with canonical `DrawingOperation[]` rasterization in `image-preparation.ts` and startup selection in `provider.factory.ts`.
 - Keep credentials on the backend only (never `VITE_`-prefixed, never logged or returned to clients).
 - Do not add another provider or paid fallback without explicit approval and an architecture decision.
 - To add a future provider later: implement `DrawingJudge`, add provider-specific env config, register it in the `AI_PROVIDER` factory, and run the same contract/evaluation tests.

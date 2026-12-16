@@ -1,0 +1,387 @@
+import { AppError } from '../../middleware/errorHandler.js';
+import {
+  defaultSubmissionArtifactStore,
+  type SubmissionArtifactStore,
+} from '../match/submissionArtifact.store.js';
+import { prepareDrawingImage } from './image-preparation.js';
+import {
+  evaluationBreakdownInputSchema,
+  evaluationResultInputSchema,
+  type DrawingJudge,
+  type EvaluationResultInput,
+  type JudgeEvaluationRequest,
+  type JudgeSubmissionInput,
+  type PlayerEvaluationScoreInput,
+} from './judge.contract.js';
+
+export const DEFAULT_NVIDIA_MODEL = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
+export const DEFAULT_NVIDIA_BASE_URL = 'https://integrate.api.nvidia.com/v1';
+export const DEFAULT_RUBRIC_VERSION = 'v1';
+const DEFAULT_REQUEST_TIMEOUT_MS = 20_000;
+
+const EVALUATION_JSON_SCHEMA = {
+  type: 'object',
+  properties: {
+    recognizability: { type: 'integer', minimum: 0, maximum: 40 },
+    keyVisualFeatures: { type: 'integer', minimum: 0, maximum: 30 },
+    relevance: { type: 'integer', minimum: 0, maximum: 15 },
+    completeness: { type: 'integer', minimum: 0, maximum: 15 },
+    totalScore: { type: 'integer', minimum: 0, maximum: 100 },
+    reasoning: { type: 'string' },
+  },
+  required: [
+    'recognizability',
+    'keyVisualFeatures',
+    'relevance',
+    'completeness',
+    'totalScore',
+    'reasoning',
+  ],
+  additionalProperties: false,
+} as const;
+
+const SYSTEM_PROMPT =
+  'You are an impartial drawing judge for Draw Battle. Score the drawing against the target word using the exact rubric: recognizability (0-40), keyVisualFeatures (0-30), relevance (0-15), completeness (0-15), and totalScore (sum of the four, 0-100). Return only JSON matching the schema.';
+
+export interface NvidiaDrawingJudgeOptions {
+  readonly apiKey: string;
+  readonly modelId?: string;
+  readonly baseUrl?: string;
+  readonly rubricVersion?: string;
+  readonly timeoutMs?: number;
+  readonly artifactStore?: SubmissionArtifactStore;
+  readonly fetchImpl?: typeof fetch;
+}
+
+interface RawNvidiaScoreResponse {
+  recognizability?: unknown;
+  keyVisualFeatures?: unknown;
+  relevance?: unknown;
+  completeness?: unknown;
+  totalScore?: unknown;
+  reasoning?: unknown;
+}
+
+function zeroScoreForSubmission(
+  submission: JudgeSubmissionInput,
+): PlayerEvaluationScoreInput {
+  return {
+    submissionId: submission.submissionId,
+    guestId: submission.guestId,
+    totalScore: 0,
+    breakdown: {
+      recognizabilityScore: 0,
+      keyFeaturesScore: 0,
+      relevanceScore: 0,
+      completenessScore: 0,
+    },
+  };
+}
+
+function normalizeBaseUrl(baseUrl: string): string {
+  return baseUrl.replace(/\/+$/, '');
+}
+
+function mapHttpStatusToSafeError(status: number): AppError {
+  if (status === 401 || status === 403) {
+    return new AppError(
+      502,
+      'INTERNAL_ERROR',
+      'AI judging provider authentication failed.',
+    );
+  }
+  if (status === 429) {
+    return new AppError(
+      503,
+      'RATE_LIMITED',
+      'AI judging provider rate limit exceeded. Please retry shortly.',
+    );
+  }
+  if (status === 400) {
+    return new AppError(
+      502,
+      'INTERNAL_ERROR',
+      'AI judging provider rejected the evaluation request.',
+    );
+  }
+  if (status >= 500) {
+    return new AppError(
+      503,
+      'INTERNAL_ERROR',
+      `AI judging provider returned server error (${status}).`,
+    );
+  }
+  return new AppError(
+    502,
+    'INTERNAL_ERROR',
+    `AI judging provider request failed (${status}).`,
+  );
+}
+
+function parseAndValidateModelContent(
+  rawContent: string,
+  submission: JudgeSubmissionInput,
+): PlayerEvaluationScoreInput {
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(rawContent);
+  } catch {
+    throw new AppError(
+      502,
+      'INTERNAL_ERROR',
+      'AI judging provider returned invalid JSON.',
+    );
+  }
+
+  if (!parsedJson || typeof parsedJson !== 'object') {
+    throw new AppError(
+      502,
+      'INTERNAL_ERROR',
+      'AI judging provider returned a non-object JSON payload.',
+    );
+  }
+
+  const candidate = parsedJson as RawNvidiaScoreResponse;
+  const breakdownResult = evaluationBreakdownInputSchema.safeParse({
+    recognizabilityScore: candidate.recognizability,
+    keyFeaturesScore: candidate.keyVisualFeatures,
+    relevanceScore: candidate.relevance,
+    completenessScore: candidate.completeness,
+  });
+  if (!breakdownResult.success) {
+    throw new AppError(
+      502,
+      'INTERNAL_ERROR',
+      'AI judging provider returned out-of-range or invalid score breakdown fields.',
+    );
+  }
+
+  const breakdown = breakdownResult.data;
+  const computedTotal =
+    breakdown.recognizabilityScore +
+    breakdown.keyFeaturesScore +
+    breakdown.relevanceScore +
+    breakdown.completenessScore;
+
+  if (
+    typeof candidate.totalScore !== 'number' ||
+    !Number.isInteger(candidate.totalScore) ||
+    candidate.totalScore !== computedTotal
+  ) {
+    throw new AppError(
+      502,
+      'INTERNAL_ERROR',
+      'AI judging provider returned an inconsistent totalScore.',
+    );
+  }
+
+  if (
+    typeof candidate.reasoning !== 'string' ||
+    candidate.reasoning.trim().length === 0
+  ) {
+    throw new AppError(
+      502,
+      'INTERNAL_ERROR',
+      'AI judging provider returned missing reasoning text.',
+    );
+  }
+
+  return {
+    submissionId: submission.submissionId,
+    guestId: submission.guestId,
+    totalScore: computedTotal,
+    breakdown,
+  };
+}
+
+/**
+ * NVIDIA NIM OpenAI-compatible vision judge adapter implementing the
+ * provider-independent `DrawingJudge` contract.
+ */
+export class NvidiaDrawingJudgeProvider implements DrawingJudge {
+  private readonly apiKey: string;
+  readonly modelId: string;
+  private readonly baseUrl: string;
+  readonly rubricVersion: string;
+  private readonly timeoutMs: number;
+  private readonly artifactStore: SubmissionArtifactStore;
+  private readonly fetchImpl: typeof fetch;
+
+  constructor(options: NvidiaDrawingJudgeOptions) {
+    const trimmedKey = options.apiKey?.trim() ?? '';
+    if (!trimmedKey) {
+      throw new AppError(
+        500,
+        'INTERNAL_ERROR',
+        'NVIDIA_API_KEY is required when NVIDIA AI judging is enabled.',
+      );
+    }
+
+    this.apiKey = trimmedKey;
+    this.modelId = options.modelId?.trim() || DEFAULT_NVIDIA_MODEL;
+    this.baseUrl = normalizeBaseUrl(
+      options.baseUrl?.trim() || DEFAULT_NVIDIA_BASE_URL,
+    );
+    this.rubricVersion =
+      options.rubricVersion?.trim() || DEFAULT_RUBRIC_VERSION;
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    this.artifactStore =
+      options.artifactStore ?? defaultSubmissionArtifactStore;
+    this.fetchImpl = options.fetchImpl ?? fetch;
+  }
+
+  async evaluateRound(
+    request: JudgeEvaluationRequest,
+  ): Promise<EvaluationResultInput> {
+    const [first, second] = request.submissions;
+    const firstScore = await this.evaluateSubmission(request, first);
+    const secondScore = await this.evaluateSubmission(request, second);
+
+    return evaluationResultInputSchema.parse({
+      roomId: request.roomId,
+      matchId: request.matchId,
+      roundId: request.roundId,
+      modelId: this.modelId,
+      rubricVersion: this.rubricVersion,
+      scores: [firstScore, secondScore],
+    });
+  }
+
+  private async evaluateSubmission(
+    request: JudgeEvaluationRequest,
+    submission: JudgeSubmissionInput,
+  ): Promise<PlayerEvaluationScoreInput> {
+    if (submission.isBlank) {
+      return zeroScoreForSubmission(submission);
+    }
+
+    if (!submission.imagePath) {
+      throw new AppError(
+        409,
+        'CONFLICT',
+        'Drawing artifact path is unavailable for evaluation.',
+      );
+    }
+
+    const artifact = await this.artifactStore.getArtifact(submission.imagePath);
+    if (
+      !artifact ||
+      artifact.roomId !== request.roomId ||
+      artifact.roundId !== request.roundId ||
+      artifact.guestId !== submission.guestId
+    ) {
+      throw new AppError(
+        404,
+        'NOT_FOUND',
+        'Drawing artifact could not be found for evaluation.',
+      );
+    }
+
+    const prepared = prepareDrawingImage(artifact.operations);
+    if (prepared.isBlank) {
+      return zeroScoreForSubmission(submission);
+    }
+
+    const payload = {
+      model: this.modelId,
+      messages: [
+        { role: 'system', content: SYSTEM_PROMPT },
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'text',
+              text: `Target word: ${request.targetWord}. Difficulty: ${request.difficulty}. Evaluate this drawing.`,
+            },
+            {
+              type: 'image_url',
+              image_url: { url: prepared.dataUri },
+            },
+          ],
+        },
+      ],
+      temperature: 0.6,
+      top_p: 0.95,
+      max_tokens: 512,
+      chat_template_kwargs: { enable_thinking: false },
+      response_format: {
+        type: 'json_schema',
+        json_schema: {
+          name: 'drawing_evaluation',
+          strict: true,
+          schema: EVALUATION_JSON_SCHEMA,
+        },
+      },
+    };
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      controller.abort();
+    }, this.timeoutMs);
+
+    let response: Response;
+    try {
+      response = await this.fetchImpl(`${this.baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${this.apiKey}`,
+        },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') {
+        throw new AppError(
+          504,
+          'INTERNAL_ERROR',
+          'AI judging provider request timed out.',
+        );
+      }
+      throw new AppError(
+        503,
+        'INTERNAL_ERROR',
+        'Unable to reach AI judging provider.',
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (!response.ok) {
+      throw mapHttpStatusToSafeError(response.status);
+    }
+
+    let responseJson: unknown;
+    try {
+      responseJson = await response.json();
+    } catch {
+      throw new AppError(
+        502,
+        'INTERNAL_ERROR',
+        'AI judging provider returned unreadable response JSON.',
+      );
+    }
+
+    const choices = (responseJson as { choices?: unknown })?.choices;
+    if (!Array.isArray(choices) || choices.length === 0) {
+      throw new AppError(
+        502,
+        'INTERNAL_ERROR',
+        'AI judging provider response did not include any choices.',
+      );
+    }
+
+    const content = (
+      choices[0] as { message?: { content?: unknown } } | undefined
+    )?.message?.content;
+    if (typeof content !== 'string' || content.trim().length === 0) {
+      throw new AppError(
+        502,
+        'INTERNAL_ERROR',
+        'AI judging provider response did not include text content.',
+      );
+    }
+
+    return parseAndValidateModelContent(content, submission);
+  }
+}
