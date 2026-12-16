@@ -138,6 +138,7 @@ model Round {
   startedAt     DateTime?   @map("started_at")
   endsAt        DateTime?   @map("ends_at")
   endedAt       DateTime?   @map("ended_at")
+  revealedAt    DateTime?   @map("revealed_at")
   createdAt     DateTime    @default(now()) @map("created_at")
 
   match       Match               @relation(fields: [matchId], references: [id], onDelete: Cascade)
@@ -147,12 +148,13 @@ model Round {
 }
 
 model DrawingSubmission {
-  id          String   @id @default(cuid())
-  roundId     String   @map("round_id")
-  guestId     String   @map("guest_id")
-  imagePath   String?  @map("image_path")
-  isBlank     Boolean  @default(false) @map("is_blank")
-  submittedAt DateTime @default(now()) @map("submitted_at")
+  id             String   @id @default(cuid())
+  roundId        String   @map("round_id")
+  guestId        String   @map("guest_id")
+  imagePath      String?  @map("image_path")
+  operationsJson Json?    @map("operations_json")
+  isBlank        Boolean  @default(false) @map("is_blank")
+  submittedAt    DateTime @default(now()) @map("submitted_at")
 
   round      Round       @relation(fields: [roundId], references: [id], onDelete: Cascade)
   guest      Guest       @relation(fields: [guestId], references: [id])
@@ -162,23 +164,32 @@ model DrawingSubmission {
 }
 
 model Evaluation {
-  id                   String           @id @default(cuid())
-  submissionId         String           @unique @map("submission_id")
-  modelId              String           @map("model_id")
-  rubricVersion        String           @map("rubric_version")
-  status               EvaluationStatus @default(PENDING)
-  attempts             Int              @default(0)
-  recognizabilityScore Int?             @map("recognizability_score")
-  keyFeaturesScore     Int?             @map("key_features_score")
-  relevanceScore       Int?             @map("relevance_score")
-  completenessScore    Int?             @map("completeness_score")
-  totalScore           Int?             @map("total_score")
-  errorMessage         String?          @map("error_message")
-  evaluatedAt          DateTime?        @map("evaluated_at")
-  createdAt            DateTime         @default(now()) @map("created_at")
-  updatedAt            DateTime         @updatedAt @map("updated_at")
+  id                     String           @id @default(cuid())
+  submissionId           String           @unique @map("submission_id")
+  modelId                String           @map("model_id")
+  rubricVersion          String           @map("rubric_version")
+  status                 EvaluationStatus @default(PENDING)
+  attempts               Int              @default(0)
+  manualRetryBatchesUsed Int              @default(0) @map("manual_retry_batches_used")
+  attemptToken           String?          @map("attempt_token") @db.VarChar(64)
+  processingStartedAt    DateTime?        @map("processing_started_at")
+  leaseExpiresAt         DateTime?        @map("lease_expires_at")
+  lastAttemptAt          DateTime?        @map("last_attempt_at")
+  recognizabilityScore   Int?             @map("recognizability_score")
+  keyFeaturesScore       Int?             @map("key_features_score")
+  relevanceScore         Int?             @map("relevance_score")
+  completenessScore      Int?             @map("completeness_score")
+  totalScore             Int?             @map("total_score")
+  failureCategory        String?          @map("failure_category") @db.VarChar(64)
+  isRetryable            Boolean?         @map("is_retryable")
+  errorMessage           String?          @map("error_message")
+  evaluatedAt            DateTime?        @map("evaluated_at")
+  createdAt              DateTime         @default(now()) @map("created_at")
+  updatedAt              DateTime         @updatedAt @map("updated_at")
 
   submission DrawingSubmission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+
+  @@index([status, leaseExpiresAt])
 }
 
 model Report {

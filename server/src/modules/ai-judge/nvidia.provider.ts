@@ -25,7 +25,7 @@ import {
 export const DEFAULT_NVIDIA_MODEL = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
 export const DEFAULT_NVIDIA_BASE_URL = 'https://integrate.api.nvidia.com/v1';
 export const DEFAULT_RUBRIC_VERSION = JUDGE_PROMPT_VERSION;
-const DEFAULT_REQUEST_TIMEOUT_MS = 20_000;
+export const DEFAULT_REQUEST_TIMEOUT_MS = 20_000;
 
 const EVALUATION_JSON_SCHEMA = {
   type: 'object',
@@ -383,49 +383,59 @@ export class NvidiaDrawingJudgeProvider implements DrawingJudge {
     }, this.timeoutMs);
 
     let response: Response;
-    try {
-      response = await this.fetchImpl(`${this.baseUrl}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${this.apiKey}`,
-        },
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      });
-    } catch (error) {
-      if (error instanceof Error && error.name === 'AbortError') {
-        throw new JudgeProviderError(
-          504,
-          'INTERNAL_ERROR',
-          'TIMEOUT',
-          'AI judging provider request timed out.',
-        );
-      }
-      throw new JudgeProviderError(
-        503,
-        'INTERNAL_ERROR',
-        'NETWORK_FAILURE',
-        'Unable to reach AI judging provider.',
-      );
-    } finally {
-      clearTimeout(timer);
-    }
-
-    if (!response.ok) {
-      throw mapHttpStatusToSafeError(response.status);
-    }
-
     let rawBody: string;
     try {
-      rawBody = await response.text();
-    } catch {
-      throw new JudgeProviderError(
-        502,
-        'INTERNAL_ERROR',
-        'NETWORK_FAILURE',
-        'Failed to read AI judging provider response body.',
-      );
+      try {
+        response = await this.fetchImpl(`${this.baseUrl}/chat/completions`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${this.apiKey}`,
+          },
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        });
+      } catch (error) {
+        if (error instanceof Error && error.name === 'AbortError') {
+          throw new JudgeProviderError(
+            504,
+            'INTERNAL_ERROR',
+            'TIMEOUT',
+            'AI judging provider request timed out.',
+          );
+        }
+        throw new JudgeProviderError(
+          503,
+          'INTERNAL_ERROR',
+          'NETWORK_FAILURE',
+          'Unable to reach AI judging provider.',
+        );
+      }
+
+      if (!response.ok) {
+        throw mapHttpStatusToSafeError(response.status);
+      }
+
+      try {
+        rawBody = await response.text();
+      } catch (error) {
+        if (error instanceof Error && error.name === 'AbortError') {
+          throw new JudgeProviderError(
+            504,
+            'INTERNAL_ERROR',
+            'TIMEOUT',
+            'AI judging provider request timed out.',
+          );
+        }
+        throw new JudgeProviderError(
+          502,
+          'INTERNAL_ERROR',
+          'NETWORK_FAILURE',
+          'Failed to read AI judging provider response body.',
+        );
+      }
+    } finally {
+      clearTimeout(timer);
     }
 
     if (rawBody.trim().length === 0) {

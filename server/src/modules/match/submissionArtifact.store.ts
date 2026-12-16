@@ -3,6 +3,8 @@ import {
   MAX_DRAWING_SNAPSHOT_BYTES,
   type DrawingOperation,
 } from '@draw-battle/shared';
+import { getPrismaClient } from '../../database/prisma.js';
+import { Prisma, type PrismaClient } from '../../generated/prisma/client.js';
 import { AppError } from '../../middleware/errorHandler.js';
 
 export interface SaveCanonicalDrawingParams {
@@ -63,9 +65,57 @@ export function buildSubmissionArtifactPath(
   return `submissions/${roomId}/${roundId}/${guestId}.json`;
 }
 
+export function parseSubmissionArtifactPath(imagePath: string): {
+  readonly roomId: string;
+  readonly roundId: string;
+  readonly guestId: string;
+} | null {
+  const match = /^submissions\/([^/]+)\/([^/]+)\/([^/]+)\.json$/.exec(
+    imagePath,
+  );
+  if (!match) {
+    return null;
+  }
+  return {
+    roomId: match[1]!,
+    roundId: match[2]!,
+    guestId: match[3]!,
+  };
+}
+
 /**
- * Safe in-memory submission artifact store used until Supabase Storage is
- * configured. Preserves the server-only private artifact reference boundary.
+ * Validates canonical visible operations and enforces the maximum snapshot size.
+ */
+export function validateCanonicalDrawing(
+  operations: readonly DrawingOperation[],
+): {
+  readonly visibleOps: DrawingOperation[];
+  readonly byteSize: number;
+} {
+  const visibleOps = canonicalizeVisibleOperations(operations);
+  if (visibleOps.length === 0) {
+    throw new AppError(
+      400,
+      'VALIDATION_ERROR',
+      'Cannot store a blank drawing as a non-blank submission artifact.',
+    );
+  }
+
+  const serialized = JSON.stringify(visibleOps);
+  const byteSize = Buffer.byteLength(serialized, 'utf8');
+  if (byteSize > MAX_DRAWING_SNAPSHOT_BYTES) {
+    throw new AppError(
+      400,
+      'VALIDATION_ERROR',
+      'Submitted drawing exceeds maximum allowed size.',
+    );
+  }
+
+  return { visibleOps, byteSize };
+}
+
+/**
+ * Safe in-memory submission artifact store for isolated unit tests.
  */
 export class InMemorySubmissionArtifactStore implements SubmissionArtifactStore {
   private readonly artifacts = new Map<string, StoredDrawingArtifact>();
@@ -73,24 +123,9 @@ export class InMemorySubmissionArtifactStore implements SubmissionArtifactStore 
   async saveCanonicalDrawing(
     params: SaveCanonicalDrawingParams,
   ): Promise<{ readonly imagePath: string }> {
-    const visibleOps = canonicalizeVisibleOperations(params.operations);
-    if (visibleOps.length === 0) {
-      throw new AppError(
-        400,
-        'VALIDATION_ERROR',
-        'Cannot store a blank drawing as a non-blank submission artifact.',
-      );
-    }
-
-    const serialized = JSON.stringify(visibleOps);
-    const byteSize = Buffer.byteLength(serialized, 'utf8');
-    if (byteSize > MAX_DRAWING_SNAPSHOT_BYTES) {
-      throw new AppError(
-        400,
-        'VALIDATION_ERROR',
-        'Submitted drawing exceeds maximum allowed size.',
-      );
-    }
+    const { visibleOps, byteSize } = validateCanonicalDrawing(
+      params.operations,
+    );
 
     const imagePath = buildSubmissionArtifactPath(
       params.roomId,
@@ -134,5 +169,127 @@ export class InMemorySubmissionArtifactStore implements SubmissionArtifactStore 
   }
 }
 
+export type SubmissionArtifactPrismaClient = Pick<
+  PrismaClient,
+  'drawingSubmission'
+>;
+
+/**
+ * Durable PostgreSQL-backed submission artifact store reading/clearing canonical
+ * `DrawingOperation[]` JSONB persisted on `DrawingSubmission.operationsJson`.
+ */
+export class PostgresSubmissionArtifactStore implements SubmissionArtifactStore {
+  constructor(private readonly prisma?: SubmissionArtifactPrismaClient) {}
+
+  private getClient(): SubmissionArtifactPrismaClient {
+    return this.prisma ?? getPrismaClient();
+  }
+
+  async saveCanonicalDrawing(
+    params: SaveCanonicalDrawingParams,
+  ): Promise<{ readonly imagePath: string }> {
+    const { visibleOps } = validateCanonicalDrawing(params.operations);
+    const imagePath = buildSubmissionArtifactPath(
+      params.roomId,
+      params.roundId,
+      params.guestId,
+    );
+
+    await this.getClient().drawingSubmission.updateMany({
+      where: {
+        roundId: params.roundId,
+        guestId: params.guestId,
+      },
+      data: {
+        imagePath,
+        operationsJson: visibleOps as unknown as Prisma.InputJsonValue,
+      },
+    });
+
+    return { imagePath };
+  }
+
+  async getArtifact(imagePath: string): Promise<StoredDrawingArtifact | null> {
+    const parsedPath = parseSubmissionArtifactPath(imagePath);
+    if (!parsedPath) {
+      return null;
+    }
+
+    const submission = await this.getClient().drawingSubmission.findUnique({
+      where: {
+        roundId_guestId: {
+          roundId: parsedPath.roundId,
+          guestId: parsedPath.guestId,
+        },
+      },
+      include: {
+        round: {
+          include: {
+            match: true,
+          },
+        },
+      },
+    });
+
+    if (
+      !submission ||
+      submission.isBlank ||
+      submission.imagePath !== imagePath ||
+      submission.round.match.roomId !== parsedPath.roomId ||
+      submission.operationsJson === null
+    ) {
+      return null;
+    }
+
+    const parsedOps = drawingOperationsArraySchema.safeParse(
+      submission.operationsJson,
+    );
+    if (!parsedOps.success || parsedOps.data.length === 0) {
+      return null;
+    }
+
+    const byteSize = Buffer.byteLength(JSON.stringify(parsedOps.data), 'utf8');
+    if (byteSize > MAX_DRAWING_SNAPSHOT_BYTES) {
+      return null;
+    }
+    return {
+      imagePath,
+      roomId: parsedPath.roomId,
+      matchId: submission.round.matchId,
+      roundId: parsedPath.roundId,
+      guestId: parsedPath.guestId,
+      operations: parsedOps.data,
+      byteSize,
+      savedAt: submission.submittedAt.toISOString(),
+    };
+  }
+
+  async deleteArtifact(imagePath: string): Promise<void> {
+    const parsedPath = parseSubmissionArtifactPath(imagePath);
+    if (!parsedPath) {
+      return;
+    }
+
+    await this.getClient().drawingSubmission.updateMany({
+      where: {
+        roundId: parsedPath.roundId,
+        guestId: parsedPath.guestId,
+        imagePath,
+      },
+      data: {
+        operationsJson: Prisma.DbNull,
+      },
+    });
+  }
+
+  clearRoom(): void {
+    // Durable PostgreSQL artifacts are cleaned up via Room deletion cascade.
+  }
+
+  clearAll(): void {
+    // Durable PostgreSQL artifacts must survive server restarts.
+  }
+}
+
 export const defaultSubmissionArtifactStore =
-  new InMemorySubmissionArtifactStore();
+  new PostgresSubmissionArtifactStore();

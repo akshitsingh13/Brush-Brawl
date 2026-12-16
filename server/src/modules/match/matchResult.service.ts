@@ -225,67 +225,81 @@ export class MatchResultService {
 
           const p1Eval = p1Sub.evaluation;
           const p2Eval = p2Sub.evaluation;
+          const isPriorRound =
+            txRound.roundNumber < txRound.match.currentRoundNumber;
+          const isCurrentRoundPostResult =
+            txRound.roundNumber === txRound.match.currentRoundNumber &&
+            POST_RESULT_ALLOWED_MATCH_STATUSES.has(
+              txRound.match.status as MatchStatus,
+            );
 
-          // Durable idempotency check backed by persisted Evaluation rows
-          if (
-            p1Eval?.status === 'SUCCEEDED' &&
-            p2Eval?.status === 'SUCCEEDED' &&
-            p1Eval.totalScore !== null &&
-            p2Eval.totalScore !== null
-          ) {
+          // Durable round-specific idempotency: only treat as already applied
+          // when the match has already transitioned past EVALUATING for this round
+          // AND both persisted Evaluation rows are SUCCEEDED.
+          if (isPriorRound || isCurrentRoundPostResult) {
             if (
-              p1Eval.totalScore === p1Input.totalScore &&
-              p2Eval.totalScore === p2Input.totalScore
+              p1Eval?.status === 'SUCCEEDED' &&
+              p2Eval?.status === 'SUCCEEDED' &&
+              p1Eval.totalScore !== null &&
+              p2Eval.totalScore !== null
             ) {
-              const existingPayload = roundResultPayloadSchema.parse({
-                roomId: parsed.roomId,
-                matchId: txRound.matchId,
-                roundId: txRound.id,
-                roundNumber: txRound.roundNumber,
-                isSuddenDeath: txRound.isSuddenDeath,
-                targetWord: txRound.targetWord,
-                nextMatchStatus: txRound.match.status as MatchStatus,
-                evaluatedAt: (p1Eval.evaluatedAt ?? now).toISOString(),
-                results: [
-                  {
-                    guestId: p1Sub.guestId,
-                    roundScore: p1Eval.totalScore,
-                    cumulativeScore: txRound.match.playerOneScore,
-                    isBlank: p1Sub.isBlank,
-                    imageUrl: null,
-                  },
-                  {
-                    guestId: p2Sub.guestId,
-                    roundScore: p2Eval.totalScore,
-                    cumulativeScore: txRound.match.playerTwoScore,
-                    isBlank: p2Sub.isBlank,
-                    imageUrl: null,
-                  },
-                ],
-              });
-              return {
-                result: existingPayload,
-                alreadyApplied: true,
-                roundNumber: txRound.roundNumber,
-                isSuddenDeath: txRound.isSuddenDeath,
-              };
+              if (
+                p1Eval.totalScore === p1Input.totalScore &&
+                p2Eval.totalScore === p2Input.totalScore
+              ) {
+                const existingPayload = roundResultPayloadSchema.parse({
+                  roomId: parsed.roomId,
+                  matchId: txRound.matchId,
+                  roundId: txRound.id,
+                  roundNumber: txRound.roundNumber,
+                  isSuddenDeath: txRound.isSuddenDeath,
+                  targetWord: txRound.targetWord,
+                  nextMatchStatus: txRound.match.status as MatchStatus,
+                  evaluatedAt: (p1Eval.evaluatedAt ?? now).toISOString(),
+                  results: [
+                    {
+                      guestId: p1Sub.guestId,
+                      roundScore: p1Eval.totalScore,
+                      cumulativeScore: txRound.match.playerOneScore,
+                      isBlank: p1Sub.isBlank,
+                      imageUrl: null,
+                    },
+                    {
+                      guestId: p2Sub.guestId,
+                      roundScore: p2Eval.totalScore,
+                      cumulativeScore: txRound.match.playerTwoScore,
+                      isBlank: p2Sub.isBlank,
+                      imageUrl: null,
+                    },
+                  ],
+                });
+                return {
+                  result: existingPayload,
+                  alreadyApplied: true,
+                  roundNumber: txRound.roundNumber,
+                  isSuddenDeath: txRound.isSuddenDeath,
+                };
+              }
+
+              throw new AppError(
+                409,
+                'CONFLICT',
+                'Conflicting round result for an already-evaluated round.',
+              );
             }
 
             throw new AppError(
               409,
               'CONFLICT',
-              'Conflicting round result for an already-evaluated round.',
+              `Cannot apply round result when match is in state ${txRound.match.status}.`,
             );
           }
 
-          if (
-            p1Eval?.status === 'SUCCEEDED' ||
-            p2Eval?.status === 'SUCCEEDED'
-          ) {
+          if (txRound.roundNumber !== txRound.match.currentRoundNumber) {
             throw new AppError(
               409,
               'CONFLICT',
-              'Partial evaluation state detected; cannot apply round result.',
+              'Round does not match the current active match round.',
             );
           }
 
@@ -300,6 +314,34 @@ export class MatchResultService {
             );
           }
 
+          const bothAlreadyEvaluated =
+            p1Eval?.status === 'SUCCEEDED' &&
+            p2Eval?.status === 'SUCCEEDED' &&
+            p1Eval.totalScore !== null &&
+            p2Eval.totalScore !== null;
+
+          if (bothAlreadyEvaluated) {
+            if (
+              p1Eval.totalScore !== p1Input.totalScore ||
+              p2Eval.totalScore !== p2Input.totalScore
+            ) {
+              throw new AppError(
+                409,
+                'CONFLICT',
+                'Conflicting round result for persisted evaluations.',
+              );
+            }
+          } else if (
+            p1Eval?.status === 'SUCCEEDED' ||
+            p2Eval?.status === 'SUCCEEDED'
+          ) {
+            throw new AppError(
+              409,
+              'CONFLICT',
+              'Partial evaluation state detected; cannot apply round result.',
+            );
+          }
+
           const machineState = buildEvaluatingMachineState({
             roomId: parsed.roomId,
             totalRegularRounds: txRoom.rounds,
@@ -311,41 +353,43 @@ export class MatchResultService {
             playerTwoRoundScore: p2Input.totalScore,
           });
 
-          for (const [sub, input] of [
-            [p1Sub, p1Input],
-            [p2Sub, p2Input],
-          ] as const) {
-            await tx.evaluation.upsert({
-              where: { submissionId: sub.id },
-              create: {
-                submissionId: sub.id,
-                modelId: parsed.modelId,
-                rubricVersion: parsed.rubricVersion,
-                status: 'SUCCEEDED',
-                attempts: 1,
-                recognizabilityScore:
-                  input.breakdown?.recognizabilityScore ?? null,
-                keyFeaturesScore: input.breakdown?.keyFeaturesScore ?? null,
-                relevanceScore: input.breakdown?.relevanceScore ?? null,
-                completenessScore: input.breakdown?.completenessScore ?? null,
-                totalScore: input.totalScore,
-                errorMessage: null,
-                evaluatedAt: now,
-              },
-              update: {
-                modelId: parsed.modelId,
-                rubricVersion: parsed.rubricVersion,
-                status: 'SUCCEEDED',
-                totalScore: input.totalScore,
-                recognizabilityScore:
-                  input.breakdown?.recognizabilityScore ?? null,
-                keyFeaturesScore: input.breakdown?.keyFeaturesScore ?? null,
-                relevanceScore: input.breakdown?.relevanceScore ?? null,
-                completenessScore: input.breakdown?.completenessScore ?? null,
-                errorMessage: null,
-                evaluatedAt: now,
-              },
-            });
+          if (!bothAlreadyEvaluated) {
+            for (const [sub, input] of [
+              [p1Sub, p1Input],
+              [p2Sub, p2Input],
+            ] as const) {
+              await tx.evaluation.upsert({
+                where: { submissionId: sub.id },
+                create: {
+                  submissionId: sub.id,
+                  modelId: parsed.modelId,
+                  rubricVersion: parsed.rubricVersion,
+                  status: 'SUCCEEDED',
+                  attempts: 1,
+                  recognizabilityScore:
+                    input.breakdown?.recognizabilityScore ?? null,
+                  keyFeaturesScore: input.breakdown?.keyFeaturesScore ?? null,
+                  relevanceScore: input.breakdown?.relevanceScore ?? null,
+                  completenessScore: input.breakdown?.completenessScore ?? null,
+                  totalScore: input.totalScore,
+                  errorMessage: null,
+                  evaluatedAt: now,
+                },
+                update: {
+                  modelId: parsed.modelId,
+                  rubricVersion: parsed.rubricVersion,
+                  status: 'SUCCEEDED',
+                  totalScore: input.totalScore,
+                  recognizabilityScore:
+                    input.breakdown?.recognizabilityScore ?? null,
+                  keyFeaturesScore: input.breakdown?.keyFeaturesScore ?? null,
+                  relevanceScore: input.breakdown?.relevanceScore ?? null,
+                  completenessScore: input.breakdown?.completenessScore ?? null,
+                  errorMessage: null,
+                  evaluatedAt: now,
+                },
+              });
+            }
           }
 
           await tx.match.update({

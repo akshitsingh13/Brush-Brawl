@@ -5,6 +5,15 @@ import {
 } from '@draw-battle/shared';
 import { z } from 'zod';
 
+/**
+ * Fixed evaluation lease duration (45s) and safety buffer (25s) above the
+ * 20s provider request timeout. Using a fixed request timeout shorter than the
+ * lease ensures V1 calls complete or abort well before lease expiry without
+ * requiring lease heartbeats.
+ */
+export const EVALUATION_LEASE_BUFFER_MS = 25_000;
+export const EVALUATION_LEASE_DURATION_MS = 45_000;
+
 export const evaluationBreakdownInputSchema = z.object({
   recognizabilityScore: z.number().int().min(0).max(40),
   keyFeaturesScore: z.number().int().min(0).max(30),

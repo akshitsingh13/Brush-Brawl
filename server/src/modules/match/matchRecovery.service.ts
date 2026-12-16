@@ -891,7 +891,10 @@ export class MatchRecoveryService {
             return;
           }
 
-          if (!matchRevealService.getCachedRevealForRoom(room.id, round.id)) {
+          if (
+            round.revealedAt == null &&
+            !matchRevealService.getCachedRevealForRoom(room.id, round.id)
+          ) {
             pendingReveal = {
               roomId: room.id,
               matchId: match.id,

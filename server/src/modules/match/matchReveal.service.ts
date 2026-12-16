@@ -158,6 +158,60 @@ export interface RevealRoundResult {
 }
 
 /**
+ * Builds a validated `RoundRevealPayload` from persisted round & submission records.
+ */
+function buildRevealPayloadFromRound(params: {
+  roomId: string;
+  round: {
+    id: string;
+    matchId: string;
+    roundNumber: number;
+    isSuddenDeath: boolean;
+    targetWord: string;
+    revealedAt: Date | null;
+    match: {
+      playerOneGuestId: string;
+      playerTwoGuestId: string;
+    };
+    submissions: ReadonlyArray<{
+      id: string;
+      guestId: string;
+      isBlank: boolean;
+      submittedAt: Date;
+    }>;
+  };
+  revealedAtFallback: Date;
+}): RoundRevealPayload | null {
+  const { round } = params;
+  const p1Sub = round.submissions.find(
+    (s) => s.guestId === round.match.playerOneGuestId,
+  );
+  const p2Sub = round.submissions.find(
+    (s) => s.guestId === round.match.playerTwoGuestId,
+  );
+  if (!p1Sub || !p2Sub || round.submissions.length !== 2) {
+    return null;
+  }
+
+  return roundRevealPayloadSchema.parse({
+    roomId: params.roomId,
+    matchId: round.matchId,
+    roundId: round.id,
+    roundNumber: round.roundNumber,
+    isSuddenDeath: round.isSuddenDeath,
+    targetWord: round.targetWord,
+    revealedAt: (round.revealedAt ?? params.revealedAtFallback).toISOString(),
+    drawings: [p1Sub, p2Sub].map((sub) => ({
+      guestId: sub.guestId,
+      submissionId: sub.id,
+      isBlank: sub.isBlank,
+      artifactRef: sub.isBlank ? null : sub.id,
+      submittedAt: sub.submittedAt.toISOString(),
+    })),
+  });
+}
+
+/**
  * Orchestrates simultaneous round drawing reveal (`round:reveal`), authorized
  * private artifact retrieval, and the M5 evaluation handoff boundary.
  */
@@ -311,13 +365,40 @@ export class MatchRevealService {
             );
           }
 
+          if (txRound.revealedAt != null) {
+            const persistedReveal = buildRevealPayloadFromRound({
+              roomId: parsed.roomId,
+              round: txRound,
+              revealedAtFallback: txRound.revealedAt,
+            });
+            return {
+              alreadyRevealed: true as const,
+              persistedReveal,
+              difficulty: txRoom.difficulty,
+              round: txRound,
+              p1Sub,
+              p2Sub,
+            };
+          }
+
           return {
+            alreadyRevealed: false as const,
+            persistedReveal: null,
             difficulty: txRoom.difficulty,
             round: txRound,
             p1Sub,
             p2Sub,
           };
         });
+
+        if (validated.alreadyRevealed && validated.persistedReveal) {
+          this.trackRoomRound(parsed.roomId, parsed.roundId);
+          this.revealedRounds.set(parsed.roundId, validated.persistedReveal);
+          return {
+            reveal: validated.persistedReveal,
+            alreadyRevealed: true,
+          };
+        }
 
         const orderedSubs = [validated.p1Sub, validated.p2Sub] as const;
 
@@ -376,6 +457,25 @@ export class MatchRevealService {
             submittedAt: sub.submittedAt.toISOString(),
           })),
         });
+
+        // Persist revealedAt atomically; if another process won the race, skip re-emission.
+        const updatedReveal = await prisma.round.updateMany({
+          where: {
+            id: validated.round.id,
+            revealedAt: null,
+          },
+          data: {
+            revealedAt: now,
+          },
+        });
+        if (updatedReveal.count === 0) {
+          this.trackRoomRound(parsed.roomId, parsed.roundId);
+          this.revealedRounds.set(parsed.roundId, revealPayload);
+          return {
+            reveal: revealPayload,
+            alreadyRevealed: true,
+          };
+        }
 
         this.trackRoomRound(parsed.roomId, parsed.roundId);
         this.revealedRounds.set(parsed.roundId, revealPayload);
@@ -459,7 +559,10 @@ export class MatchRevealService {
 
     const round = await prisma.round.findUnique({
       where: { id: roundId },
-      include: { match: true },
+      include: {
+        match: true,
+        submissions: true,
+      },
     });
     if (!round || round.match.roomId !== roomId) {
       throw new AppError(404, 'NOT_FOUND', 'Round not found for this room.');
@@ -483,7 +586,24 @@ export class MatchRevealService {
       return null;
     }
 
-    return this.getCachedRevealForRoom(roomId, roundId);
+    const cached = this.getCachedRevealForRoom(roomId, roundId);
+    if (cached) {
+      return cached;
+    }
+    if (round.revealedAt == null) {
+      return null;
+    }
+
+    const reconstructed = buildRevealPayloadFromRound({
+      roomId,
+      round,
+      revealedAtFallback: round.revealedAt,
+    });
+    if (reconstructed) {
+      this.trackRoomRound(roomId, roundId);
+      this.revealedRounds.set(roundId, reconstructed);
+    }
+    return reconstructed;
   }
 
   /**
@@ -535,7 +655,7 @@ export class MatchRevealService {
       !POST_REVEAL_ALLOWED_MATCH_STATUSES.has(
         round.match.status as MatchStatus,
       ) ||
-      !this.revealedRounds.has(roundId)
+      (round.revealedAt == null && !this.revealedRounds.has(roundId))
     ) {
       throw new AppError(
         409,

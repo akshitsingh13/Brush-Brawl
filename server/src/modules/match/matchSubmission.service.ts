@@ -14,7 +14,7 @@ import {
   type RoundSubmittedPayload,
 } from '@draw-battle/shared';
 import { getPrismaClient } from '../../database/prisma.js';
-import type { PrismaClient } from '../../generated/prisma/client.js';
+import { Prisma, type PrismaClient } from '../../generated/prisma/client.js';
 import { AppError } from '../../middleware/errorHandler.js';
 import { roomChannel, type TypedSocketServer } from '../../sockets/channels.js';
 import {
@@ -455,6 +455,12 @@ export class MatchSubmissionService {
                 roundId: txRound.id,
                 guestId: guest.guestId,
                 imagePath: uploadedImagePath,
+                ...(isBlank
+                  ? {}
+                  : {
+                      operationsJson:
+                        visibleOps as unknown as Prisma.InputJsonValue,
+                    }),
                 isBlank,
                 submittedAt: now,
               },
@@ -707,7 +713,11 @@ export class MatchSubmissionService {
         );
         const preparedArtifacts = new Map<
           string,
-          { readonly imagePath: string | null; readonly isBlank: boolean }
+          {
+            readonly imagePath: string | null;
+            readonly isBlank: boolean;
+            readonly operationsJson?: Prisma.InputJsonValue;
+          }
         >();
         const newlyUploadedPaths: string[] = [];
 
@@ -740,7 +750,16 @@ export class MatchSubmissionService {
               imagePath = null;
             }
           }
-          preparedArtifacts.set(guestId, { imagePath, isBlank });
+          preparedArtifacts.set(guestId, {
+            imagePath,
+            isBlank,
+            ...(isBlank || imagePath === null
+              ? {}
+              : {
+                  operationsJson:
+                    visibleOps as unknown as Prisma.InputJsonValue,
+                }),
+          });
         }
 
         let committed: {
@@ -811,6 +830,9 @@ export class MatchSubmissionService {
                   roundId: txRound.id,
                   guestId,
                   imagePath: prepared.imagePath,
+                  ...(prepared.operationsJson !== undefined
+                    ? { operationsJson: prepared.operationsJson }
+                    : {}),
                   isBlank: prepared.isBlank,
                   submittedAt: now,
                 },

@@ -347,6 +347,27 @@ function createInMemoryRecoveryDb() {
           }));
         return { ...r, match: { ...match }, submissions: roundSubs };
       }),
+      updateMany: vi.fn(
+        async ({
+          where,
+          data,
+        }: {
+          where: { id: string; revealedAt?: Date | null };
+          data: { revealedAt?: Date | null };
+        }) => {
+          const round = rounds.get(where.id) as
+            | (Record<string, unknown> & { revealedAt?: Date | null })
+            | undefined;
+          if (!round) return { count: 0 };
+          if (where.revealedAt === null && round.revealedAt != null) {
+            return { count: 0 };
+          }
+          if (data.revealedAt !== undefined) {
+            round.revealedAt = data.revealedAt;
+          }
+          return { count: 1 };
+        },
+      ),
       findFirst: vi.fn(
         async ({
           where,
