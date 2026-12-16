@@ -86,12 +86,39 @@ export interface JudgeEvaluationRequest {
   readonly submissions: readonly [JudgeSubmissionInput, JudgeSubmissionInput];
 }
 
+export interface JudgeSubmissionRequest {
+  readonly roomId: string;
+  readonly matchId: string;
+  readonly roundId: string;
+  readonly targetWord: string;
+  readonly difficulty: Difficulty;
+  readonly modelId: string;
+  readonly rubricVersion: string;
+  readonly submission: JudgeSubmissionInput;
+}
+
+export interface JudgeSubmissionResult {
+  readonly modelId: string;
+  readonly rubricVersion: string;
+  readonly score: PlayerEvaluationScoreInput;
+}
+
 /**
  * Provider-independent judge boundary consumed by the match engine.
- * Evaluates a revealed round and returns validated official score inputs
- * without exposing provider SDKs or mutating match state.
+ * Evaluates submissions independently and returns validated official score
+ * inputs without exposing provider SDKs or mutating match state.
+ *
+ * Orchestrator note (M5.6C.2/C.3): when persisting a zero-score result for a
+ * blank submission, use a conditional update matching `submissionId` and
+ * `status = 'PENDING'` so it cannot overwrite another worker's claimed or
+ * completed state.
  */
 export interface DrawingJudge {
+  readonly modelId?: string;
+  readonly rubricVersion?: string;
+  evaluateSubmission(
+    request: JudgeSubmissionRequest,
+  ): Promise<JudgeSubmissionResult>;
   evaluateRound(
     request: JudgeEvaluationRequest,
   ): Promise<EvaluationResultInput>;

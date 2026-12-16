@@ -10,6 +10,8 @@ import {
   type EvaluationResultInput,
   type JudgeEvaluationRequest,
   type JudgeSubmissionInput,
+  type JudgeSubmissionRequest,
+  type JudgeSubmissionResult,
   type PlayerEvaluationScoreInput,
 } from './judge.contract.js';
 import {
@@ -287,12 +289,59 @@ export class NvidiaDrawingJudgeProvider implements DrawingJudge {
     this.fetchImpl = options.fetchImpl ?? fetch;
   }
 
+  async evaluateSubmission(
+    request: JudgeSubmissionRequest,
+  ): Promise<JudgeSubmissionResult> {
+    if (request.modelId.trim() !== this.modelId) {
+      throw new AppError(
+        409,
+        'CONFLICT',
+        `Configured judge modelId (${this.modelId}) does not match requested modelId (${request.modelId}).`,
+      );
+    }
+    if (request.rubricVersion.trim() !== this.rubricVersion) {
+      throw new AppError(
+        409,
+        'CONFLICT',
+        `Configured judge rubricVersion (${this.rubricVersion}) does not match requested rubricVersion (${request.rubricVersion}).`,
+      );
+    }
+
+    const score = await this.evaluateSingleSubmission(
+      request,
+      request.submission,
+    );
+    return {
+      modelId: this.modelId,
+      rubricVersion: this.rubricVersion,
+      score,
+    };
+  }
+
   async evaluateRound(
     request: JudgeEvaluationRequest,
   ): Promise<EvaluationResultInput> {
     const [first, second] = request.submissions;
-    const firstScore = await this.evaluateSubmission(request, first);
-    const secondScore = await this.evaluateSubmission(request, second);
+    const firstResult = await this.evaluateSubmission({
+      roomId: request.roomId,
+      matchId: request.matchId,
+      roundId: request.roundId,
+      targetWord: request.targetWord,
+      difficulty: request.difficulty,
+      modelId: this.modelId,
+      rubricVersion: this.rubricVersion,
+      submission: first,
+    });
+    const secondResult = await this.evaluateSubmission({
+      roomId: request.roomId,
+      matchId: request.matchId,
+      roundId: request.roundId,
+      targetWord: request.targetWord,
+      difficulty: request.difficulty,
+      modelId: this.modelId,
+      rubricVersion: this.rubricVersion,
+      submission: second,
+    });
 
     return evaluationResultInputSchema.parse({
       roomId: request.roomId,
@@ -300,12 +349,15 @@ export class NvidiaDrawingJudgeProvider implements DrawingJudge {
       roundId: request.roundId,
       modelId: this.modelId,
       rubricVersion: this.rubricVersion,
-      scores: [firstScore, secondScore],
+      scores: [firstResult.score, secondResult.score],
     });
   }
 
-  private async evaluateSubmission(
-    request: JudgeEvaluationRequest,
+  private async evaluateSingleSubmission(
+    request: Pick<
+      JudgeEvaluationRequest,
+      'roomId' | 'roundId' | 'targetWord' | 'difficulty'
+    >,
     submission: JudgeSubmissionInput,
   ): Promise<PlayerEvaluationScoreInput> {
     if (submission.isBlank) {

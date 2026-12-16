@@ -137,7 +137,10 @@ describe('M5.1 Provider-Independent Judge Contract', () => {
     };
 
     const evaluateRound = vi.fn(async () => expectedResult);
-    const judge: DrawingJudge = { evaluateRound };
+    const judge: DrawingJudge = {
+      evaluateSubmission: vi.fn(),
+      evaluateRound,
+    };
     const applyEvaluatedResult = vi.fn(async () => null);
     const mockResultService = {
       applyEvaluatedResult,
@@ -158,6 +161,7 @@ describe('M5.1 Provider-Independent Judge Contract', () => {
 
   it('propagates judge failures without fabricating scores or calling applyEvaluatedResult', async () => {
     const judge: DrawingJudge = {
+      evaluateSubmission: vi.fn(),
       evaluateRound: vi.fn(async () => {
         throw new Error('Judge unavailable');
       }),

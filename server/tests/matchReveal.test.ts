@@ -782,6 +782,7 @@ describe('M4.6 MatchRevealService & Authorized Artifact Retrieval', () => {
       ],
     };
     const judge: DrawingJudge = {
+      evaluateSubmission: vi.fn(),
       evaluateRound: vi.fn(async () => expectedResult),
     };
     const applyEvaluatedResult = vi.fn(async () => null);
@@ -840,6 +841,7 @@ describe('M4.6 MatchRevealService & Authorized Artifact Retrieval', () => {
       ],
     });
     const prioJudge: DrawingJudge = {
+      evaluateSubmission: vi.fn(),
       evaluateRound: vi.fn(async () => expectedResult),
     };
     const onRevealCompleted = vi.fn();
@@ -888,6 +890,7 @@ describe('M4.6 MatchRevealService & Authorized Artifact Retrieval', () => {
       ],
     });
     const failingJudge: DrawingJudge = {
+      evaluateSubmission: vi.fn(),
       evaluateRound: vi.fn(async () => {
         throw new Error('Provider offline');
       }),

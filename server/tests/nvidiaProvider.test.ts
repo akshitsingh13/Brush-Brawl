@@ -5,6 +5,7 @@ import { parseEnv } from '../dist/config/env.js';
 import {
   DEFAULT_NVIDIA_BASE_URL,
   DEFAULT_NVIDIA_MODEL,
+  DEFAULT_RUBRIC_VERSION,
   NvidiaDrawingJudgeProvider,
 } from '../dist/modules/ai-judge/nvidia.provider.js';
 import { createConfiguredDrawingJudge } from '../dist/modules/ai-judge/provider.factory.js';
@@ -419,5 +420,155 @@ describe('M5.3B Stage B & C — NvidiaDrawingJudgeProvider & Provider Selection'
         { submissionId: 'sub_2', guestId: 'guest_2', totalScore: 0 },
       ],
     });
+  });
+
+  it('M5.6C.1 evaluates a single non-blank submission via evaluateSubmission() and skips NVIDIA for blank submissions', async () => {
+    const store = new InMemorySubmissionArtifactStore();
+    const p1Path = await seedArtifact(store);
+    const mockFetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            model: DEFAULT_NVIDIA_MODEL,
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    recognizability: 35,
+                    keyVisualFeatures: 24,
+                    relevance: 14,
+                    completeness: 12,
+                    totalScore: 85,
+                    reasoning: 'Clear house silhouette.',
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+    );
+
+    const provider = new NvidiaDrawingJudgeProvider({
+      apiKey: 'nvapi-single-sub-test',
+      artifactStore: store,
+      fetchImpl: mockFetch as unknown as typeof fetch,
+    });
+
+    const nonBlankResult = await provider.evaluateSubmission({
+      roomId: 'room_1',
+      matchId: 'match_1',
+      roundId: 'round_1',
+      targetWord: 'house',
+      difficulty: 'medium',
+      modelId: DEFAULT_NVIDIA_MODEL,
+      rubricVersion: DEFAULT_RUBRIC_VERSION,
+      submission: {
+        submissionId: 'sub_1',
+        guestId: 'guest_1',
+        isBlank: false,
+        imagePath: p1Path,
+      },
+    });
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(nonBlankResult).toEqual({
+      modelId: DEFAULT_NVIDIA_MODEL,
+      rubricVersion: DEFAULT_RUBRIC_VERSION,
+      score: {
+        submissionId: 'sub_1',
+        guestId: 'guest_1',
+        totalScore: 85,
+        breakdown: {
+          recognizabilityScore: 35,
+          keyFeaturesScore: 24,
+          relevanceScore: 14,
+          completenessScore: 12,
+        },
+      },
+    });
+
+    const blankResult = await provider.evaluateSubmission({
+      roomId: 'room_1',
+      matchId: 'match_1',
+      roundId: 'round_1',
+      targetWord: 'house',
+      difficulty: 'medium',
+      modelId: DEFAULT_NVIDIA_MODEL,
+      rubricVersion: DEFAULT_RUBRIC_VERSION,
+      submission: {
+        submissionId: 'sub_2',
+        guestId: 'guest_2',
+        isBlank: true,
+        imagePath: null,
+      },
+    });
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(blankResult).toEqual({
+      modelId: DEFAULT_NVIDIA_MODEL,
+      rubricVersion: DEFAULT_RUBRIC_VERSION,
+      score: {
+        submissionId: 'sub_2',
+        guestId: 'guest_2',
+        totalScore: 0,
+        breakdown: {
+          recognizabilityScore: 0,
+          keyFeaturesScore: 0,
+          relevanceScore: 0,
+          completenessScore: 0,
+        },
+      },
+    });
+  });
+
+  it('M5.6C.1 rejects modelId or rubricVersion mismatches without calling NVIDIA', async () => {
+    const store = new InMemorySubmissionArtifactStore();
+    const p1Path = await seedArtifact(store);
+    const mockFetch = vi.fn();
+
+    const provider = new NvidiaDrawingJudgeProvider({
+      apiKey: 'nvapi-mismatch-test',
+      artifactStore: store,
+      fetchImpl: mockFetch as unknown as typeof fetch,
+    });
+
+    await expect(
+      provider.evaluateSubmission({
+        roomId: 'room_1',
+        matchId: 'match_1',
+        roundId: 'round_1',
+        targetWord: 'house',
+        difficulty: 'medium',
+        modelId: 'different/model-id',
+        rubricVersion: DEFAULT_RUBRIC_VERSION,
+        submission: {
+          submissionId: 'sub_1',
+          guestId: 'guest_1',
+          isBlank: false,
+          imagePath: p1Path,
+        },
+      }),
+    ).rejects.toThrow(/does not match requested modelId/i);
+
+    await expect(
+      provider.evaluateSubmission({
+        roomId: 'room_1',
+        matchId: 'match_1',
+        roundId: 'round_1',
+        targetWord: 'house',
+        difficulty: 'medium',
+        modelId: DEFAULT_NVIDIA_MODEL,
+        rubricVersion: 'v999',
+        submission: {
+          submissionId: 'sub_1',
+          guestId: 'guest_1',
+          isBlank: false,
+          imagePath: p1Path,
+        },
+      }),
+    ).rejects.toThrow(/does not match requested rubricVersion/i);
+
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 });
