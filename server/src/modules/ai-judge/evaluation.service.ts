@@ -1,13 +1,147 @@
 import { randomUUID } from 'node:crypto';
 import { getPrismaClient } from '../../database/prisma.js';
-import type {
-  EvaluationStatus,
-  PrismaClient,
+import {
+  Prisma,
+  type EvaluationStatus,
+  type PrismaClient,
 } from '../../generated/prisma/client.js';
 import { AppError } from '../../middleware/errorHandler.js';
-import { EVALUATION_LEASE_DURATION_MS } from './judge.contract.js';
+import {
+  EVALUATION_LEASE_DURATION_MS,
+  playerEvaluationScoreInputSchema,
+  type DrawingJudge,
+  type JudgeEvaluationRequest,
+  type JudgeSubmissionRequest,
+  type PlayerEvaluationScoreInput,
+} from './judge.contract.js';
+import {
+  isRetryableJudgeFailure,
+  JudgeProviderError,
+  type JudgeFailureCategory,
+} from './judge.schema.js';
 
 const MAX_EVALUATION_LEASE_DURATION_MS = 300_000;
+export const DEFAULT_MAX_CONCURRENT_EVALUATIONS = 2;
+
+const DB_ERROR_NAMES = new Set([
+  'PrismaClientKnownRequestError',
+  'PrismaClientUnknownRequestError',
+  'PrismaClientRustPanicError',
+  'PrismaClientInitializationError',
+  'DatabaseError',
+]);
+
+const DB_ERROR_CODE_PATTERN =
+  /^(P\d{4}|ECONNREFUSED|ECONNRESET|ETIMEDOUT|57P\d{2}|08\d{3}|40\d{3}|23\d{3})$/;
+
+export class EvaluationPersistenceError extends AppError {
+  constructor(message = 'Failed to persist evaluation state.') {
+    super(500, 'INTERNAL_ERROR', message);
+    this.name = 'EvaluationPersistenceError';
+  }
+}
+
+function isDatabaseError(error: unknown): boolean {
+  if (
+    error instanceof Prisma.PrismaClientValidationError ||
+    (error instanceof Error && error.name === 'PrismaClientValidationError')
+  ) {
+    return false;
+  }
+
+  if (
+    error instanceof Prisma.PrismaClientKnownRequestError ||
+    error instanceof Prisma.PrismaClientUnknownRequestError ||
+    error instanceof Prisma.PrismaClientRustPanicError ||
+    error instanceof Prisma.PrismaClientInitializationError
+  ) {
+    return true;
+  }
+
+  if (!(error instanceof Error)) {
+    return false;
+  }
+
+  if (DB_ERROR_NAMES.has(error.name)) {
+    return true;
+  }
+
+  const code = (error as { code?: unknown }).code;
+  return typeof code === 'string' && DB_ERROR_CODE_PATTERN.test(code);
+}
+
+async function runDbOperation<T>(
+  operation: () => Promise<T>,
+  sanitizedMessage: string,
+): Promise<T> {
+  try {
+    return await operation();
+  } catch (error) {
+    if (error instanceof AppError) {
+      throw error;
+    }
+    if (isDatabaseError(error)) {
+      throw new EvaluationPersistenceError(sanitizedMessage);
+    }
+    throw error;
+  }
+}
+
+/**
+ * Per-process in-memory concurrency limiter for external AI judge calls.
+ * Bounds simultaneous open provider requests within a single Node.js process;
+ * not a distributed lock or an RPM rate limiter.
+ */
+export class EvaluationConcurrencyLimiter {
+  private readonly maxConcurrent: number;
+  private activeCount = 0;
+  private readonly waiters: Array<() => void> = [];
+
+  constructor(maxConcurrent = DEFAULT_MAX_CONCURRENT_EVALUATIONS) {
+    if (!Number.isInteger(maxConcurrent) || maxConcurrent <= 0) {
+      throw new AppError(
+        400,
+        'VALIDATION_ERROR',
+        'maxConcurrentEvaluations must be a positive integer.',
+      );
+    }
+    this.maxConcurrent = maxConcurrent;
+  }
+
+  getActiveCount(): number {
+    return this.activeCount;
+  }
+
+  async acquire(): Promise<() => void> {
+    if (this.activeCount < this.maxConcurrent) {
+      this.activeCount += 1;
+      return this.createRelease();
+    }
+
+    await new Promise<void>((resolve) => {
+      this.waiters.push(resolve);
+    });
+    return this.createRelease();
+  }
+
+  private createRelease(): () => void {
+    let released = false;
+    return () => {
+      if (released) {
+        return;
+      }
+      released = true;
+      const next = this.waiters.shift();
+      if (next) {
+        // Transfer the active slot directly to the next FIFO waiter so
+        // activeCount never dips below maxConcurrent before its microtask runs.
+        next();
+      } else {
+        this.activeCount -= 1;
+      }
+    };
+  }
+}
 
 export type EvaluationPrismaClient = Pick<
   PrismaClient,
@@ -33,7 +167,14 @@ export interface EvaluationRecordSnapshot {
   readonly processingStartedAt: Date | null;
   readonly leaseExpiresAt: Date | null;
   readonly lastAttemptAt: Date | null;
+  readonly recognizabilityScore: number | null;
+  readonly keyFeaturesScore: number | null;
+  readonly relevanceScore: number | null;
+  readonly completenessScore: number | null;
   readonly totalScore: number | null;
+  readonly failureCategory: string | null;
+  readonly isRetryable: boolean | null;
+  readonly errorMessage: string | null;
 }
 
 export interface EnsureRoundEvaluationsResult {
@@ -76,6 +217,62 @@ export interface EvaluationServiceDeps {
   readonly now?: () => Date;
 }
 
+export interface EvaluationExecutionDeps extends EvaluationServiceDeps {
+  readonly drawingJudge: DrawingJudge;
+  readonly leaseDurationMs?: number;
+  readonly concurrencyLimiter?: EvaluationConcurrencyLimiter;
+}
+
+export type EvaluateSingleSubmissionOutcome =
+  | {
+      readonly status: 'SUCCEEDED';
+      readonly submissionId: string;
+      readonly guestId: string;
+      readonly alreadySucceeded: boolean;
+      readonly score: PlayerEvaluationScoreInput;
+    }
+  | {
+      readonly status: 'FAILED';
+      readonly submissionId: string;
+      readonly guestId: string;
+      readonly alreadyFailed: boolean;
+      readonly failureCategory: JudgeFailureCategory | null;
+      readonly isRetryable: boolean;
+      readonly errorMessage: string;
+    }
+  | {
+      readonly status:
+        | 'SKIPPED_ACTIVE_LEASE'
+        | 'STALE_ATTEMPT_FENCED'
+        | 'NOT_FOUND'
+        | 'INCONSISTENT_STATE';
+      readonly submissionId: string;
+      readonly guestId: string;
+    };
+
+export type RoundSubmissionOutcome =
+  | EvaluateSingleSubmissionOutcome
+  | {
+      readonly status: 'PERSISTENCE_ERROR';
+      readonly submissionId: string;
+      readonly guestId: string;
+      readonly errorMessage: string;
+    }
+  | {
+      readonly status: 'INTERNAL_ERROR';
+      readonly submissionId: string;
+      readonly guestId: string;
+      readonly errorMessage: string;
+    };
+
+export interface EvaluateRoundSubmissionsOutcome {
+  readonly roundId: string;
+  readonly matchId: string;
+  readonly modelId: string;
+  readonly rubricVersion: string;
+  readonly results: readonly [RoundSubmissionOutcome, RoundSubmissionOutcome];
+}
+
 function toEvaluationSnapshot(row: {
   id: string;
   submissionId: string;
@@ -87,7 +284,14 @@ function toEvaluationSnapshot(row: {
   processingStartedAt: Date | null;
   leaseExpiresAt: Date | null;
   lastAttemptAt: Date | null;
+  recognizabilityScore?: number | null;
+  keyFeaturesScore?: number | null;
+  relevanceScore?: number | null;
+  completenessScore?: number | null;
   totalScore: number | null;
+  failureCategory?: string | null;
+  isRetryable?: boolean | null;
+  errorMessage?: string | null;
 }): EvaluationRecordSnapshot {
   return {
     id: row.id,
@@ -100,7 +304,14 @@ function toEvaluationSnapshot(row: {
     processingStartedAt: row.processingStartedAt,
     leaseExpiresAt: row.leaseExpiresAt,
     lastAttemptAt: row.lastAttemptAt,
+    recognizabilityScore: row.recognizabilityScore ?? null,
+    keyFeaturesScore: row.keyFeaturesScore ?? null,
+    relevanceScore: row.relevanceScore ?? null,
+    completenessScore: row.completenessScore ?? null,
     totalScore: row.totalScore,
+    failureCategory: row.failureCategory ?? null,
+    isRetryable: row.isRetryable ?? null,
+    errorMessage: row.errorMessage ?? null,
   };
 }
 
@@ -121,12 +332,128 @@ function assertConsistentEvaluationConfig(
   }
 }
 
+function buildZeroScore(
+  submissionId: string,
+  guestId: string,
+): PlayerEvaluationScoreInput {
+  return {
+    submissionId,
+    guestId,
+    totalScore: 0,
+    breakdown: {
+      recognizabilityScore: 0,
+      keyFeaturesScore: 0,
+      relevanceScore: 0,
+      completenessScore: 0,
+    },
+  };
+}
+
+function snapshotToPersistedOutcome(
+  row: EvaluationRecordSnapshot,
+  guestId: string,
+): EvaluateSingleSubmissionOutcome {
+  if (row.status === 'SUCCEEDED' && row.totalScore !== null) {
+    const hasBreakdown =
+      row.recognizabilityScore !== null &&
+      row.keyFeaturesScore !== null &&
+      row.relevanceScore !== null &&
+      row.completenessScore !== null;
+    return {
+      status: 'SUCCEEDED',
+      submissionId: row.submissionId,
+      guestId,
+      alreadySucceeded: true,
+      score: playerEvaluationScoreInputSchema.parse({
+        submissionId: row.submissionId,
+        guestId,
+        totalScore: row.totalScore,
+        ...(hasBreakdown
+          ? {
+              breakdown: {
+                recognizabilityScore: row.recognizabilityScore!,
+                keyFeaturesScore: row.keyFeaturesScore!,
+                relevanceScore: row.relevanceScore!,
+                completenessScore: row.completenessScore!,
+              },
+            }
+          : {}),
+      }),
+    };
+  }
+
+  if (row.status === 'FAILED') {
+    return {
+      status: 'FAILED',
+      submissionId: row.submissionId,
+      guestId,
+      alreadyFailed: true,
+      failureCategory: (row.failureCategory as JudgeFailureCategory) ?? null,
+      isRetryable: row.isRetryable ?? false,
+      errorMessage: row.errorMessage ?? 'AI evaluation failed.',
+    };
+  }
+
+  if (row.status === 'PROCESSING') {
+    return {
+      status:
+        row.leaseExpiresAt === null
+          ? 'INCONSISTENT_STATE'
+          : 'SKIPPED_ACTIVE_LEASE',
+      submissionId: row.submissionId,
+      guestId,
+    };
+  }
+
+  return {
+    status: 'INCONSISTENT_STATE',
+    submissionId: row.submissionId,
+    guestId,
+  };
+}
+
+function classifyExecutionError(error: unknown): {
+  readonly failureCategory: JudgeFailureCategory | null;
+  readonly isRetryable: boolean;
+  readonly errorMessage: string;
+} {
+  if (error instanceof JudgeProviderError) {
+    return {
+      failureCategory: error.failureCategory,
+      isRetryable: isRetryableJudgeFailure(error.failureCategory),
+      errorMessage: error.message,
+    };
+  }
+
+  if (error instanceof AppError) {
+    return {
+      failureCategory: null,
+      isRetryable: false,
+      errorMessage: error.message,
+    };
+  }
+
+  return {
+    failureCategory: null,
+    isRetryable: false,
+    errorMessage: 'Unexpected internal evaluation error.',
+  };
+}
+
 /**
  * Coordinates durable per-submission evaluation lifecycle state in PostgreSQL.
- * M5.6C.2 provides idempotent Evaluation row creation and atomic lease claims
- * using short transactions without holding locks across external I/O.
+ * Uses short transactions for row creation, atomic lease claims, and fenced
+ * result persistence without holding DB transactions across external I/O.
  */
 export class EvaluationService {
+  private readonly defaultLimiter: EvaluationConcurrencyLimiter;
+
+  constructor(options?: { readonly maxConcurrentEvaluations?: number }) {
+    this.defaultLimiter = new EvaluationConcurrencyLimiter(
+      options?.maxConcurrentEvaluations ?? DEFAULT_MAX_CONCURRENT_EVALUATIONS,
+    );
+  }
+
   async ensureRoundEvaluations(
     params: EnsureRoundEvaluationsParams,
     deps: EvaluationServiceDeps = {},
@@ -143,141 +470,147 @@ export class EvaluationService {
 
     const prisma = deps.prisma ?? getPrismaClient();
 
-    return prisma.$transaction(async (tx) => {
-      const round = await tx.round.findUnique({
-        where: { id: params.roundId },
-        include: {
-          match: true,
-          submissions: {
+    return runDbOperation(
+      () =>
+        prisma.$transaction(async (tx) => {
+          const round = await tx.round.findUnique({
+            where: { id: params.roundId },
             include: {
-              evaluation: true,
+              match: true,
+              submissions: {
+                include: {
+                  evaluation: true,
+                },
+              },
             },
-          },
-        },
-      });
+          });
 
-      if (
-        !round ||
-        round.matchId !== params.matchId ||
-        round.match.roomId !== params.roomId
-      ) {
-        throw new AppError(
-          404,
-          'NOT_FOUND',
-          'Round not found for this room and match.',
-        );
-      }
+          if (
+            !round ||
+            round.matchId !== params.matchId ||
+            round.match.roomId !== params.roomId
+          ) {
+            throw new AppError(
+              404,
+              'NOT_FOUND',
+              'Round not found for this room and match.',
+            );
+          }
 
-      if (round.status !== 'ENDED') {
-        throw new AppError(
-          409,
-          'CONFLICT',
-          `Cannot initialize evaluations when round is in state ${round.status}.`,
-        );
-      }
+          if (round.status !== 'ENDED') {
+            throw new AppError(
+              409,
+              'CONFLICT',
+              `Cannot initialize evaluations when round is in state ${round.status}.`,
+            );
+          }
 
-      if (round.match.status !== 'EVALUATING') {
-        throw new AppError(
-          409,
-          'CONFLICT',
-          `Cannot initialize evaluations when match is in state ${round.match.status}.`,
-        );
-      }
+          if (round.match.status !== 'EVALUATING') {
+            throw new AppError(
+              409,
+              'CONFLICT',
+              `Cannot initialize evaluations when match is in state ${round.match.status}.`,
+            );
+          }
 
-      if (round.match.playerOneGuestId === round.match.playerTwoGuestId) {
-        throw new AppError(
-          409,
-          'CONFLICT',
-          'Match participants must be two distinct players.',
-        );
-      }
+          if (round.match.playerOneGuestId === round.match.playerTwoGuestId) {
+            throw new AppError(
+              409,
+              'CONFLICT',
+              'Match participants must be two distinct players.',
+            );
+          }
 
-      const p1Subs = round.submissions.filter(
-        (s) =>
-          s.roundId === round.id && s.guestId === round.match.playerOneGuestId,
-      );
-      const p2Subs = round.submissions.filter(
-        (s) =>
-          s.roundId === round.id && s.guestId === round.match.playerTwoGuestId,
-      );
-
-      if (
-        round.submissions.length !== 2 ||
-        p1Subs.length !== 1 ||
-        p2Subs.length !== 1
-      ) {
-        throw new AppError(
-          409,
-          'CONFLICT',
-          'Exactly one submission per match participant is required before evaluation.',
-        );
-      }
-
-      const p1Sub = p1Subs[0]!;
-      const p2Sub = p2Subs[0]!;
-
-      const missingSubmissionIds: string[] = [];
-      for (const sub of [p1Sub, p2Sub]) {
-        if (sub.evaluation) {
-          assertConsistentEvaluationConfig(
-            sub.evaluation,
-            modelId,
-            rubricVersion,
+          const p1Subs = round.submissions.filter(
+            (s) =>
+              s.roundId === round.id &&
+              s.guestId === round.match.playerOneGuestId,
           );
-        } else {
-          missingSubmissionIds.push(sub.id);
-        }
-      }
+          const p2Subs = round.submissions.filter(
+            (s) =>
+              s.roundId === round.id &&
+              s.guestId === round.match.playerTwoGuestId,
+          );
 
-      if (missingSubmissionIds.length > 0) {
-        await tx.evaluation.createMany({
-          data: missingSubmissionIds.map((submissionId) => ({
-            submissionId,
+          if (
+            round.submissions.length !== 2 ||
+            p1Subs.length !== 1 ||
+            p2Subs.length !== 1
+          ) {
+            throw new AppError(
+              409,
+              'CONFLICT',
+              'Exactly one submission per match participant is required before evaluation.',
+            );
+          }
+
+          const p1Sub = p1Subs[0]!;
+          const p2Sub = p2Subs[0]!;
+
+          const missingSubmissionIds: string[] = [];
+          for (const sub of [p1Sub, p2Sub]) {
+            if (sub.evaluation) {
+              assertConsistentEvaluationConfig(
+                sub.evaluation,
+                modelId,
+                rubricVersion,
+              );
+            } else {
+              missingSubmissionIds.push(sub.id);
+            }
+          }
+
+          if (missingSubmissionIds.length > 0) {
+            await tx.evaluation.createMany({
+              data: missingSubmissionIds.map((submissionId) => ({
+                submissionId,
+                modelId,
+                rubricVersion,
+                status: 'PENDING',
+                attempts: 0,
+              })),
+              skipDuplicates: true,
+            });
+          }
+
+          const persistedRows = await tx.evaluation.findMany({
+            where: {
+              submissionId: {
+                in: [p1Sub.id, p2Sub.id],
+              },
+            },
+          });
+
+          const bySubmissionId = new Map(
+            persistedRows.map((row) => [row.submissionId, row]),
+          );
+          const p1Eval = bySubmissionId.get(p1Sub.id);
+          const p2Eval = bySubmissionId.get(p2Sub.id);
+
+          if (!p1Eval || !p2Eval) {
+            throw new AppError(
+              500,
+              'INTERNAL_ERROR',
+              'Failed to initialize both round evaluation records.',
+            );
+          }
+
+          assertConsistentEvaluationConfig(p1Eval, modelId, rubricVersion);
+          assertConsistentEvaluationConfig(p2Eval, modelId, rubricVersion);
+
+          return {
+            roundId: round.id,
+            matchId: round.matchId,
             modelId,
             rubricVersion,
-            status: 'PENDING',
-            attempts: 0,
-          })),
-          skipDuplicates: true,
-        });
-      }
-
-      const persistedRows = await tx.evaluation.findMany({
-        where: {
-          submissionId: {
-            in: [p1Sub.id, p2Sub.id],
-          },
-        },
-      });
-
-      const bySubmissionId = new Map(
-        persistedRows.map((row) => [row.submissionId, row]),
-      );
-      const p1Eval = bySubmissionId.get(p1Sub.id);
-      const p2Eval = bySubmissionId.get(p2Sub.id);
-
-      if (!p1Eval || !p2Eval) {
-        throw new AppError(
-          500,
-          'INTERNAL_ERROR',
-          'Failed to initialize both round evaluation records.',
-        );
-      }
-
-      assertConsistentEvaluationConfig(p1Eval, modelId, rubricVersion);
-      assertConsistentEvaluationConfig(p2Eval, modelId, rubricVersion);
-
-      return {
-        roundId: round.id,
-        matchId: round.matchId,
-        modelId,
-        rubricVersion,
-        evaluations: [
-          toEvaluationSnapshot(p1Eval),
-          toEvaluationSnapshot(p2Eval),
-        ],
-      };
-    });
+            evaluations: [
+              toEvaluationSnapshot(p1Eval),
+              toEvaluationSnapshot(p2Eval),
+            ],
+          };
+        }),
+      'Failed to initialize round evaluation records.',
+    );
   }
 
   async claimEvaluationAttempt(
@@ -312,63 +645,486 @@ export class EvaluationService {
     const attemptToken = params.attemptToken?.trim() || randomUUID();
     const leaseExpiresAt = new Date(now.getTime() + leaseDurationMs);
 
-    return prisma.$transaction(async (tx) => {
-      const updated = await tx.evaluation.updateMany({
-        where: {
-          submissionId,
-          OR: [
-            { status: 'PENDING' },
-            {
-              status: 'PROCESSING',
-              leaseExpiresAt: { lte: now },
+    return runDbOperation(
+      () =>
+        prisma.$transaction(async (tx) => {
+          const updated = await tx.evaluation.updateMany({
+            where: {
+              submissionId,
+              OR: [
+                { status: 'PENDING' },
+                {
+                  status: 'PROCESSING',
+                  leaseExpiresAt: { lte: now },
+                },
+              ],
             },
-          ],
-        },
-        data: {
-          status: 'PROCESSING',
-          attempts: { increment: 1 },
-          attemptToken,
-          processingStartedAt: now,
-          leaseExpiresAt,
-          lastAttemptAt: now,
-        },
-      });
+            data: {
+              status: 'PROCESSING',
+              attempts: { increment: 1 },
+              attemptToken,
+              processingStartedAt: now,
+              leaseExpiresAt,
+              lastAttemptAt: now,
+            },
+          });
 
-      const current = await tx.evaluation.findUnique({
-        where: { submissionId },
-      });
+          const current = await tx.evaluation.findUnique({
+            where: { submissionId },
+          });
 
-      if (updated.count === 1 && current) {
+          if (updated.count === 1 && current) {
+            return {
+              claimed: true,
+              attemptToken,
+              attempts: current.attempts,
+              processingStartedAt: now,
+              leaseExpiresAt,
+            };
+          }
+
+          if (!current) {
+            return { claimed: false, reason: 'NOT_FOUND' };
+          }
+
+          if (current.status === 'SUCCEEDED') {
+            return { claimed: false, reason: 'ALREADY_SUCCEEDED' };
+          }
+
+          if (current.status === 'FAILED') {
+            return { claimed: false, reason: 'ALREADY_FAILED' };
+          }
+
+          if (current.status === 'PROCESSING') {
+            if (current.leaseExpiresAt === null) {
+              return { claimed: false, reason: 'INCONSISTENT_STATE' };
+            }
+            return { claimed: false, reason: 'ACTIVE_LEASE' };
+          }
+
+          return { claimed: false, reason: 'INCONSISTENT_STATE' };
+        }),
+      'Failed to claim evaluation attempt.',
+    );
+  }
+
+  private async readPersistedOutcome(
+    prisma: EvaluationPrismaClient,
+    submissionId: string,
+    guestId: string,
+  ): Promise<EvaluateSingleSubmissionOutcome> {
+    const row = await runDbOperation(
+      () =>
+        prisma.evaluation.findUnique({
+          where: { submissionId },
+        }),
+      'Failed to read persisted evaluation state.',
+    );
+
+    if (!row) {
+      return { status: 'NOT_FOUND', submissionId, guestId };
+    }
+    return snapshotToPersistedOutcome(toEvaluationSnapshot(row), guestId);
+  }
+
+  private async persistBlankSubmission(
+    prisma: EvaluationPrismaClient,
+    submissionId: string,
+    guestId: string,
+    now: Date,
+  ): Promise<EvaluateSingleSubmissionOutcome> {
+    const updated = await runDbOperation(
+      () =>
+        prisma.evaluation.updateMany({
+          where: {
+            submissionId,
+            status: 'PENDING',
+          },
+          data: {
+            status: 'SUCCEEDED',
+            recognizabilityScore: 0,
+            keyFeaturesScore: 0,
+            relevanceScore: 0,
+            completenessScore: 0,
+            totalScore: 0,
+            attemptToken: null,
+            leaseExpiresAt: null,
+            failureCategory: null,
+            isRetryable: null,
+            errorMessage: null,
+            evaluatedAt: now,
+          },
+        }),
+      'Failed to persist blank submission evaluation.',
+    );
+
+    if (updated.count === 1) {
+      return {
+        status: 'SUCCEEDED',
+        submissionId,
+        guestId,
+        alreadySucceeded: false,
+        score: buildZeroScore(submissionId, guestId),
+      };
+    }
+
+    return this.readPersistedOutcome(prisma, submissionId, guestId);
+  }
+
+  async evaluateSubmissionAttempt(
+    request: JudgeSubmissionRequest,
+    deps: EvaluationExecutionDeps,
+  ): Promise<EvaluateSingleSubmissionOutcome> {
+    const prisma = deps.prisma ?? getPrismaClient();
+    const now = deps.now ? deps.now() : new Date();
+    const { submission } = request;
+    const pinnedModelId = request.modelId.trim();
+    const pinnedRubricVersion = request.rubricVersion.trim();
+
+    if (
+      deps.drawingJudge.modelId !== undefined &&
+      deps.drawingJudge.modelId.trim() !== pinnedModelId
+    ) {
+      throw new AppError(
+        409,
+        'CONFLICT',
+        'Configured judge modelId does not match pinned evaluation modelId.',
+      );
+    }
+    if (
+      deps.drawingJudge.rubricVersion !== undefined &&
+      deps.drawingJudge.rubricVersion.trim() !== pinnedRubricVersion
+    ) {
+      throw new AppError(
+        409,
+        'CONFLICT',
+        'Configured judge rubricVersion does not match pinned evaluation rubricVersion.',
+      );
+    }
+
+    if (submission.isBlank) {
+      return this.persistBlankSubmission(
+        prisma,
+        submission.submissionId,
+        submission.guestId,
+        now,
+      );
+    }
+
+    const limiter = deps.concurrencyLimiter ?? this.defaultLimiter;
+
+    type ExecutionStepResult =
+      | {
+          readonly kind: 'unclaimed';
+          readonly outcome: EvaluateSingleSubmissionOutcome;
+        }
+      | {
+          readonly kind: 'succeeded';
+          readonly attemptToken: string;
+          readonly score: PlayerEvaluationScoreInput;
+        }
+      | {
+          readonly kind: 'failed';
+          readonly attemptToken: string;
+          readonly failureCategory: JudgeFailureCategory | null;
+          readonly isRetryable: boolean;
+          readonly errorMessage: string;
+        };
+
+    const executionResult: ExecutionStepResult = await (async () => {
+      const release = await limiter.acquire();
+      try {
+        const claim = await this.claimEvaluationAttempt(
+          {
+            submissionId: submission.submissionId,
+            leaseDurationMs: deps.leaseDurationMs,
+          },
+          { prisma, now: deps.now },
+        );
+
+        if (!claim.claimed) {
+          if (claim.reason === 'ACTIVE_LEASE') {
+            return {
+              kind: 'unclaimed',
+              outcome: {
+                status: 'SKIPPED_ACTIVE_LEASE',
+                submissionId: submission.submissionId,
+                guestId: submission.guestId,
+              },
+            };
+          }
+          if (claim.reason === 'NOT_FOUND') {
+            return {
+              kind: 'unclaimed',
+              outcome: {
+                status: 'NOT_FOUND',
+                submissionId: submission.submissionId,
+                guestId: submission.guestId,
+              },
+            };
+          }
+          if (claim.reason === 'INCONSISTENT_STATE') {
+            return {
+              kind: 'unclaimed',
+              outcome: {
+                status: 'INCONSISTENT_STATE',
+                submissionId: submission.submissionId,
+                guestId: submission.guestId,
+              },
+            };
+          }
+
+          const persisted = await this.readPersistedOutcome(
+            prisma,
+            submission.submissionId,
+            submission.guestId,
+          );
+          return { kind: 'unclaimed', outcome: persisted };
+        }
+
+        // External judge execution (outside any DB transaction or room lock)
+        try {
+          const judgeResult = await deps.drawingJudge.evaluateSubmission({
+            ...request,
+            modelId: pinnedModelId,
+            rubricVersion: pinnedRubricVersion,
+          });
+
+          if (
+            judgeResult.modelId !== pinnedModelId ||
+            judgeResult.rubricVersion !== pinnedRubricVersion ||
+            judgeResult.score.submissionId !== submission.submissionId ||
+            judgeResult.score.guestId !== submission.guestId
+          ) {
+            return {
+              kind: 'failed',
+              attemptToken: claim.attemptToken,
+              failureCategory: 'INVALID_RESPONSE',
+              isRetryable: false,
+              errorMessage:
+                'AI judging provider returned mismatched evaluation metadata.',
+            };
+          }
+
+          const parsedScore = playerEvaluationScoreInputSchema.safeParse(
+            judgeResult.score,
+          );
+          if (!parsedScore.success) {
+            return {
+              kind: 'failed',
+              attemptToken: claim.attemptToken,
+              failureCategory: 'INVALID_RESPONSE',
+              isRetryable: false,
+              errorMessage:
+                'AI judging provider returned an invalid evaluation score payload.',
+            };
+          }
+
+          return {
+            kind: 'succeeded',
+            attemptToken: claim.attemptToken,
+            score: parsedScore.data,
+          };
+        } catch (execError) {
+          const classified = classifyExecutionError(execError);
+          return {
+            kind: 'failed',
+            attemptToken: claim.attemptToken,
+            ...classified,
+          };
+        }
+      } finally {
+        release();
+      }
+    })();
+
+    if (executionResult.kind === 'unclaimed') {
+      return executionResult.outcome;
+    }
+
+    const persistNow = deps.now ? deps.now() : new Date();
+
+    if (executionResult.kind === 'succeeded') {
+      const { score, attemptToken } = executionResult;
+      const updated = await runDbOperation(
+        () =>
+          prisma.evaluation.updateMany({
+            where: {
+              submissionId: submission.submissionId,
+              status: 'PROCESSING',
+              attemptToken,
+            },
+            data: {
+              status: 'SUCCEEDED',
+              recognizabilityScore:
+                score.breakdown?.recognizabilityScore ?? null,
+              keyFeaturesScore: score.breakdown?.keyFeaturesScore ?? null,
+              relevanceScore: score.breakdown?.relevanceScore ?? null,
+              completenessScore: score.breakdown?.completenessScore ?? null,
+              totalScore: score.totalScore,
+              attemptToken: null,
+              leaseExpiresAt: null,
+              failureCategory: null,
+              isRetryable: null,
+              errorMessage: null,
+              evaluatedAt: persistNow,
+            },
+          }),
+        'Failed to persist evaluation result.',
+      );
+
+      if (updated.count === 0) {
         return {
-          claimed: true,
-          attemptToken,
-          attempts: current.attempts,
-          processingStartedAt: now,
-          leaseExpiresAt,
+          status: 'STALE_ATTEMPT_FENCED',
+          submissionId: submission.submissionId,
+          guestId: submission.guestId,
         };
       }
 
-      if (!current) {
-        return { claimed: false, reason: 'NOT_FOUND' };
+      return {
+        status: 'SUCCEEDED',
+        submissionId: submission.submissionId,
+        guestId: submission.guestId,
+        alreadySucceeded: false,
+        score,
+      };
+    }
+
+    const { attemptToken, failureCategory, isRetryable, errorMessage } =
+      executionResult;
+    const updated = await runDbOperation(
+      () =>
+        prisma.evaluation.updateMany({
+          where: {
+            submissionId: submission.submissionId,
+            status: 'PROCESSING',
+            attemptToken,
+          },
+          data: {
+            status: 'FAILED',
+            attemptToken: null,
+            leaseExpiresAt: null,
+            failureCategory,
+            isRetryable,
+            errorMessage,
+          },
+        }),
+      'Failed to persist evaluation failure.',
+    );
+
+    if (updated.count === 0) {
+      return {
+        status: 'STALE_ATTEMPT_FENCED',
+        submissionId: submission.submissionId,
+        guestId: submission.guestId,
+      };
+    }
+
+    return {
+      status: 'FAILED',
+      submissionId: submission.submissionId,
+      guestId: submission.guestId,
+      alreadyFailed: false,
+      failureCategory,
+      isRetryable,
+      errorMessage,
+    };
+  }
+
+  async evaluateRoundSubmissions(
+    request: JudgeEvaluationRequest,
+    deps: EvaluationExecutionDeps,
+  ): Promise<EvaluateRoundSubmissionsOutcome> {
+    const modelId = deps.drawingJudge.modelId?.trim();
+    const rubricVersion = deps.drawingJudge.rubricVersion?.trim();
+    if (!modelId || !rubricVersion) {
+      throw new AppError(
+        500,
+        'INTERNAL_ERROR',
+        'Configured DrawingJudge must expose modelId and rubricVersion.',
+      );
+    }
+
+    const ensured = await this.ensureRoundEvaluations(
+      {
+        roomId: request.roomId,
+        matchId: request.matchId,
+        roundId: request.roundId,
+        modelId,
+        rubricVersion,
+      },
+      { prisma: deps.prisma, now: deps.now },
+    );
+
+    const evalBySubmissionId = new Map(
+      ensured.evaluations.map((e) => [e.submissionId, e]),
+    );
+
+    const executeOne = async (
+      submission: JudgeEvaluationRequest['submissions'][number],
+    ): Promise<EvaluateSingleSubmissionOutcome> => {
+      const existing = evalBySubmissionId.get(submission.submissionId);
+      if (
+        existing &&
+        (existing.status === 'SUCCEEDED' || existing.status === 'FAILED')
+      ) {
+        return snapshotToPersistedOutcome(existing, submission.guestId);
       }
 
-      if (current.status === 'SUCCEEDED') {
-        return { claimed: false, reason: 'ALREADY_SUCCEEDED' };
-      }
+      return this.evaluateSubmissionAttempt(
+        {
+          roomId: request.roomId,
+          matchId: request.matchId,
+          roundId: request.roundId,
+          targetWord: request.targetWord,
+          difficulty: request.difficulty,
+          modelId,
+          rubricVersion,
+          submission,
+        },
+        deps,
+      );
+    };
 
-      if (current.status === 'FAILED') {
-        return { claimed: false, reason: 'ALREADY_FAILED' };
-      }
+    const [firstSub, secondSub] = request.submissions;
+    const settled = await Promise.allSettled([
+      executeOne(firstSub),
+      executeOne(secondSub),
+    ]);
 
-      if (current.status === 'PROCESSING') {
-        if (current.leaseExpiresAt === null) {
-          return { claimed: false, reason: 'INCONSISTENT_STATE' };
-        }
-        return { claimed: false, reason: 'ACTIVE_LEASE' };
+    const mapSettled = (
+      res: PromiseSettledResult<EvaluateSingleSubmissionOutcome>,
+      submission: JudgeEvaluationRequest['submissions'][number],
+    ): RoundSubmissionOutcome => {
+      if (res.status === 'fulfilled') {
+        return res.value;
       }
+      if (res.reason instanceof EvaluationPersistenceError) {
+        return {
+          status: 'PERSISTENCE_ERROR',
+          submissionId: submission.submissionId,
+          guestId: submission.guestId,
+          errorMessage: res.reason.message,
+        };
+      }
+      return {
+        status: 'INTERNAL_ERROR',
+        submissionId: submission.submissionId,
+        guestId: submission.guestId,
+        errorMessage: 'Unexpected internal evaluation error.',
+      };
+    };
 
-      return { claimed: false, reason: 'INCONSISTENT_STATE' };
-    });
+    return {
+      roundId: request.roundId,
+      matchId: request.matchId,
+      modelId,
+      rubricVersion,
+      results: [
+        mapSettled(settled[0], firstSub),
+        mapSettled(settled[1], secondSub),
+      ],
+    };
   }
 }
 

@@ -22,6 +22,26 @@ export type JudgeFailureCategory =
   | 'NETWORK_FAILURE'
   | 'TIMEOUT';
 
+const RETRYABLE_JUDGE_FAILURE_CATEGORIES: ReadonlySet<JudgeFailureCategory> =
+  new Set([
+    'TIMEOUT',
+    'NETWORK_FAILURE',
+    'RATE_LIMITED',
+    'PROVIDER_UNAVAILABLE',
+    'INCOMPLETE_RESPONSE',
+    'PARSE_FAILURE',
+  ]);
+
+/**
+ * Returns whether a classified provider failure is eligible for bounded
+ * automatic retry in M5.6D.
+ */
+export function isRetryableJudgeFailure(
+  category: JudgeFailureCategory,
+): boolean {
+  return RETRYABLE_JUDGE_FAILURE_CATEGORIES.has(category);
+}
+
 /**
  * Classified AI-judge error extending `AppError` so Express handlers and match
  * callers receive sanitized errors with a stable internal `failureCategory`.

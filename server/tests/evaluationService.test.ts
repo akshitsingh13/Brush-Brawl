@@ -1,9 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
-import { EvaluationService } from '../dist/modules/ai-judge/evaluation.service.js';
-import { EVALUATION_LEASE_DURATION_MS } from '../dist/modules/ai-judge/judge.contract.js';
+import {
+  EvaluationConcurrencyLimiter,
+  EvaluationPersistenceError,
+  EvaluationService,
+} from '../dist/modules/ai-judge/evaluation.service.js';
+import {
+  EVALUATION_LEASE_DURATION_MS,
+  type DrawingJudge,
+} from '../dist/modules/ai-judge/judge.contract.js';
+import { JudgeProviderError } from '../dist/modules/ai-judge/judge.schema.js';
+import { AppError } from '../dist/middleware/errorHandler.js';
 
 /**
- * Unit & shared-state concurrency tests for M5.6C.2 EvaluationService.
+ * Unit & shared-state concurrency tests for M5.6C.2 & M5.6C.3 EvaluationService.
  * Note: actual PostgreSQL row-lock concurrent-claim verification remains for M5.6E.
  */
 
@@ -18,7 +27,15 @@ interface EvalRow {
   processingStartedAt: Date | null;
   leaseExpiresAt: Date | null;
   lastAttemptAt: Date | null;
+  recognizabilityScore?: number | null;
+  keyFeaturesScore?: number | null;
+  relevanceScore?: number | null;
+  completenessScore?: number | null;
   totalScore: number | null;
+  failureCategory?: string | null;
+  isRetryable?: boolean | null;
+  errorMessage?: string | null;
+  evaluatedAt?: Date | null;
 }
 
 interface SubRow {
@@ -132,22 +149,27 @@ function createSharedPrismaHarness() {
         }: {
           where: {
             submissionId: string;
+            status?: 'PENDING' | 'PROCESSING' | 'SUCCEEDED' | 'FAILED';
+            attemptToken?: string;
             OR?: Array<
               | { status: 'PENDING' }
               | { status: 'PROCESSING'; leaseExpiresAt: { lte: Date } }
             >;
           };
-          data: {
-            status: 'PROCESSING';
-            attempts: { increment: number };
-            attemptToken: string;
-            processingStartedAt: Date;
-            leaseExpiresAt: Date;
-            lastAttemptAt: Date;
-          };
+          data: Record<string, unknown>;
         }) => {
           const row = evaluations.get(where.submissionId);
           if (!row) return { count: 0 };
+
+          if (where.status !== undefined && row.status !== where.status) {
+            return { count: 0 };
+          }
+          if (
+            where.attemptToken !== undefined &&
+            row.attemptToken !== where.attemptToken
+          ) {
+            return { count: 0 };
+          }
 
           const matchesOr =
             !where.OR ||
@@ -170,12 +192,18 @@ function createSharedPrismaHarness() {
             return { count: 0 };
           }
 
-          row.status = data.status;
-          row.attempts += data.attempts.increment;
-          row.attemptToken = data.attemptToken;
-          row.processingStartedAt = data.processingStartedAt;
-          row.leaseExpiresAt = data.leaseExpiresAt;
-          row.lastAttemptAt = data.lastAttemptAt;
+          for (const [key, val] of Object.entries(data)) {
+            if (
+              key === 'attempts' &&
+              val &&
+              typeof val === 'object' &&
+              'increment' in val
+            ) {
+              row.attempts += (val as { increment: number }).increment;
+            } else {
+              (row as unknown as Record<string, unknown>)[key] = val;
+            }
+          }
           return { count: 1 };
         },
       ),
@@ -562,5 +590,1030 @@ describe('M5.6C.2 EvaluationService — Row Creation & Atomic Claims', () => {
         { prisma: harness.prisma as never },
       ),
     ).rejects.toMatchObject({ statusCode: 400, code: 'VALIDATION_ERROR' });
+  });
+});
+
+describe('M5.6C.3 EvaluationService — Execution & Fenced Persistence', () => {
+  const MODEL_ID = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
+  const RUBRIC_VERSION = 'v1';
+
+  function makeJudge(
+    evaluateSubmissionImpl: DrawingJudge['evaluateSubmission'],
+  ): DrawingJudge {
+    return {
+      modelId: MODEL_ID,
+      rubricVersion: RUBRIC_VERSION,
+      evaluateSubmission: evaluateSubmissionImpl,
+      evaluateRound: vi.fn(),
+    };
+  }
+
+  it('shares one semaphore across concurrent rounds and acquires it before claimEvaluationAttempt()', async () => {
+    const harness = createSharedPrismaHarness();
+    harness.seedEndedEvaluatingRound();
+    // Seed a second round on match_2
+    const origFindUnique = harness.prisma.round.findUnique;
+    harness.prisma.round.findUnique = vi.fn(
+      async ({ where }: { where: { id: string } }) => {
+        if (where.id === 'round_2') {
+          return {
+            id: 'round_2',
+            matchId: 'match_2',
+            status: 'ENDED',
+            match: {
+              id: 'match_2',
+              roomId: 'room_2',
+              status: 'EVALUATING',
+              playerOneGuestId: 'guest_3',
+              playerTwoGuestId: 'guest_4',
+            },
+            submissions: [
+              {
+                id: 'sub_3',
+                roundId: 'round_2',
+                guestId: 'guest_3',
+                evaluation: harness.evaluations.get('sub_3') ?? null,
+              },
+              {
+                id: 'sub_4',
+                roundId: 'round_2',
+                guestId: 'guest_4',
+                evaluation: harness.evaluations.get('sub_4') ?? null,
+              },
+            ],
+          };
+        }
+        return origFindUnique({ where });
+      },
+    );
+
+    const service = new EvaluationService({ maxConcurrentEvaluations: 1 });
+    let activeNow = 0;
+    let maxObserved = 0;
+    let clock = 1_000_000;
+    const claimOrder: string[] = [];
+    const origClaim = service.claimEvaluationAttempt.bind(service);
+    vi.spyOn(service, 'claimEvaluationAttempt').mockImplementation(
+      async (params, deps) => {
+        claimOrder.push(`claim:${params.submissionId}`);
+        return origClaim(params, deps);
+      },
+    );
+
+    const judge = makeJudge(async (req) => {
+      activeNow += 1;
+      maxObserved = Math.max(maxObserved, activeNow);
+      claimOrder.push(`judge:${req.submission.submissionId}`);
+      await new Promise((r) => setTimeout(r, 15));
+      clock += 100;
+      activeNow -= 1;
+      return {
+        modelId: MODEL_ID,
+        rubricVersion: RUBRIC_VERSION,
+        score: {
+          submissionId: req.submission.submissionId,
+          guestId: req.submission.guestId,
+          totalScore: 80,
+          breakdown: {
+            recognizabilityScore: 32,
+            keyFeaturesScore: 24,
+            relevanceScore: 12,
+            completenessScore: 12,
+          },
+        },
+      };
+    });
+
+    const [r1, r2] = await Promise.all([
+      service.evaluateRoundSubmissions(
+        {
+          roomId: 'room_1',
+          matchId: 'match_1',
+          roundId: 'round_1',
+          targetWord: 'cat',
+          difficulty: 'easy',
+          submissions: [
+            {
+              submissionId: 'sub_1',
+              guestId: 'guest_1',
+              isBlank: false,
+              imagePath: 'p1',
+            },
+            {
+              submissionId: 'sub_2',
+              guestId: 'guest_2',
+              isBlank: false,
+              imagePath: 'p2',
+            },
+          ],
+        },
+        {
+          prisma: harness.prisma as never,
+          drawingJudge: judge,
+          now: () => new Date(clock),
+        },
+      ),
+      service.evaluateRoundSubmissions(
+        {
+          roomId: 'room_2',
+          matchId: 'match_2',
+          roundId: 'round_2',
+          targetWord: 'dog',
+          difficulty: 'easy',
+          submissions: [
+            {
+              submissionId: 'sub_3',
+              guestId: 'guest_3',
+              isBlank: false,
+              imagePath: 'p3',
+            },
+            {
+              submissionId: 'sub_4',
+              guestId: 'guest_4',
+              isBlank: false,
+              imagePath: 'p4',
+            },
+          ],
+        },
+        {
+          prisma: harness.prisma as never,
+          drawingJudge: judge,
+          now: () => new Date(clock),
+        },
+      ),
+    ]);
+
+    expect(maxObserved).toBe(1);
+    // Semaphore acquired before claim: each claim is immediately followed by its judge call
+    expect(claimOrder[0]).toMatch(/^claim:/);
+    expect(claimOrder[1]).toBe(claimOrder[0]!.replace('claim:', 'judge:'));
+    expect(r1.results[0].status).toBe('SUCCEEDED');
+    expect(r1.results[1].status).toBe('SUCCEEDED');
+    expect(r2.results[0].status).toBe('SUCCEEDED');
+    expect(r2.results[1].status).toBe('SUCCEEDED');
+  });
+
+  it('releases semaphore on every non-claimed outcome and skips provider for ALREADY_SUCCEEDED and ALREADY_FAILED', async () => {
+    const harness = createSharedPrismaHarness();
+    const service = new EvaluationService({ maxConcurrentEvaluations: 1 });
+    const evalSpy = vi.fn();
+    const judge = makeJudge(evalSpy);
+
+    harness.evaluations.set('sub_ok', {
+      id: 'e_ok',
+      submissionId: 'sub_ok',
+      modelId: MODEL_ID,
+      rubricVersion: RUBRIC_VERSION,
+      status: 'SUCCEEDED',
+      attempts: 1,
+      attemptToken: null,
+      processingStartedAt: null,
+      leaseExpiresAt: null,
+      lastAttemptAt: null,
+      totalScore: 77,
+    });
+    harness.evaluations.set('sub_fail', {
+      id: 'e_fail',
+      submissionId: 'sub_fail',
+      modelId: MODEL_ID,
+      rubricVersion: RUBRIC_VERSION,
+      status: 'FAILED',
+      attempts: 1,
+      attemptToken: null,
+      processingStartedAt: null,
+      leaseExpiresAt: null,
+      lastAttemptAt: null,
+      totalScore: null,
+      failureCategory: 'RATE_LIMITED',
+      isRetryable: true,
+      errorMessage: 'Rate limited.',
+    });
+    harness.evaluations.set('sub_active', {
+      id: 'e_active',
+      submissionId: 'sub_active',
+      modelId: MODEL_ID,
+      rubricVersion: RUBRIC_VERSION,
+      status: 'PROCESSING',
+      attempts: 1,
+      attemptToken: 'tok_active',
+      processingStartedAt: new Date('2026-12-17T01:00:00.000Z'),
+      leaseExpiresAt: new Date('2026-12-17T01:05:00.000Z'),
+      lastAttemptAt: new Date('2026-12-17T01:00:00.000Z'),
+      totalScore: null,
+    });
+
+    const baseReq = {
+      roomId: 'room_1',
+      matchId: 'match_1',
+      roundId: 'round_1',
+      targetWord: 'cat',
+      difficulty: 'easy' as const,
+      modelId: MODEL_ID,
+      rubricVersion: RUBRIC_VERSION,
+    };
+    const deps = {
+      prisma: harness.prisma as never,
+      drawingJudge: judge,
+      now: () => new Date('2026-12-17T01:01:00.000Z'),
+    };
+
+    const okOut = await service.evaluateSubmissionAttempt(
+      {
+        ...baseReq,
+        submission: {
+          submissionId: 'sub_ok',
+          guestId: 'g1',
+          isBlank: false,
+          imagePath: 'p1',
+        },
+      },
+      deps,
+    );
+    expect(okOut).toMatchObject({
+      status: 'SUCCEEDED',
+      alreadySucceeded: true,
+      score: { totalScore: 77 },
+    });
+
+    const failOut = await service.evaluateSubmissionAttempt(
+      {
+        ...baseReq,
+        submission: {
+          submissionId: 'sub_fail',
+          guestId: 'g2',
+          isBlank: false,
+          imagePath: 'p2',
+        },
+      },
+      deps,
+    );
+    expect(failOut).toMatchObject({
+      status: 'FAILED',
+      alreadyFailed: true,
+      failureCategory: 'RATE_LIMITED',
+      isRetryable: true,
+    });
+
+    const activeOut = await service.evaluateSubmissionAttempt(
+      {
+        ...baseReq,
+        submission: {
+          submissionId: 'sub_active',
+          guestId: 'g3',
+          isBlank: false,
+          imagePath: 'p3',
+        },
+      },
+      deps,
+    );
+    expect(activeOut).toEqual({
+      status: 'SKIPPED_ACTIVE_LEASE',
+      submissionId: 'sub_active',
+      guestId: 'g3',
+    });
+
+    const missingOut = await service.evaluateSubmissionAttempt(
+      {
+        ...baseReq,
+        submission: {
+          submissionId: 'sub_missing',
+          guestId: 'g4',
+          isBlank: false,
+          imagePath: 'p4',
+        },
+      },
+      deps,
+    );
+    expect(missingOut).toEqual({
+      status: 'NOT_FOUND',
+      submissionId: 'sub_missing',
+      guestId: 'g4',
+    });
+
+    expect(evalSpy).not.toHaveBeenCalled();
+  });
+
+  it('persists blank submissions conditionally (status=PENDING) without calling judge and never overwrites PROCESSING', async () => {
+    const harness = createSharedPrismaHarness();
+    harness.seedEndedEvaluatingRound();
+    const service = new EvaluationService();
+    const evalSpy = vi.fn();
+    const judge = makeJudge(evalSpy);
+
+    await service.ensureRoundEvaluations(
+      {
+        roomId: 'room_1',
+        matchId: 'match_1',
+        roundId: 'round_1',
+        modelId: MODEL_ID,
+        rubricVersion: RUBRIC_VERSION,
+      },
+      { prisma: harness.prisma as never },
+    );
+
+    const blankRes = await service.evaluateSubmissionAttempt(
+      {
+        roomId: 'room_1',
+        matchId: 'match_1',
+        roundId: 'round_1',
+        targetWord: 'cat',
+        difficulty: 'easy',
+        modelId: MODEL_ID,
+        rubricVersion: RUBRIC_VERSION,
+        submission: {
+          submissionId: 'sub_1',
+          guestId: 'guest_1',
+          isBlank: true,
+          imagePath: null,
+        },
+      },
+      { prisma: harness.prisma as never, drawingJudge: judge },
+    );
+    expect(blankRes).toMatchObject({
+      status: 'SUCCEEDED',
+      alreadySucceeded: false,
+      score: { totalScore: 0 },
+    });
+    expect(evalSpy).not.toHaveBeenCalled();
+
+    // If sub_2 is already PROCESSING, blank conditional update must NOT overwrite it
+    harness.evaluations.get('sub_2')!.status = 'PROCESSING';
+    harness.evaluations.get('sub_2')!.leaseExpiresAt = new Date(
+      Date.now() + 30_000,
+    );
+    const blankOnProcessing = await service.evaluateSubmissionAttempt(
+      {
+        roomId: 'room_1',
+        matchId: 'match_1',
+        roundId: 'round_1',
+        targetWord: 'cat',
+        difficulty: 'easy',
+        modelId: MODEL_ID,
+        rubricVersion: RUBRIC_VERSION,
+        submission: {
+          submissionId: 'sub_2',
+          guestId: 'guest_2',
+          isBlank: true,
+          imagePath: null,
+        },
+      },
+      { prisma: harness.prisma as never, drawingJudge: judge },
+    );
+    expect(blankOnProcessing).toEqual({
+      status: 'SKIPPED_ACTIVE_LEASE',
+      submissionId: 'sub_2',
+      guestId: 'guest_2',
+    });
+    expect(harness.evaluations.get('sub_2')!.status).toBe('PROCESSING');
+  });
+
+  it('fences stale worker attemptToken when lease is reclaimed mid-flight', async () => {
+    const harness = createSharedPrismaHarness();
+    harness.seedEndedEvaluatingRound();
+    const service = new EvaluationService();
+
+    await service.ensureRoundEvaluations(
+      {
+        roomId: 'room_1',
+        matchId: 'match_1',
+        roundId: 'round_1',
+        modelId: MODEL_ID,
+        rubricVersion: RUBRIC_VERSION,
+      },
+      { prisma: harness.prisma as never },
+    );
+
+    let clock = new Date('2026-12-17T01:00:00.000Z');
+    let releaseWorkerA!: () => void;
+    const workerAGate = new Promise<void>((resolve) => {
+      releaseWorkerA = resolve;
+    });
+
+    const slowJudge = makeJudge(async (req) => {
+      await workerAGate;
+      return {
+        modelId: MODEL_ID,
+        rubricVersion: RUBRIC_VERSION,
+        score: {
+          submissionId: req.submission.submissionId,
+          guestId: req.submission.guestId,
+          totalScore: 10,
+        },
+      };
+    });
+
+    const workerAPromise = service.evaluateSubmissionAttempt(
+      {
+        roomId: 'room_1',
+        matchId: 'match_1',
+        roundId: 'round_1',
+        targetWord: 'cat',
+        difficulty: 'easy',
+        modelId: MODEL_ID,
+        rubricVersion: RUBRIC_VERSION,
+        submission: {
+          submissionId: 'sub_1',
+          guestId: 'guest_1',
+          isBlank: false,
+          imagePath: 'p1',
+        },
+      },
+      {
+        prisma: harness.prisma as never,
+        drawingJudge: slowJudge,
+        leaseDurationMs: 5_000,
+        now: () => clock,
+      },
+    );
+
+    // Wait for worker A to claim and enter judge
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Advance clock past lease expiry and have worker B reclaim & succeed
+    clock = new Date('2026-12-17T01:00:10.000Z');
+    const fastJudge = makeJudge(async (req) => ({
+      modelId: MODEL_ID,
+      rubricVersion: RUBRIC_VERSION,
+      score: {
+        submissionId: req.submission.submissionId,
+        guestId: req.submission.guestId,
+        totalScore: 92,
+      },
+    }));
+
+    const workerBResult = await service.evaluateSubmissionAttempt(
+      {
+        roomId: 'room_1',
+        matchId: 'match_1',
+        roundId: 'round_1',
+        targetWord: 'cat',
+        difficulty: 'easy',
+        modelId: MODEL_ID,
+        rubricVersion: RUBRIC_VERSION,
+        submission: {
+          submissionId: 'sub_1',
+          guestId: 'guest_1',
+          isBlank: false,
+          imagePath: 'p1',
+        },
+      },
+      {
+        prisma: harness.prisma as never,
+        drawingJudge: fastJudge,
+        leaseDurationMs: 5_000,
+        now: () => clock,
+      },
+    );
+    expect(workerBResult).toMatchObject({
+      status: 'SUCCEEDED',
+      score: { totalScore: 92 },
+    });
+
+    // Now worker A finishes late -> must be fenced and NOT overwrite 92 with 10
+    releaseWorkerA();
+    const workerAResult = await workerAPromise;
+    expect(workerAResult).toEqual({
+      status: 'STALE_ATTEMPT_FENCED',
+      submissionId: 'sub_1',
+      guestId: 'guest_1',
+    });
+    expect(harness.evaluations.get('sub_1')!.totalScore).toBe(92);
+    expect(harness.evaluations.get('sub_1')!.status).toBe('SUCCEEDED');
+  });
+
+  it('classifies provider, invalid-output, AppError, and partial round failures without discarding the other player', async () => {
+    const harness = createSharedPrismaHarness();
+    harness.seedEndedEvaluatingRound();
+    const service = new EvaluationService();
+
+    const partialJudge = makeJudge(async (req) => {
+      if (req.submission.guestId === 'guest_1') {
+        return {
+          modelId: MODEL_ID,
+          rubricVersion: RUBRIC_VERSION,
+          score: {
+            submissionId: req.submission.submissionId,
+            guestId: 'guest_1',
+            totalScore: 84,
+          },
+        };
+      }
+      throw new JudgeProviderError(
+        429,
+        'RATE_LIMITED',
+        'RATE_LIMITED',
+        'Rate limit exceeded.',
+      );
+    });
+
+    const roundOutcome = await service.evaluateRoundSubmissions(
+      {
+        roomId: 'room_1',
+        matchId: 'match_1',
+        roundId: 'round_1',
+        targetWord: 'cat',
+        difficulty: 'easy',
+        submissions: [
+          {
+            submissionId: 'sub_1',
+            guestId: 'guest_1',
+            isBlank: false,
+            imagePath: 'p1',
+          },
+          {
+            submissionId: 'sub_2',
+            guestId: 'guest_2',
+            isBlank: false,
+            imagePath: 'p2',
+          },
+        ],
+      },
+      { prisma: harness.prisma as never, drawingJudge: partialJudge },
+    );
+
+    expect(roundOutcome.results[0]).toMatchObject({
+      status: 'SUCCEEDED',
+      score: { totalScore: 84 },
+    });
+    expect(roundOutcome.results[1]).toMatchObject({
+      status: 'FAILED',
+      failureCategory: 'RATE_LIMITED',
+      isRetryable: true,
+    });
+    expect(harness.evaluations.get('sub_1')!.status).toBe('SUCCEEDED');
+    expect(harness.evaluations.get('sub_2')!.status).toBe('FAILED');
+
+    // Invalid metadata & AppError classification on fresh submissions
+    harness.evaluations.set('sub_meta', {
+      id: 'e_meta',
+      submissionId: 'sub_meta',
+      modelId: MODEL_ID,
+      rubricVersion: RUBRIC_VERSION,
+      status: 'PENDING',
+      attempts: 0,
+      attemptToken: null,
+      processingStartedAt: null,
+      leaseExpiresAt: null,
+      lastAttemptAt: null,
+      totalScore: null,
+    });
+    const badMetaJudge = makeJudge(async () => ({
+      modelId: 'wrong/model',
+      rubricVersion: RUBRIC_VERSION,
+      score: { submissionId: 'sub_meta', guestId: 'g_meta', totalScore: 50 },
+    }));
+    const badMetaOut = await service.evaluateSubmissionAttempt(
+      {
+        roomId: 'room_1',
+        matchId: 'match_1',
+        roundId: 'round_1',
+        targetWord: 'cat',
+        difficulty: 'easy',
+        modelId: MODEL_ID,
+        rubricVersion: RUBRIC_VERSION,
+        submission: {
+          submissionId: 'sub_meta',
+          guestId: 'g_meta',
+          isBlank: false,
+          imagePath: 'pm',
+        },
+      },
+      { prisma: harness.prisma as never, drawingJudge: badMetaJudge },
+    );
+    expect(badMetaOut).toMatchObject({
+      status: 'FAILED',
+      failureCategory: 'INVALID_RESPONSE',
+      isRetryable: false,
+    });
+
+    harness.evaluations.set('sub_app', {
+      id: 'e_app',
+      submissionId: 'sub_app',
+      modelId: MODEL_ID,
+      rubricVersion: RUBRIC_VERSION,
+      status: 'PENDING',
+      attempts: 0,
+      attemptToken: null,
+      processingStartedAt: null,
+      leaseExpiresAt: null,
+      lastAttemptAt: null,
+      totalScore: null,
+    });
+    const appErrJudge = makeJudge(async () => {
+      throw new AppError(
+        404,
+        'NOT_FOUND',
+        'Drawing artifact could not be found.',
+      );
+    });
+    const appErrOut = await service.evaluateSubmissionAttempt(
+      {
+        roomId: 'room_1',
+        matchId: 'match_1',
+        roundId: 'round_1',
+        targetWord: 'cat',
+        difficulty: 'easy',
+        modelId: MODEL_ID,
+        rubricVersion: RUBRIC_VERSION,
+        submission: {
+          submissionId: 'sub_app',
+          guestId: 'g_app',
+          isBlank: false,
+          imagePath: 'pa',
+        },
+      },
+      { prisma: harness.prisma as never, drawingJudge: appErrJudge },
+    );
+    expect(appErrOut).toMatchObject({
+      status: 'FAILED',
+      failureCategory: null,
+      isRetryable: false,
+      errorMessage: 'Drawing artifact could not be found.',
+    });
+  });
+
+  it('throws EvaluationPersistenceError on DB failures without a second DB write, and separates PERSISTENCE_ERROR from INTERNAL_ERROR', async () => {
+    const harness = createSharedPrismaHarness();
+    harness.seedEndedEvaluatingRound();
+    const service = new EvaluationService();
+
+    const makePgError = () =>
+      Object.assign(new Error('connection reset'), { code: 'ECONNRESET' });
+
+    // TX 1 failure
+    harness.prisma.$transaction.mockRejectedValueOnce(makePgError());
+    await expect(
+      service.ensureRoundEvaluations(
+        {
+          roomId: 'room_1',
+          matchId: 'match_1',
+          roundId: 'round_1',
+          modelId: MODEL_ID,
+          rubricVersion: RUBRIC_VERSION,
+        },
+        { prisma: harness.prisma as never },
+      ),
+    ).rejects.toBeInstanceOf(EvaluationPersistenceError);
+
+    // TX 2 failure
+    harness.prisma.$transaction.mockRejectedValueOnce(makePgError());
+    await expect(
+      service.claimEvaluationAttempt(
+        { submissionId: 'sub_1' },
+        { prisma: harness.prisma as never },
+      ),
+    ).rejects.toBeInstanceOf(EvaluationPersistenceError);
+
+    // Blank persistence DB failure
+    harness.prisma.evaluation.updateMany.mockRejectedValueOnce(makePgError());
+    await expect(
+      service.evaluateSubmissionAttempt(
+        {
+          roomId: 'room_1',
+          matchId: 'match_1',
+          roundId: 'round_1',
+          targetWord: 'cat',
+          difficulty: 'easy',
+          modelId: MODEL_ID,
+          rubricVersion: RUBRIC_VERSION,
+          submission: {
+            submissionId: 'sub_1',
+            guestId: 'guest_1',
+            isBlank: true,
+            imagePath: null,
+          },
+        },
+        { prisma: harness.prisma as never, drawingJudge: makeJudge(vi.fn()) },
+      ),
+    ).rejects.toBeInstanceOf(EvaluationPersistenceError);
+
+    // DB read failure (ALREADY_FAILED read)
+    harness.evaluations.set('sub_rerr', {
+      id: 'e_rerr',
+      submissionId: 'sub_rerr',
+      modelId: MODEL_ID,
+      rubricVersion: RUBRIC_VERSION,
+      status: 'FAILED',
+      attempts: 1,
+      attemptToken: null,
+      processingStartedAt: null,
+      leaseExpiresAt: null,
+      lastAttemptAt: null,
+      totalScore: null,
+    });
+    harness.prisma.evaluation.findUnique
+      .mockResolvedValueOnce({ ...harness.evaluations.get('sub_rerr')! }) // inside claim
+      .mockRejectedValueOnce(makePgError()); // inside readPersistedOutcome
+    await expect(
+      service.evaluateSubmissionAttempt(
+        {
+          roomId: 'room_1',
+          matchId: 'match_1',
+          roundId: 'round_1',
+          targetWord: 'cat',
+          difficulty: 'easy',
+          modelId: MODEL_ID,
+          rubricVersion: RUBRIC_VERSION,
+          submission: {
+            submissionId: 'sub_rerr',
+            guestId: 'g_r',
+            isBlank: false,
+            imagePath: 'pr',
+          },
+        },
+        { prisma: harness.prisma as never, drawingJudge: makeJudge(vi.fn()) },
+      ),
+    ).rejects.toBeInstanceOf(EvaluationPersistenceError);
+
+    // TX 3 DB failure in Promise.allSettled: P1 succeeds, P2 fails TX 3 -> no second DB write, PERSISTENCE_ERROR
+    harness.evaluations.clear();
+    const updateCallsBefore =
+      harness.prisma.evaluation.updateMany.mock.calls.length;
+    const origUpdateMany =
+      harness.prisma.evaluation.updateMany.getMockImplementation()!;
+    harness.prisma.evaluation.updateMany.mockImplementation(async (args) => {
+      if (
+        args.where.submissionId === 'sub_2' &&
+        args.where.status === 'PROCESSING'
+      ) {
+        throw makePgError();
+      }
+      return origUpdateMany(args);
+    });
+
+    const roundWithTx3Err = await service.evaluateRoundSubmissions(
+      {
+        roomId: 'room_1',
+        matchId: 'match_1',
+        roundId: 'round_1',
+        targetWord: 'cat',
+        difficulty: 'easy',
+        submissions: [
+          {
+            submissionId: 'sub_1',
+            guestId: 'guest_1',
+            isBlank: false,
+            imagePath: 'p1',
+          },
+          {
+            submissionId: 'sub_2',
+            guestId: 'guest_2',
+            isBlank: false,
+            imagePath: 'p2',
+          },
+        ],
+      },
+      {
+        prisma: harness.prisma as never,
+        drawingJudge: makeJudge(async (req) => ({
+          modelId: MODEL_ID,
+          rubricVersion: RUBRIC_VERSION,
+          score: {
+            submissionId: req.submission.submissionId,
+            guestId: req.submission.guestId,
+            totalScore: 70,
+          },
+        })),
+      },
+    );
+
+    expect(roundWithTx3Err.results[0]).toMatchObject({
+      status: 'SUCCEEDED',
+      score: { totalScore: 70 },
+    });
+    expect(roundWithTx3Err.results[1]).toMatchObject({
+      status: 'PERSISTENCE_ERROR',
+    });
+    // sub_2 had 1 claim update + 1 failed TX 3 update (no second DB write to record TX 3 failure)
+    const sub2Calls = harness.prisma.evaluation.updateMany.mock.calls
+      .slice(updateCallsBefore)
+      .filter((c) => c[0].where.submissionId === 'sub_2');
+    expect(sub2Calls).toHaveLength(2);
+
+    // Programming error (or PrismaClientValidationError) -> INTERNAL_ERROR, not PERSISTENCE_ERROR
+    harness.evaluations.clear();
+    harness.prisma.evaluation.updateMany.mockImplementation(origUpdateMany);
+    const validationErr = Object.assign(new Error('bad prisma query'), {
+      name: 'PrismaClientValidationError',
+    });
+    harness.prisma.evaluation.updateMany.mockImplementation(async (args) => {
+      if (
+        args.where.submissionId === 'sub_2' &&
+        args.where.status === 'PROCESSING'
+      ) {
+        throw validationErr;
+      }
+      return origUpdateMany(args);
+    });
+
+    const roundWithInternalErr = await service.evaluateRoundSubmissions(
+      {
+        roomId: 'room_1',
+        matchId: 'match_1',
+        roundId: 'round_1',
+        targetWord: 'cat',
+        difficulty: 'easy',
+        submissions: [
+          {
+            submissionId: 'sub_1',
+            guestId: 'guest_1',
+            isBlank: false,
+            imagePath: 'p1',
+          },
+          {
+            submissionId: 'sub_2',
+            guestId: 'guest_2',
+            isBlank: false,
+            imagePath: 'p2',
+          },
+        ],
+      },
+      {
+        prisma: harness.prisma as never,
+        drawingJudge: makeJudge(async (req) => ({
+          modelId: MODEL_ID,
+          rubricVersion: RUBRIC_VERSION,
+          score: {
+            submissionId: req.submission.submissionId,
+            guestId: req.submission.guestId,
+            totalScore: 75,
+          },
+        })),
+      },
+    );
+
+    expect(roundWithInternalErr.results[0]).toMatchObject({
+      status: 'SUCCEEDED',
+      score: { totalScore: 75 },
+    });
+    expect(roundWithInternalErr.results[1]).toMatchObject({
+      status: 'INTERNAL_ERROR',
+    });
+  });
+
+  it('prevents microtask permit overcommit and preserves FIFO order in EvaluationConcurrencyLimiter', async () => {
+    const limiter = new EvaluationConcurrencyLimiter(1);
+    const order: number[] = [];
+
+    const release1 = await limiter.acquire();
+    order.push(1);
+    expect(limiter.getActiveCount()).toBe(1);
+
+    // Queue waiter #2
+    const p2 = limiter.acquire().then((release2) => {
+      order.push(2);
+      expect(limiter.getActiveCount()).toBe(1);
+      return release2;
+    });
+
+    // Release #1 and immediately request #3 before #2's microtask runs
+    release1();
+    release1(); // idempotent double-release must be a no-op
+    expect(limiter.getActiveCount()).toBe(1);
+
+    const p3 = limiter.acquire().then((release3) => {
+      order.push(3);
+      expect(limiter.getActiveCount()).toBe(1);
+      return release3;
+    });
+
+    const release2 = await p2;
+    expect(order).toEqual([1, 2]);
+    release2();
+
+    const release3 = await p3;
+    expect(order).toEqual([1, 2, 3]);
+    release3();
+    expect(limiter.getActiveCount()).toBe(0);
+  });
+
+  it('fences stale worker JudgeProviderError after lease reclamation without overwriting Worker B', async () => {
+    const harness = createSharedPrismaHarness();
+    harness.seedEndedEvaluatingRound();
+    const service = new EvaluationService();
+
+    await service.ensureRoundEvaluations(
+      {
+        roomId: 'room_1',
+        matchId: 'match_1',
+        roundId: 'round_1',
+        modelId: MODEL_ID,
+        rubricVersion: RUBRIC_VERSION,
+      },
+      { prisma: harness.prisma as never },
+    );
+
+    let clock = new Date('2026-12-17T01:00:00.000Z');
+    let rejectWorkerA!: () => void;
+    const workerAGate = new Promise<never>((_, reject) => {
+      rejectWorkerA = () =>
+        reject(
+          new JudgeProviderError(
+            504,
+            'INTERNAL_ERROR',
+            'TIMEOUT',
+            'Timed out.',
+          ),
+        );
+    });
+
+    const failingSlowJudge = makeJudge(async () => workerAGate);
+    const workerAPromise = service.evaluateSubmissionAttempt(
+      {
+        roomId: 'room_1',
+        matchId: 'match_1',
+        roundId: 'round_1',
+        targetWord: 'cat',
+        difficulty: 'easy',
+        modelId: MODEL_ID,
+        rubricVersion: RUBRIC_VERSION,
+        submission: {
+          submissionId: 'sub_1',
+          guestId: 'guest_1',
+          isBlank: false,
+          imagePath: 'p1',
+        },
+      },
+      {
+        prisma: harness.prisma as never,
+        drawingJudge: failingSlowJudge,
+        leaseDurationMs: 5_000,
+        now: () => clock,
+      },
+    );
+
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Lease expires and Worker B reclaims (remains PROCESSING with new token)
+    clock = new Date('2026-12-17T01:00:10.000Z');
+    const reclaimB = await service.claimEvaluationAttempt(
+      { submissionId: 'sub_1', leaseDurationMs: 5_000 },
+      { prisma: harness.prisma as never, now: () => clock },
+    );
+    expect(reclaimB.claimed).toBe(true);
+    if (!reclaimB.claimed) throw new Error('Expected Worker B reclaim');
+
+    // Worker A receives JudgeProviderError -> fenced, does not overwrite Worker B's PROCESSING/token
+    rejectWorkerA();
+    const workerAResult = await workerAPromise;
+    expect(workerAResult).toEqual({
+      status: 'STALE_ATTEMPT_FENCED',
+      submissionId: 'sub_1',
+      guestId: 'guest_1',
+    });
+
+    const currentRow = harness.evaluations.get('sub_1')!;
+    expect(currentRow.status).toBe('PROCESSING');
+    expect(currentRow.attemptToken).toBe(reclaimB.attemptToken);
+    expect(currentRow.failureCategory ?? null).toBeNull();
+  });
+
+  it('handles concurrent blank submission persistence racing with claimEvaluationAttempt safely', async () => {
+    const harness = createSharedPrismaHarness();
+    harness.seedEndedEvaluatingRound();
+    const service = new EvaluationService();
+
+    await service.ensureRoundEvaluations(
+      {
+        roomId: 'room_1',
+        matchId: 'match_1',
+        roundId: 'round_1',
+        modelId: MODEL_ID,
+        rubricVersion: RUBRIC_VERSION,
+      },
+      { prisma: harness.prisma as never },
+    );
+
+    const [blankOutcome, claimOutcome] = await Promise.all([
+      service.evaluateSubmissionAttempt(
+        {
+          roomId: 'room_1',
+          matchId: 'match_1',
+          roundId: 'round_1',
+          targetWord: 'cat',
+          difficulty: 'easy',
+          modelId: MODEL_ID,
+          rubricVersion: RUBRIC_VERSION,
+          submission: {
+            submissionId: 'sub_1',
+            guestId: 'guest_1',
+            isBlank: true,
+            imagePath: null,
+          },
+        },
+        { prisma: harness.prisma as never, drawingJudge: makeJudge(vi.fn()) },
+      ),
+      service.claimEvaluationAttempt(
+        { submissionId: 'sub_1' },
+        { prisma: harness.prisma as never },
+      ),
+    ]);
+
+    expect(blankOutcome.status).toBe('SUCCEEDED');
+    expect(claimOutcome.claimed).toBe(false);
+    expect(claimOutcome).toEqual({
+      claimed: false,
+      reason: 'ALREADY_SUCCEEDED',
+    });
   });
 });
