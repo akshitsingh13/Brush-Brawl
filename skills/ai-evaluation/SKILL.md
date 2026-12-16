@@ -73,10 +73,10 @@ Rules:
 
 ### 3. Structured output
 
-- Request a structured response that matches the application's evaluation schema.
+- Request a structured response that matches the application's evaluation schema (`judgeStructuredOutputSchema` in `server/src/modules/ai-judge/judge.schema.ts`).
 - Validate the response at runtime before accepting it.
-- Check criterion ranges, total score, required fields and any allowed explanation length.
-- Reject malformed, incomplete or out-of-range responses.
+- Check criterion ranges, exact `totalScore` sum consistency, required fields, and allowed explanation length.
+- Reject malformed, incomplete, refused, or out-of-range responses with `JudgeProviderError` failure classification (no clamping, fallback zeros, or score extraction from prose).
 - Do not trust a model's free-form text as an authoritative score.
 - Keep internal provider response data separate from the safe result sent to clients.
 

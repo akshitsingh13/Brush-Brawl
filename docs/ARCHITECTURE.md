@@ -358,6 +358,7 @@ server/src/modules/ai-judge/
   - `NVIDIA_API_KEY` (required on server startup when AI judging is enabled; never logged or exposed)
   - `NVIDIA_BASE_URL=https://integrate.api.nvidia.com/v1`
 - `judge.prompt.ts` (`JUDGE_PROMPT_VERSION = 'v1'`) builds provider-independent evaluation instructions (fixed 40/30/15/15 rubric, difficulty-aware visual expectations without score bonuses/penalties, semantic fairness, and untrusted-image prompt-injection defenses). Increment `JUDGE_PROMPT_VERSION` whenever prompt instructions or rubric guidance change.
+- `judge.schema.ts` enforces the provider validation boundary: `judgeStructuredOutputSchema` (`.strict()`) validates integer criterion bounds (`recognizability`, `keyVisualFeatures`, `relevance`, `completeness`), exact `totalScore` sum consistency, and bounded `reasoning`, while `JudgeProviderError` classifies HTTP, transport, refusal, truncation, parse, schema, and score-consistency failures with sanitized messages.
 - Future providers can be added by: (1) implementing `DrawingJudge` in `server/src/modules/ai-judge/`, (2) adding provider-specific env config, (3) registering the adapter in the provider factory selected by `AI_PROVIDER`, and (4) running the same contract and evaluation tests.
 
 ### Evaluation flow

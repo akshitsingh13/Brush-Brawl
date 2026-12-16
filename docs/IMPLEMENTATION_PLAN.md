@@ -550,8 +550,8 @@ Milestones can overlap where dependencies permit, but do not skip their exit con
 - [x] Send the target word, difficulty and secured drawing image *(canonical `DrawingOperation[]` rasterized via `prepareDrawingImage` into `800×600` PNG data URI)*.
 - [x] Skip the AI call for a blank drawing and assign zero *(implemented in `NvidiaDrawingJudgeProvider`)*.
 - [x] Evaluate unrelated drawings; do not automatically skip them *(all non-blank drawings evaluated against the fixed rubric in `judge.prompt.ts` / `nvidia.provider.ts`)*.
-- [ ] Require structured output and validate it using Zod.
-- [ ] Enforce category ranges and total score bounds server-side.
+- [x] Require structured output and validate it using Zod *(strict `judgeStructuredOutputSchema` and response envelope validation in `server/src/modules/ai-judge/judge.schema.ts`)*.
+- [x] Enforce category ranges and total score bounds server-side *(integer component bounds, exact component sum check, and `JudgeProviderError` failure classification in `judge.schema.ts` / `nvidia.provider.ts`, verified in `server/tests/judgeValidation.test.ts`)*.
 - [ ] Use the same model and rubric version for both players in a match.
 - [ ] Persist model ID, rubric version, evaluation status and score.
 - [ ] Prevent duplicate evaluation and duplicate score awards.

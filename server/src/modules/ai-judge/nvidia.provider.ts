@@ -5,7 +5,6 @@ import {
 } from '../match/submissionArtifact.store.js';
 import { prepareDrawingImage } from './image-preparation.js';
 import {
-  evaluationBreakdownInputSchema,
   evaluationResultInputSchema,
   type DrawingJudge,
   type EvaluationResultInput,
@@ -18,6 +17,10 @@ import {
   JUDGE_PROMPT_VERSION,
   RUBRIC_WEIGHTS,
 } from './judge.prompt.js';
+import {
+  JudgeProviderError,
+  parseAndValidateJudgeJson,
+} from './judge.schema.js';
 
 export const DEFAULT_NVIDIA_MODEL = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
 export const DEFAULT_NVIDIA_BASE_URL = 'https://integrate.api.nvidia.com/v1';
@@ -75,15 +78,6 @@ export interface NvidiaDrawingJudgeOptions {
   readonly fetchImpl?: typeof fetch;
 }
 
-interface RawNvidiaScoreResponse {
-  recognizability?: unknown;
-  keyVisualFeatures?: unknown;
-  relevance?: unknown;
-  completeness?: unknown;
-  totalScore?: unknown;
-  reasoning?: unknown;
-}
-
 function zeroScoreForSubmission(
   submission: JudgeSubmissionInput,
 ): PlayerEvaluationScoreInput {
@@ -104,116 +98,157 @@ function normalizeBaseUrl(baseUrl: string): string {
   return baseUrl.replace(/\/+$/, '');
 }
 
-function mapHttpStatusToSafeError(status: number): AppError {
+function mapHttpStatusToSafeError(status: number): JudgeProviderError {
   if (status === 401 || status === 403) {
-    return new AppError(
+    return new JudgeProviderError(
       502,
       'INTERNAL_ERROR',
+      'AUTH_FAILURE',
       'AI judging provider authentication failed.',
     );
   }
+  if (status === 408) {
+    return new JudgeProviderError(
+      504,
+      'INTERNAL_ERROR',
+      'TIMEOUT',
+      'AI judging provider request timed out.',
+    );
+  }
   if (status === 429) {
-    return new AppError(
+    return new JudgeProviderError(
       503,
+      'RATE_LIMITED',
       'RATE_LIMITED',
       'AI judging provider rate limit exceeded. Please retry shortly.',
     );
   }
   if (status === 400) {
-    return new AppError(
+    return new JudgeProviderError(
       502,
       'INTERNAL_ERROR',
+      'INVALID_RESPONSE',
       'AI judging provider rejected the evaluation request.',
     );
   }
   if (status >= 500) {
-    return new AppError(
+    return new JudgeProviderError(
       503,
       'INTERNAL_ERROR',
+      'PROVIDER_UNAVAILABLE',
       `AI judging provider returned server error (${status}).`,
     );
   }
-  return new AppError(
+  return new JudgeProviderError(
     502,
     'INTERNAL_ERROR',
+    'PROVIDER_UNAVAILABLE',
     `AI judging provider request failed (${status}).`,
   );
 }
 
-function parseAndValidateModelContent(
-  rawContent: string,
-  submission: JudgeSubmissionInput,
-): PlayerEvaluationScoreInput {
-  let parsedJson: unknown;
-  try {
-    parsedJson = JSON.parse(rawContent);
-  } catch {
-    throw new AppError(
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function extractUsableContent(responseJson: unknown): string {
+  if (!isPlainObject(responseJson)) {
+    throw new JudgeProviderError(
       502,
       'INTERNAL_ERROR',
-      'AI judging provider returned invalid JSON.',
+      'INVALID_RESPONSE',
+      'AI judging provider returned a non-object response body.',
     );
   }
 
-  if (!parsedJson || typeof parsedJson !== 'object') {
-    throw new AppError(
+  const choices = responseJson.choices;
+  if (!Array.isArray(choices) || choices.length === 0) {
+    throw new JudgeProviderError(
       502,
       'INTERNAL_ERROR',
-      'AI judging provider returned a non-object JSON payload.',
+      'INVALID_RESPONSE',
+      'AI judging provider response did not include any choices.',
     );
   }
 
-  const candidate = parsedJson as RawNvidiaScoreResponse;
-  const breakdownResult = evaluationBreakdownInputSchema.safeParse({
-    recognizabilityScore: candidate.recognizability,
-    keyFeaturesScore: candidate.keyVisualFeatures,
-    relevanceScore: candidate.relevance,
-    completenessScore: candidate.completeness,
-  });
-  if (!breakdownResult.success) {
-    throw new AppError(
+  const firstChoice = choices[0];
+  if (!isPlainObject(firstChoice)) {
+    throw new JudgeProviderError(
       502,
       'INTERNAL_ERROR',
-      'AI judging provider returned out-of-range or invalid score breakdown fields.',
+      'INVALID_RESPONSE',
+      'AI judging provider returned a malformed choice entry.',
     );
   }
 
-  const breakdown = breakdownResult.data;
-  const computedTotal =
-    breakdown.recognizabilityScore +
-    breakdown.keyFeaturesScore +
-    breakdown.relevanceScore +
-    breakdown.completenessScore;
-
-  if (
-    typeof candidate.totalScore !== 'number' ||
-    !Number.isInteger(candidate.totalScore) ||
-    candidate.totalScore !== computedTotal
-  ) {
-    throw new AppError(
+  const finishReason = firstChoice.finish_reason;
+  const message = firstChoice.message;
+  if (!isPlainObject(message)) {
+    throw new JudgeProviderError(
       502,
       'INTERNAL_ERROR',
-      'AI judging provider returned an inconsistent totalScore.',
+      'INVALID_RESPONSE',
+      'AI judging provider response did not include a message object.',
     );
   }
 
   if (
-    typeof candidate.reasoning !== 'string' ||
-    candidate.reasoning.trim().length === 0
+    (typeof message.refusal === 'string' &&
+      message.refusal.trim().length > 0) ||
+    finishReason === 'content_filter'
   ) {
-    throw new AppError(
+    throw new JudgeProviderError(
       502,
       'INTERNAL_ERROR',
-      'AI judging provider returned missing reasoning text.',
+      'PROVIDER_REFUSAL',
+      'AI judging provider refused to evaluate the drawing.',
     );
   }
 
-  return {
-    submissionId: submission.submissionId,
-    guestId: submission.guestId,
-    totalScore: computedTotal,
-    breakdown,
-  };
+  if (finishReason === 'length') {
+    throw new JudgeProviderError(
+      502,
+      'INTERNAL_ERROR',
+      'INCOMPLETE_RESPONSE',
+      'AI judging provider response was truncated before completion.',
+    );
+  }
+
+  if (
+    finishReason !== undefined &&
+    finishReason !== null &&
+    finishReason !== 'stop'
+  ) {
+    throw new JudgeProviderError(
+      502,
+      'INTERNAL_ERROR',
+      'INCOMPLETE_RESPONSE',
+      'AI judging provider response ended with an incomplete finish reason.',
+    );
+  }
+
+  const content = message.content;
+  if (typeof content !== 'string' || content.trim().length === 0) {
+    if (
+      typeof message.reasoning_content === 'string' &&
+      message.reasoning_content.trim().length > 0
+    ) {
+      throw new JudgeProviderError(
+        502,
+        'INTERNAL_ERROR',
+        'INCOMPLETE_RESPONSE',
+        'AI judging provider returned reasoning without structured output content.',
+      );
+    }
+    throw new JudgeProviderError(
+      502,
+      'INTERNAL_ERROR',
+      'INVALID_RESPONSE',
+      'AI judging provider response did not include text content.',
+    );
+  }
+
+  return content;
 }
 
 /**
@@ -360,15 +395,17 @@ export class NvidiaDrawingJudgeProvider implements DrawingJudge {
       });
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError') {
-        throw new AppError(
+        throw new JudgeProviderError(
           504,
           'INTERNAL_ERROR',
+          'TIMEOUT',
           'AI judging provider request timed out.',
         );
       }
-      throw new AppError(
+      throw new JudgeProviderError(
         503,
         'INTERNAL_ERROR',
+        'NETWORK_FAILURE',
         'Unable to reach AI judging provider.',
       );
     } finally {
@@ -379,37 +416,40 @@ export class NvidiaDrawingJudgeProvider implements DrawingJudge {
       throw mapHttpStatusToSafeError(response.status);
     }
 
-    let responseJson: unknown;
+    let rawBody: string;
     try {
-      responseJson = await response.json();
+      rawBody = await response.text();
     } catch {
-      throw new AppError(
+      throw new JudgeProviderError(
         502,
         'INTERNAL_ERROR',
+        'NETWORK_FAILURE',
+        'Failed to read AI judging provider response body.',
+      );
+    }
+
+    if (rawBody.trim().length === 0) {
+      throw new JudgeProviderError(
+        502,
+        'INTERNAL_ERROR',
+        'PARSE_FAILURE',
+        'AI judging provider returned an empty response body.',
+      );
+    }
+
+    let responseJson: unknown;
+    try {
+      responseJson = JSON.parse(rawBody);
+    } catch {
+      throw new JudgeProviderError(
+        502,
+        'INTERNAL_ERROR',
+        'PARSE_FAILURE',
         'AI judging provider returned unreadable response JSON.',
       );
     }
 
-    const choices = (responseJson as { choices?: unknown })?.choices;
-    if (!Array.isArray(choices) || choices.length === 0) {
-      throw new AppError(
-        502,
-        'INTERNAL_ERROR',
-        'AI judging provider response did not include any choices.',
-      );
-    }
-
-    const content = (
-      choices[0] as { message?: { content?: unknown } } | undefined
-    )?.message?.content;
-    if (typeof content !== 'string' || content.trim().length === 0) {
-      throw new AppError(
-        502,
-        'INTERNAL_ERROR',
-        'AI judging provider response did not include text content.',
-      );
-    }
-
-    return parseAndValidateModelContent(content, submission);
+    const content = extractUsableContent(responseJson);
+    return parseAndValidateJudgeJson(content, submission);
   }
 }
