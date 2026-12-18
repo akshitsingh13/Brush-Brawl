@@ -45,6 +45,7 @@ export default function App() {
     clearOutgoingJoinOutcome,
     pendingHostTransfer,
     chatMessages,
+    presetMessages,
     isLoadingChat,
     socket,
     countdown,
@@ -128,6 +129,9 @@ export default function App() {
             socket={socket}
             connectionState={connectionState}
             initialActiveRound={activeRound}
+            chatMessages={chatMessages}
+            presetMessages={presetMessages}
+            isLoadingChat={isLoadingChat}
             onRoomUpdated={setRoom}
           />
         ) : screen === 'LOBBY' && guest && room ? (

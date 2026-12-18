@@ -249,6 +249,98 @@ export class MatchCountdownService {
   }
 
   /**
+   * Starts a fresh match countdown after both players accept a rematch from
+   * MATCH_COMPLETED. Must be invoked while holding or inside room lock.
+   */
+  async startRematchCountdown(
+    params: { readonly roomId: string },
+    deps: MatchCountdownDeps = {},
+  ): Promise<StartCountdownResult> {
+    const { roomId } = roomIdParamsSchema.parse({ roomId: params.roomId });
+    const prisma = deps.prisma ?? getPrismaClient();
+    const lifecycleManager =
+      deps.lifecycleManager ?? defaultRoomLifecycleManager;
+
+    if (this.isShuttingDown) {
+      throw new AppError(409, 'CONFLICT', 'Server is shutting down.');
+    }
+    if (this.activeCountdowns.has(roomId)) {
+      throw new AppError(
+        409,
+        'CONFLICT',
+        'Match countdown is already in progress.',
+      );
+    }
+
+    const txNow = deps.now ? deps.now() : new Date();
+    const { roomState, matchId } = await prisma.$transaction(async (tx) => {
+      await lockRoomForUpdate(tx, roomId);
+
+      const txRoom = await tx.room.findUnique({
+        where: { id: roomId },
+        include: ACTIVE_MEMBERSHIPS_INCLUDE,
+      });
+
+      if (!txRoom || txRoom.closedAt !== null) {
+        throw new AppError(404, 'NOT_FOUND', 'Room not found.');
+      }
+      if (txRoom.status !== 'MATCH_COMPLETED') {
+        throw new AppError(
+          409,
+          'CONFLICT',
+          `Cannot start rematch from room state ${txRoom.status}.`,
+        );
+      }
+      if (txRoom.memberships.length !== 2) {
+        throw new AppError(
+          409,
+          'CONFLICT',
+          'Exactly two active players are required for a rematch.',
+        );
+      }
+
+      const [playerOne, playerTwo] = txRoom.memberships;
+      const candidateMatchId = randomUUID();
+
+      await tx.roomMembership.updateMany({
+        where: { roomId, leftAt: null },
+        data: { isReady: true },
+      });
+
+      const createdMatch = await tx.match.create({
+        data: {
+          id: candidateMatchId,
+          roomId,
+          status: 'COUNTDOWN',
+          currentRoundNumber: 0,
+          playerOneGuestId: playerOne!.guestId,
+          playerTwoGuestId: playerTwo!.guestId,
+          startedAt: txNow,
+        },
+      });
+
+      const updatedRoom = await tx.room.update({
+        where: { id: roomId },
+        data: {
+          status: 'COUNTDOWN',
+          joinOpen: false,
+          lastActivityAt: txNow,
+        },
+        include: ACTIVE_MEMBERSHIPS_INCLUDE,
+      });
+
+      return {
+        matchId: createdMatch.id,
+        roomState: mapRoomToState(updatedRoom, (id) =>
+          lifecycleManager.getConnectionStatus(id),
+        ),
+      };
+    });
+
+    return this.scheduleCommittedCountdown(roomId, matchId, roomState, deps);
+  }
+
+  /**
    * Starts a synchronized 5-second countdown for the next regular or Sudden
    * Death round after a round result display period.
    */

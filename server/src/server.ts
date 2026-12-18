@@ -15,6 +15,7 @@ import {
 } from './modules/match/matchCountdown.service.js';
 import { defaultMatchProgressionService } from './modules/match/matchProgression.service.js';
 import { defaultMatchRecoveryService } from './modules/match/matchRecovery.service.js';
+import { defaultMatchRematchService } from './modules/match/matchRematch.service.js';
 import {
   defaultMatchResultService,
   type RoundResultAppliedContext,
@@ -161,6 +162,7 @@ function shutdown(signal: NodeJS.Signals): void {
       defaultMatchSubmissionService.shutdown();
       defaultMatchRevealService.shutdown();
       defaultMatchProgressionService.shutdown();
+      defaultMatchRematchService.shutdown();
       defaultSubmissionArtifactStore.clearAll();
       defaultRoomLifecycleManager.clearAll();
       defaultJoinRequestStore.clearAll();

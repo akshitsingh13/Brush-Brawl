@@ -6,8 +6,17 @@ import type {
   RoundEvaluationStatusPayload,
   RoundResultPayload,
 } from '@draw-battle/shared';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { getErrorMessage } from '../../../utils/errors';
 import { CanvasSurface } from '../canvas/CanvasSurface';
+import {
+  buildRevealedDrawingFilename,
+  composeRevealedDrawingPng,
+  copySharePresetMessage,
+  shareRevealedDrawing,
+  type ShareImageVariant,
+} from '../canvas/drawingShare';
+import { downloadBlobAsFile } from '../canvas/export';
 import { replayDrawingOperations } from '../canvas/replay';
 import type { RoundRevealState } from '../hooks/useRoundReveal';
 
@@ -16,6 +25,11 @@ interface RevealedCanvasCardProps {
   readonly isSelf: boolean;
   readonly isBlank: boolean;
   readonly artifact: RevealedDrawingArtifactResponse | undefined;
+  readonly roundNumber: number;
+  readonly isSuddenDeath: boolean;
+  readonly targetWord: string;
+  readonly isRevealReady: boolean;
+  readonly isDemoMode: boolean;
   readonly score?: PlayerRoundScore;
   readonly isRoundLeader?: boolean;
   readonly isRoundTie?: boolean;
@@ -26,11 +40,114 @@ function RevealedCanvasCard({
   isSelf,
   isBlank,
   artifact,
+  roundNumber,
+  isSuddenDeath,
+  targetWord,
+  isRevealReady,
+  isDemoMode,
   score,
   isRoundLeader,
   isRoundTie,
 }: RevealedCanvasCardProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [shareVariant, setShareVariant] =
+    useState<ShareImageVariant>('branded');
+  const [busyAction, setBusyAction] = useState<'download' | 'share' | null>(
+    null,
+  );
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const canExport =
+    isRevealReady && !isDemoMode && (isBlank || Boolean(artifact));
+  const ownerLabel = isSelf ? 'you' : playerName;
+
+  async function handleDownload() {
+    if (!canExport || busyAction) {
+      return;
+    }
+    setActionError(null);
+    setActionNotice(null);
+    setBusyAction('download');
+    try {
+      const blob = await composeRevealedDrawingPng({
+        isRevealReady,
+        isDemoMode,
+        isBlank,
+        artifact,
+        variant: 'clean',
+        roundNumber,
+        isSuddenDeath,
+        targetWord,
+        ownerLabel,
+      });
+      const filename = buildRevealedDrawingFilename({
+        roundNumber,
+        isSuddenDeath,
+        ownerLabel,
+        variant: 'clean',
+      });
+      downloadBlobAsFile(blob, filename);
+      setActionNotice('PNG downloaded.');
+    } catch (error) {
+      setActionError(getErrorMessage(error, 'Unable to download PNG.'));
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleShare() {
+    if (!canExport || busyAction) {
+      return;
+    }
+    setActionError(null);
+    setActionNotice(null);
+    setBusyAction('share');
+    try {
+      const blob = await composeRevealedDrawingPng({
+        isRevealReady,
+        isDemoMode,
+        isBlank,
+        artifact,
+        variant: shareVariant,
+        roundNumber,
+        isSuddenDeath,
+        targetWord,
+        ownerLabel,
+      });
+      const filename = buildRevealedDrawingFilename({
+        roundNumber,
+        isSuddenDeath,
+        ownerLabel,
+        variant: shareVariant,
+      });
+      const result = await shareRevealedDrawing({
+        blob,
+        filename,
+        isDemoMode,
+      });
+      if (result.outcome !== 'cancelled' && result.message) {
+        setActionNotice(result.message);
+      }
+    } catch (error) {
+      setActionError(getErrorMessage(error, 'Unable to share drawing.'));
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleCopyLink() {
+    if (isDemoMode || busyAction) {
+      return;
+    }
+    setActionError(null);
+    const copied = await copySharePresetMessage();
+    if (copied) {
+      setActionNotice('Share message copied!');
+    } else {
+      setActionError('Clipboard is unavailable in this browser.');
+    }
+  }
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -113,6 +230,100 @@ function RevealedCanvasCard({
           </span>
         </div>
       ) : null}
+
+      {!isDemoMode && isRevealReady ? (
+        <div
+          className="flex flex-col gap-2 border-t border-[var(--db-border,#E5E7EB)] pt-2.5"
+          data-testid="drawing-export-actions"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={!canExport || busyAction !== null}
+              data-testid="download-drawing-btn"
+              onClick={() => void handleDownload()}
+            >
+              {busyAction === 'download' ? 'Exporting…' : 'Download PNG'}
+            </button>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div
+                role="group"
+                aria-label="Share image style"
+                className="inline-flex rounded-lg border border-[var(--db-border-strong,#242238)] bg-[var(--db-paper,#FFFDF7)] p-0.5 text-xs"
+              >
+                <button
+                  type="button"
+                  aria-pressed={shareVariant === 'branded'}
+                  className={`rounded-md px-2 py-1 font-semibold ${
+                    shareVariant === 'branded'
+                      ? 'bg-[var(--db-accent,#4F46E5)] text-white'
+                      : 'text-[var(--db-ink,#242238)]'
+                  }`}
+                  data-testid="share-variant-branded-btn"
+                  onClick={() => setShareVariant('branded')}
+                >
+                  Branded
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={shareVariant === 'clean'}
+                  className={`rounded-md px-2 py-1 font-semibold ${
+                    shareVariant === 'clean'
+                      ? 'bg-[var(--db-accent,#4F46E5)] text-white'
+                      : 'text-[var(--db-ink,#242238)]'
+                  }`}
+                  data-testid="share-variant-clean-btn"
+                  onClick={() => setShareVariant('clean')}
+                >
+                  Clean
+                </button>
+              </div>
+
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={!canExport || busyAction !== null}
+                data-testid="share-drawing-btn"
+                onClick={() => void handleShare()}
+              >
+                {busyAction === 'share' ? 'Sharing…' : 'Share'}
+              </button>
+
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={busyAction !== null}
+                data-testid="copy-share-link-btn"
+                onClick={() => void handleCopyLink()}
+              >
+                Copy Link
+              </button>
+            </div>
+          </div>
+
+          {actionNotice ? (
+            <p
+              className="text-xs font-semibold text-[#166534]"
+              role="status"
+              data-testid="drawing-action-notice"
+            >
+              {actionNotice}
+            </p>
+          ) : null}
+
+          {actionError ? (
+            <p
+              className="text-xs font-semibold text-[#991B1B]"
+              role="alert"
+              data-testid="drawing-action-error"
+            >
+              {actionError}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
     </article>
   );
 }
@@ -126,6 +337,7 @@ export interface RoundRevealPanelProps {
   readonly onRetrySubmission?: (submissionId: string) => void | Promise<void>;
   readonly isRetryingSubmissionId?: string | null;
   readonly retryError?: string | null;
+  readonly isDemoMode?: boolean;
 }
 
 function getHeaderBadgeText(
@@ -181,6 +393,7 @@ export function RoundRevealPanel({
   onRetrySubmission,
   isRetryingSubmissionId,
   retryError,
+  isDemoMode = false,
 }: RoundRevealPanelProps) {
   const { status, reveal, artifactsBySubmissionId, error } = state;
   if (status === 'idle' || !reveal) {
@@ -368,6 +581,11 @@ export function RoundRevealPanel({
                 isSelf={entry.guestId === currentGuestId}
                 isBlank={entry.isBlank}
                 artifact={artifactsBySubmissionId[entry.submissionId]}
+                roundNumber={reveal.roundNumber}
+                isSuddenDeath={reveal.isSuddenDeath}
+                targetWord={reveal.targetWord}
+                isRevealReady={status === 'ready'}
+                isDemoMode={isDemoMode}
                 score={score}
                 isRoundLeader={isRoundLeader}
                 isRoundTie={isRoundTie}

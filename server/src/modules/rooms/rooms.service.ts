@@ -36,6 +36,7 @@ import {
   setPlayerReadyRequestSchema,
   setRoomJoinOpenRequestSchema,
   SOCKET_EVENTS,
+  TEXT_CHAT_ALLOWED_STATUSES,
   updateRoomSettingsRequestSchema,
   type AcceptHostTransferResponse,
   type ApproveJoinRequestResponse,
@@ -112,6 +113,7 @@ import {
   defaultMatchProgressionService,
   type MatchProgressionService,
 } from '../match/matchProgression.service.js';
+import { defaultMatchRematchService } from '../match/matchRematch.service.js';
 import {
   defaultMatchRevealService,
   type MatchRevealService,
@@ -907,6 +909,7 @@ export async function leaveRoom(
     matchSubmissionService.clearRoom(roomId);
     matchRevealService.clearRoom(roomId);
     matchProgressionService.clearRoom(roomId);
+    defaultMatchRematchService.clearRoom(roomId);
     submissionArtifactStore.clearRoom?.(roomId);
     joinRequestStore.cancelRequestsByRoom(roomId);
     lobbyChatStore.clearRoom(roomId);
@@ -922,6 +925,7 @@ export async function leaveRoom(
       await deps.io.in(roomChannel(roomId)).socketsLeave(roomChannel(roomId));
     }
   } else if (txResult.room && txResult.wasActiveMember) {
+    defaultMatchRematchService.clearRoom(roomId);
     if (txResult.cancelledCountdown) {
       matchCountdownService.emitCancelledCountdown(
         roomId,
@@ -1922,11 +1926,15 @@ export async function sendLobbyChatMessage(
     throw new AppError(404, 'NOT_FOUND', 'Room not found.');
   }
 
-  if (room.status !== 'LOBBY') {
+  if (
+    !TEXT_CHAT_ALLOWED_STATUSES.includes(
+      room.status as (typeof TEXT_CHAT_ALLOWED_STATUSES)[number],
+    )
+  ) {
     throw new AppError(
       409,
       'CONFLICT',
-      'Lobby chat is only available while in the lobby.',
+      'Free-text chat is only available in the lobby and results screens.',
     );
   }
 

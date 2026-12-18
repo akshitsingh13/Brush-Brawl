@@ -520,6 +520,31 @@ export const matchResultParamsSchema = z.object({
   matchId: nonEmptyIdSchema,
 });
 
+export const rematchActionSchema = z.enum(['request', 'accept', 'decline']);
+
+export type RematchAction = z.infer<typeof rematchActionSchema>;
+
+export const rematchStatusSchema = z.enum(REMATCH_STATUSES);
+
+export type RematchStatus = z.infer<typeof rematchStatusSchema>;
+
+export const rematchRequestPayloadSchema = z.object({
+  roomId: nonEmptyIdSchema,
+  action: rematchActionSchema,
+});
+
+export type RematchRequestPayload = z.infer<typeof rematchRequestPayloadSchema>;
+
+export const rematchUpdatedPayloadSchema = z.object({
+  roomId: nonEmptyIdSchema,
+  status: rematchStatusSchema,
+  requestedByGuestId: nonEmptyIdSchema.nullable(),
+  acceptedGuestIds: z.array(nonEmptyIdSchema).max(MAX_PLAYERS_PER_ROOM),
+  expiresAt: z.iso.datetime().nullable(),
+});
+
+export type RematchUpdatedPayload = z.infer<typeof rematchUpdatedPayloadSchema>;
+
 export const matchRecoveryResponseSchema = z.object({
   room: roomStateSchema,
   match: z
@@ -552,6 +577,7 @@ export const matchRecoveryResponseSchema = z.object({
   evaluationStatus: roundEvaluationStatusPayloadSchema.nullable().optional(),
   roundResult: roundResultPayloadSchema.nullable(),
   matchResult: matchResultPayloadSchema.nullable(),
+  rematch: rematchUpdatedPayloadSchema.nullable().optional(),
 });
 
 export type MatchRecoveryResponse = z.infer<typeof matchRecoveryResponseSchema>;
@@ -609,31 +635,6 @@ export type ReactionReceivedPayload = z.infer<
 >;
 
 // --- Rematch contracts ---
-
-export const rematchActionSchema = z.enum(['request', 'accept', 'decline']);
-
-export type RematchAction = z.infer<typeof rematchActionSchema>;
-
-export const rematchStatusSchema = z.enum(REMATCH_STATUSES);
-
-export type RematchStatus = z.infer<typeof rematchStatusSchema>;
-
-export const rematchRequestPayloadSchema = z.object({
-  roomId: nonEmptyIdSchema,
-  action: rematchActionSchema,
-});
-
-export type RematchRequestPayload = z.infer<typeof rematchRequestPayloadSchema>;
-
-export const rematchUpdatedPayloadSchema = z.object({
-  roomId: nonEmptyIdSchema,
-  status: rematchStatusSchema,
-  requestedByGuestId: nonEmptyIdSchema.nullable(),
-  acceptedGuestIds: z.array(nonEmptyIdSchema).max(MAX_PLAYERS_PER_ROOM),
-  expiresAt: z.iso.datetime().nullable(),
-});
-
-export type RematchUpdatedPayload = z.infer<typeof rematchUpdatedPayloadSchema>;
 
 export const sessionReplacedPayloadSchema = z.object({
   reason: z.literal('duplicate_tab'),

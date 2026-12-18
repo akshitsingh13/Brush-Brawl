@@ -62,6 +62,12 @@ export const REACTION_ALLOWED_STATUSES = [
   'ROUND_RESULT',
   'MATCH_COMPLETED',
 ] as const;
+export const TEXT_CHAT_ALLOWED_STATUSES = [
+  'LOBBY',
+  'EVALUATING',
+  'ROUND_RESULT',
+  'MATCH_COMPLETED',
+] as const;
 export const PRESET_REACTIONS = ['👏', '🔥', '😂', '😮', '❤️', '🎨'] as const;
 export const MAX_ROUND_SCORE = 100;
 export const REMATCH_STATUSES = [

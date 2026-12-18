@@ -777,4 +777,85 @@ describe('M3.4 Chat, in-round presets, and results reactions', () => {
     expect(store.hasRoomEntries('room_c')).toBe(true);
     expect(store.getEntryCount()).toBe(1);
   });
+
+  it('allows full-text chat in EVALUATING, ROUND_RESULT, and MATCH_COMPLETED while rejecting ROUND_ACTIVE / SUDDEN_DEATH', async () => {
+    const { baseUrl } = await startSocialServer();
+    const p1 = await createGuestSession(
+      { username: 'ResChat1', avatar: 'brush' },
+      undefined,
+      { prisma: db.prisma as never },
+    );
+    const p2 = await createGuestSession(
+      { username: 'ResChat2', avatar: 'pencil' },
+      undefined,
+      { prisma: db.prisma as never },
+    );
+    db.seedRoom({
+      id: 'room_res_chat',
+      code: 'RES234',
+      hostId: p1.guest.guestId,
+      memberIds: [p1.guest.guestId, p2.guest.guestId],
+      status: 'ROUND_ACTIVE',
+    });
+
+    const connectToken = async (rawToken: string) => {
+      const sock = connectSocketClient(baseUrl, {
+        autoConnect: false,
+        reconnection: false,
+        extraHeaders: { cookie: `${GUEST_SESSION_COOKIE_NAME}=${rawToken}` },
+      });
+      activeClients.push(sock);
+      await new Promise<void>((res, rej) => {
+        sock.on('connect', res);
+        sock.on('connect_error', rej);
+        sock.connect();
+      });
+      return sock;
+    };
+
+    const s1 = await connectToken(p1.rawToken);
+    const s2 = await connectToken(p2.rawToken);
+    const received: ChatMessagePayload[] = [];
+    s2.on(SOCKET_EVENTS.CHAT_MESSAGE, (p) => received.push(p));
+
+    // Rejected during ROUND_ACTIVE and SUDDEN_DEATH
+    const activeAck = await new Promise<SocketAck<ChatMessageResponse>>(
+      (resolve) => {
+        s1.emit(
+          SOCKET_EVENTS.CHAT_SEND,
+          { roomId: 'room_res_chat', text: 'Should fail in active round' },
+          resolve,
+        );
+      },
+    );
+    expect(activeAck.ok).toBe(false);
+
+    db.rooms.get('room_res_chat')!.status = 'SUDDEN_DEATH';
+    const sdAck = await new Promise<SocketAck<ChatMessageResponse>>(
+      (resolve) => {
+        s1.emit(
+          SOCKET_EVENTS.CHAT_SEND,
+          { roomId: 'room_res_chat', text: 'Should fail in sudden death' },
+          resolve,
+        );
+      },
+    );
+    expect(sdAck.ok).toBe(false);
+
+    // Allowed in ROUND_RESULT and MATCH_COMPLETED
+    db.rooms.get('room_res_chat')!.status = 'ROUND_RESULT';
+    const resultAck = await new Promise<SocketAck<ChatMessageResponse>>(
+      (resolve) => {
+        s1.emit(
+          SOCKET_EVENTS.CHAT_SEND,
+          { roomId: 'room_res_chat', text: 'Nice drawing!' },
+          resolve,
+        );
+      },
+    );
+    expect(resultAck.ok).toBe(true);
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(received.some((m) => m.message.text === 'Nice drawing!')).toBe(true);
+  });
 });

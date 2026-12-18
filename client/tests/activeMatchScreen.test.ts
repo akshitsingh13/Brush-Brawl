@@ -7,7 +7,9 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { ActiveMatchScreen } from '../src/features/drawing/components/ActiveMatchScreen.js';
+import { MatchChatPanel } from '../src/features/drawing/components/MatchChatPanel.js';
 import { MatchCompletionCard } from '../src/features/drawing/components/MatchCompletionCard.js';
+import { MatchReactionBar } from '../src/features/drawing/components/MatchReactionBar.js';
 import { RoundRevealPanel } from '../src/features/drawing/components/RoundRevealPanel.js';
 
 const HOST_GUEST: GuestIdentity = {
@@ -329,5 +331,236 @@ describe('ActiveMatchScreen rendering for host and guest', () => {
     expect(drawMatchHtml).toContain('Match Draw');
     expect(drawMatchHtml).toContain('1 Sudden Death Round');
     expect(drawMatchHtml).toContain('150');
+  });
+
+  it('renders download/share controls for both revealed drawings in live mode and hides them in demo mode or before reveal is ready', () => {
+    const players = makeActiveRoom().players;
+    const readyState = {
+      status: 'ready' as const,
+      reveal: {
+        roomId: 'room_1',
+        matchId: 'match_1',
+        roundId: 'round_1',
+        roundNumber: 1,
+        isSuddenDeath: false,
+        targetWord: 'telescope',
+        revealedAt: '2026-12-06T12:01:00.000Z',
+        drawings: [
+          {
+            submissionId: 'sub_1',
+            guestId: HOST_GUEST.guestId,
+            isBlank: true,
+          },
+          {
+            submissionId: 'sub_2',
+            guestId: OPPONENT_GUEST.guestId,
+            isBlank: true,
+          },
+        ],
+      },
+      artifactsBySubmissionId: {},
+      error: null,
+    };
+
+    const liveHtml = renderToStaticMarkup(
+      createElement(RoundRevealPanel, {
+        state: readyState,
+        players,
+        currentGuestId: HOST_GUEST.guestId,
+      }),
+    );
+    expect(liveHtml.match(/data-testid="download-drawing-btn"/g)).toHaveLength(
+      2,
+    );
+    expect(liveHtml.match(/data-testid="share-drawing-btn"/g)).toHaveLength(2);
+    expect(liveHtml).toContain('data-testid="share-variant-branded-btn"');
+    expect(liveHtml).toContain('data-testid="share-variant-clean-btn"');
+    expect(liveHtml).toContain('data-testid="copy-share-link-btn"');
+
+    const demoHtml = renderToStaticMarkup(
+      createElement(RoundRevealPanel, {
+        state: readyState,
+        players,
+        currentGuestId: HOST_GUEST.guestId,
+        isDemoMode: true,
+      }),
+    );
+    expect(demoHtml).not.toContain('data-testid="drawing-export-actions"');
+    expect(demoHtml).not.toContain('data-testid="download-drawing-btn"');
+    expect(demoHtml).not.toContain('data-testid="share-drawing-btn"');
+
+    const loadingHtml = renderToStaticMarkup(
+      createElement(RoundRevealPanel, {
+        state: { ...readyState, status: 'loading' },
+        players,
+        currentGuestId: HOST_GUEST.guestId,
+      }),
+    );
+    expect(loadingHtml).not.toContain('data-testid="drawing-export-actions"');
+  });
+
+  it('renders MatchReactionBar and MatchCompletionCard rematch states (Play Again, waiting, accept/decline, declined/expired)', () => {
+    const players = makeActiveRoom().players;
+
+    const reactionHtml = renderToStaticMarkup(
+      createElement(MatchReactionBar, {
+        players,
+        currentGuestId: HOST_GUEST.guestId,
+        reactions: [
+          {
+            id: 'rx_1',
+            roomId: 'room_1',
+            fromGuestId: OPPONENT_GUEST.guestId,
+            emoji: '🔥',
+            sentAt: '2026-12-06T12:01:10.000Z',
+          },
+        ],
+        isConnected: true,
+        isSending: false,
+        error: null,
+        onSendReaction: () => {},
+      }),
+    );
+    expect(reactionHtml).toContain('data-testid="match-reaction-bar"');
+    expect(reactionHtml).toContain('data-testid="reaction-btn-👏"');
+    expect(reactionHtml).toContain('🔥');
+    expect(reactionHtml).toContain('GuestPlayer');
+
+    const baseResult = {
+      roomId: 'room_1',
+      matchId: 'match_1',
+      status: 'MATCH_COMPLETED' as const,
+      winnerGuestId: HOST_GUEST.guestId,
+      players: [
+        { guestId: HOST_GUEST.guestId, totalScore: 200 },
+        { guestId: OPPONENT_GUEST.guestId, totalScore: 150 },
+      ],
+      regularRoundsCompleted: 3,
+      suddenDeathRoundsPlayed: 0,
+      completedAt: '2026-12-06T12:05:00.000Z',
+    };
+
+    const playAgainHtml = renderToStaticMarkup(
+      createElement(MatchCompletionCard, {
+        currentGuestId: HOST_GUEST.guestId,
+        players,
+        matchResult: baseResult,
+        onRequestRematch: () => {},
+        onLeaveRoom: () => {},
+      }),
+    );
+    expect(playAgainHtml).toContain('data-testid="play-again-btn"');
+
+    const waitingHtml = renderToStaticMarkup(
+      createElement(MatchCompletionCard, {
+        currentGuestId: HOST_GUEST.guestId,
+        players,
+        matchResult: baseResult,
+        rematch: {
+          roomId: 'room_1',
+          status: 'pending',
+          requestedByGuestId: HOST_GUEST.guestId,
+          acceptedGuestIds: [HOST_GUEST.guestId],
+          expiresAt: new Date(Date.now() + 20_000).toISOString(),
+        },
+        onRequestRematch: () => {},
+      }),
+    );
+    expect(waitingHtml).toContain('data-testid="rematch-waiting-banner"');
+    expect(waitingHtml).not.toContain('data-testid="play-again-btn"');
+
+    const promptHtml = renderToStaticMarkup(
+      createElement(MatchCompletionCard, {
+        currentGuestId: HOST_GUEST.guestId,
+        players,
+        matchResult: baseResult,
+        rematch: {
+          roomId: 'room_1',
+          status: 'pending',
+          requestedByGuestId: OPPONENT_GUEST.guestId,
+          acceptedGuestIds: [OPPONENT_GUEST.guestId],
+          expiresAt: new Date(Date.now() + 20_000).toISOString(),
+        },
+        onAcceptRematch: () => {},
+        onDeclineRematch: () => {},
+      }),
+    );
+    expect(promptHtml).toContain('data-testid="accept-rematch-btn"');
+    expect(promptHtml).toContain('data-testid="decline-rematch-btn"');
+    expect(promptHtml).toContain('GuestPlayer wants a rematch');
+  });
+
+  it('renders MatchChatPanel collapsed by default, preset-only during ROUND_ACTIVE/SUDDEN_DEATH, and full text+reporting during results', () => {
+    const players = makeActiveRoom().players;
+
+    const collapsedHtml = renderToStaticMarkup(
+      createElement(MatchChatPanel, {
+        roomId: 'room_1',
+        roomStatus: 'ROUND_ACTIVE',
+        currentGuestId: HOST_GUEST.guestId,
+        players,
+        chatMessages: [],
+        presetMessages: [],
+        isLoadingChat: false,
+        isConnected: true,
+      }),
+    );
+    expect(collapsedHtml).toContain('data-testid="match-chat-toggle-btn"');
+    expect(collapsedHtml).not.toContain('data-testid="match-chat-body"');
+
+    const activeHtml = renderToStaticMarkup(
+      createElement(MatchChatPanel, {
+        roomId: 'room_1',
+        roomStatus: 'ROUND_ACTIVE',
+        currentGuestId: HOST_GUEST.guestId,
+        players,
+        chatMessages: [],
+        presetMessages: [
+          {
+            id: 'pm_1',
+            roomId: 'room_1',
+            senderGuestId: OPPONENT_GUEST.guestId,
+            senderUsername: OPPONENT_GUEST.username,
+            presetId: 'good_luck',
+            text: 'Good luck!',
+            sentAt: '2026-12-06T12:00:30.000Z',
+          },
+        ],
+        isLoadingChat: false,
+        isConnected: true,
+        defaultExpanded: true,
+      }),
+    );
+    expect(activeHtml).toContain('data-testid="preset-chat-mode"');
+    expect(activeHtml).toContain('data-testid="preset-msg-btn-good_luck"');
+    expect(activeHtml).toContain('Good luck!');
+    expect(activeHtml).not.toContain('<input');
+
+    const resultsHtml = renderToStaticMarkup(
+      createElement(MatchChatPanel, {
+        roomId: 'room_1',
+        roomStatus: 'ROUND_RESULT',
+        currentGuestId: HOST_GUEST.guestId,
+        players,
+        chatMessages: [
+          {
+            id: 'msg_1',
+            roomId: 'room_1',
+            senderGuestId: OPPONENT_GUEST.guestId,
+            senderUsername: OPPONENT_GUEST.username,
+            senderAvatar: OPPONENT_GUEST.avatar,
+            text: 'Great match!',
+            sentAt: '2026-12-06T12:02:00.000Z',
+          },
+        ],
+        presetMessages: [],
+        isLoadingChat: false,
+        isConnected: true,
+        defaultExpanded: true,
+      }),
+    );
+    expect(resultsHtml).toContain('Great match!');
+    expect(resultsHtml).toContain('Report');
+    expect(resultsHtml).not.toContain('data-testid="preset-chat-mode"');
   });
 });

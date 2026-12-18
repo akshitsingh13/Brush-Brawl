@@ -36,6 +36,11 @@ import {
   type MatchProgressionService,
 } from './matchProgression.service.js';
 import {
+  defaultMatchRematchService,
+  type MatchRematchService,
+  type RematchPrismaClient,
+} from './matchRematch.service.js';
+import {
   defaultEvaluationService,
   type EvaluationPrismaClient,
   type EvaluationService,
@@ -98,6 +103,7 @@ export interface MatchRecoveryDeps {
   matchSubmissionService?: MatchSubmissionService;
   matchRevealService?: MatchRevealService;
   matchProgressionService?: MatchProgressionService;
+  matchRematchService?: MatchRematchService;
   artifactStore?: SubmissionArtifactStore;
   drawingJudge?: DrawingJudge;
   evaluationService?: EvaluationService;
@@ -542,6 +548,7 @@ export class MatchRecoveryService {
         reveal: null,
         roundResult: null,
         matchResult: null,
+        rematch: null,
       });
     }
 
@@ -884,6 +891,53 @@ export class MatchRecoveryService {
       });
     }
 
+    let rematchState = null as ReturnType<
+      typeof matchRecoveryResponseSchema.parse
+    >['rematch'];
+    const rematchService =
+      deps.matchRematchService ?? defaultMatchRematchService;
+    if (
+      matchStatus === 'MATCH_COMPLETED' &&
+      match.rematchRequestedByGuestId &&
+      match.rematchExpiresAt
+    ) {
+      if (now.getTime() >= match.rematchExpiresAt.getTime()) {
+        const expiredOutcome = await rematchService.expireIfDue(roomId, {
+          prisma: prisma as unknown as RematchPrismaClient,
+          io: deps.io,
+          lifecycleManager,
+          matchCountdownService:
+            deps.matchCountdownService ?? defaultMatchCountdownService,
+          now: deps.now,
+        });
+        if (expiredOutcome.expired && expiredOutcome.lobbyRoom) {
+          roomState = expiredOutcome.lobbyRoom;
+        }
+        rematchState = null;
+      } else {
+        rematchService.ensureExpiryTimer(
+          roomId,
+          match.rematchExpiresAt.getTime(),
+          {
+            prisma: prisma as unknown as RematchPrismaClient,
+            io: deps.io,
+            lifecycleManager,
+            matchCountdownService:
+              deps.matchCountdownService ?? defaultMatchCountdownService,
+            onCountdownCompleted: deps.onCountdownCompleted,
+            now: deps.now,
+          },
+        );
+        rematchState = {
+          roomId,
+          status: 'pending',
+          requestedByGuestId: match.rematchRequestedByGuestId,
+          acceptedGuestIds: match.rematchAcceptedGuestIds ?? [],
+          expiresAt: match.rematchExpiresAt.toISOString(),
+        };
+      }
+    }
+
     return matchRecoveryResponseSchema.parse({
       room: roomState,
       match: {
@@ -904,6 +958,7 @@ export class MatchRecoveryService {
       evaluationStatus,
       roundResult,
       matchResult,
+      rematch: rematchState,
     });
   }
 
@@ -1200,6 +1255,61 @@ export class MatchRecoveryService {
           enableAutomaticRetries: deps.enableAutomaticRetries ?? true,
           sleep: deps.sleep,
         });
+      }
+    }
+
+    const rematchService =
+      deps.matchRematchService ?? defaultMatchRematchService;
+    const completedRoomsWithRematch = await prisma.room.findMany({
+      where: {
+        closedAt: null,
+        status: 'MATCH_COMPLETED',
+        matches: {
+          some: {
+            status: 'MATCH_COMPLETED',
+            rematchRequestedByGuestId: { not: null },
+          },
+        },
+      },
+      include: ACTIVE_MEMBERSHIPS_INCLUDE,
+    });
+
+    for (const room of completedRoomsWithRematch) {
+      const latestMatch = await prisma.match.findFirst({
+        where: { roomId: room.id },
+        orderBy: { createdAt: 'desc' },
+      });
+      if (
+        !latestMatch ||
+        latestMatch.status !== 'MATCH_COMPLETED' ||
+        !latestMatch.rematchRequestedByGuestId ||
+        !latestMatch.rematchExpiresAt
+      ) {
+        continue;
+      }
+      if (now.getTime() >= latestMatch.rematchExpiresAt.getTime()) {
+        await rematchService.expireIfDue(room.id, {
+          prisma: prisma as unknown as RematchPrismaClient,
+          io: deps.io,
+          lifecycleManager:
+            deps.lifecycleManager ?? defaultRoomLifecycleManager,
+          matchCountdownService,
+          now: deps.now,
+        });
+      } else {
+        rematchService.ensureExpiryTimer(
+          room.id,
+          latestMatch.rematchExpiresAt.getTime(),
+          {
+            prisma: prisma as unknown as RematchPrismaClient,
+            io: deps.io,
+            lifecycleManager:
+              deps.lifecycleManager ?? defaultRoomLifecycleManager,
+            matchCountdownService,
+            onCountdownCompleted: deps.onCountdownCompleted,
+            now: deps.now,
+          },
+        );
       }
     }
 

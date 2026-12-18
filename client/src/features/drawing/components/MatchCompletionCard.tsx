@@ -1,4 +1,9 @@
-import type { MatchResultPayload, PlayerState } from '@draw-battle/shared';
+import type {
+  MatchResultPayload,
+  PlayerState,
+  RematchUpdatedPayload,
+} from '@draw-battle/shared';
+import { formatRemainingSeconds } from '../../room/roomHelpers';
 
 export interface MatchCompletionCardProps {
   readonly matchResult: MatchResultPayload;
@@ -7,6 +12,14 @@ export interface MatchCompletionCardProps {
   readonly onLeaveRoom?: () => void;
   readonly isLeavingRoom?: boolean;
   readonly leaveError?: string | null;
+  readonly rematch?: RematchUpdatedPayload | null;
+  readonly onRequestRematch?: () => void;
+  readonly onAcceptRematch?: () => void;
+  readonly onDeclineRematch?: () => void;
+  readonly isRematchBusy?: boolean;
+  readonly rematchError?: string | null;
+  readonly isConnected?: boolean;
+  readonly nowMs?: number;
 }
 
 /**
@@ -20,6 +33,14 @@ export function MatchCompletionCard({
   onLeaveRoom,
   isLeavingRoom = false,
   leaveError = null,
+  rematch = null,
+  onRequestRematch,
+  onAcceptRematch,
+  onDeclineRematch,
+  isRematchBusy = false,
+  rematchError = null,
+  isConnected = true,
+  nowMs = Date.now(),
 }: MatchCompletionCardProps) {
   const playerNameById = new Map(
     players.map((player) => [player.guestId, player.username]),
@@ -124,29 +145,115 @@ export function MatchCompletionCard({
         })}
       </div>
 
+      {rematch?.status === 'pending' ? (
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border-2 border-[var(--db-border-strong,#242238)] bg-[var(--db-surface,#FFFFFF)] px-4 py-3 text-sm"
+          role="status"
+          data-testid="rematch-pending-banner"
+        >
+          {rematch.acceptedGuestIds.includes(currentGuestId) ? (
+            <span data-testid="rematch-waiting-banner">
+              Waiting for opponent to accept rematch
+              {rematch.expiresAt
+                ? ` (${formatRemainingSeconds(rematch.expiresAt, nowMs)}s)`
+                : ''}
+              …
+            </span>
+          ) : (
+            <>
+              <span className="font-semibold">
+                {playerNameById.get(rematch.requestedByGuestId ?? '') ??
+                  'Opponent'}{' '}
+                wants a rematch
+                {rematch.expiresAt
+                  ? ` (${formatRemainingSeconds(rematch.expiresAt, nowMs)}s)`
+                  : ''}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={!isConnected || isRematchBusy}
+                  data-testid="accept-rematch-btn"
+                  onClick={onAcceptRematch}
+                >
+                  Accept Rematch
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={!isConnected || isRematchBusy}
+                  data-testid="decline-rematch-btn"
+                  onClick={onDeclineRematch}
+                >
+                  Decline
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      ) : rematch?.status === 'declined' || rematch?.status === 'expired' ? (
+        <div
+          className="banner banner-info"
+          role="status"
+          data-testid="rematch-ended-banner"
+        >
+          <span>
+            {rematch.status === 'declined'
+              ? 'Rematch declined — returning to lobby…'
+              : 'Rematch request timed out — returning to lobby…'}
+          </span>
+        </div>
+      ) : null}
+
+      {rematchError ? (
+        <p className="form-alert" role="alert" data-testid="rematch-error">
+          {rematchError}
+        </p>
+      ) : null}
+
       {leaveError ? (
         <p className="form-alert" role="alert">
           {leaveError}
         </p>
       ) : null}
 
-      {onLeaveRoom ? (
+      {onLeaveRoom ||
+      (onRequestRematch &&
+        matchResult.status === 'MATCH_COMPLETED' &&
+        (!rematch || rematch.status !== 'pending')) ? (
         <div
           style={{
             display: 'flex',
             justifyContent: 'flex-end',
+            flexWrap: 'wrap',
             gap: '0.75rem',
           }}
         >
-          <button
-            type="button"
-            className="btn btn-primary btn-sm"
-            disabled={isLeavingRoom}
-            data-testid="leave-completed-room-btn"
-            onClick={onLeaveRoom}
-          >
-            {isLeavingRoom ? 'Leaving…' : 'Leave Room'}
-          </button>
+          {onRequestRematch &&
+          matchResult.status === 'MATCH_COMPLETED' &&
+          (!rematch || rematch.status !== 'pending') ? (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={!isConnected || isRematchBusy || isLeavingRoom}
+              data-testid="play-again-btn"
+              onClick={onRequestRematch}
+            >
+              {isRematchBusy ? 'Requesting…' : 'Play Again'}
+            </button>
+          ) : null}
+          {onLeaveRoom ? (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={isLeavingRoom}
+              data-testid="leave-completed-room-btn"
+              onClick={onLeaveRoom}
+            >
+              {isLeavingRoom ? 'Leaving…' : 'Leave Room'}
+            </button>
+          ) : null}
         </div>
       ) : null}
     </section>

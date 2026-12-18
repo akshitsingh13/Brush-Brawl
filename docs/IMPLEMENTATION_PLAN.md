@@ -608,19 +608,19 @@ Only the final score is shown to players during live matches; do not expose the 
 
 ### M6.2 — Drawing downloads and share actions
 
-- [ ] Allow both players to download either drawing as PNG.
-- [ ] Implement share actions with a preset message containing the website link.
-- [ ] Offer branded and clean drawing-share image options where supported.
-- [ ] Add the final production domain to share content once available.
+- [x] Allow both players to download either drawing as PNG.
+- [x] Implement share actions with a preset message containing the website link.
+- [x] Offer branded and clean drawing-share image options where supported.
+- [x] Add the final production domain to share content once available.
 
 ### M6.3 — Reactions, rematch and in-match chat
 
-- [ ] Implement real-time emoji reactions on revealed drawings/results.
-- [ ] Implement Play Again and Return to Lobby.
-- [ ] Require both players to accept a rematch within 30 seconds.
-- [ ] If declined or unanswered, return both players to the lobby.
-- [ ] Reuse settings, select fresh words and reset scores for a rematch.
-- [ ] Implement a modular, collapsible, responsive `MatchChatPanel` during active matches and results, reusing existing M3.4 chat contracts/services, authorization, rate limits, and chat moderation/reporting without obstructing drawing *(requires confirmation on in-round unrestricted text chat vs. in-round preset messages per `GAME_RULES.md` §11.2 / `PRD.md`)*.
+- [x] Implement real-time emoji reactions on revealed drawings/results.
+- [x] Implement Play Again and Return to Lobby.
+- [x] Require both players to accept a rematch within 30 seconds.
+- [x] If declined or unanswered, return both players to the lobby.
+- [x] Reuse settings, select fresh words and reset scores for a rematch.
+- [x] Implement a modular, collapsible, responsive `MatchChatPanel` during active matches and results, reusing existing M3.4 chat contracts/services, authorization, rate limits, and chat moderation/reporting without obstructing drawing (preset messages during active rounds/Sudden Death; full text chat in results/completed states).
 
 ### M6.4 — Return-to-lobby, active-game leave/forfeit and cleanup
 

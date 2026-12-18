@@ -8,8 +8,10 @@ import {
   presetSendPayloadSchema,
   REACTION_ALLOWED_STATUSES,
   reactionSendPayloadSchema,
+  rematchRequestPayloadSchema,
   SOCKET_EVENTS,
   SOCKET_MAX_HTTP_BUFFER_SIZE,
+  TEXT_CHAT_ALLOWED_STATUSES,
   type ClientToServerEvents,
   type ServerToClientEvents,
 } from '@draw-battle/shared';
@@ -33,6 +35,11 @@ import {
   type MatchRecoveryPrismaClient,
   type MatchRecoveryService,
 } from '../modules/match/matchRecovery.service.js';
+import {
+  defaultMatchRematchService,
+  type MatchRematchService,
+  type RematchPrismaClient,
+} from '../modules/match/matchRematch.service.js';
 import {
   defaultMatchSubmissionService,
   type MatchSubmissionPrismaClient,
@@ -101,7 +108,8 @@ export interface CreateSocketServerOptions {
       RoomLifecyclePrismaClient &
         RoundAuthorizationPrismaClient &
         MatchCountdownPrismaClient &
-        MatchSubmissionPrismaClient
+        MatchSubmissionPrismaClient &
+        RematchPrismaClient
     >;
   joinRequestStore?: JoinRequestStore;
   hostTransferStore?: HostTransferStore;
@@ -112,6 +120,7 @@ export interface CreateSocketServerOptions {
   matchTimerService?: MatchTimerService;
   matchSubmissionService?: MatchSubmissionService;
   matchRecoveryService?: MatchRecoveryService;
+  matchRematchService?: MatchRematchService;
   submissionArtifactStore?: SubmissionArtifactStore;
   onCountdownCompleted?: (
     context: CountdownCompletedContext,
@@ -145,6 +154,8 @@ export function createSocketServer(
     options.matchSubmissionService ?? defaultMatchSubmissionService;
   const matchRecoveryService =
     options.matchRecoveryService ?? defaultMatchRecoveryService;
+  const matchRematchService =
+    options.matchRematchService ?? defaultMatchRematchService;
   const submissionArtifactStore =
     options.submissionArtifactStore ?? defaultSubmissionArtifactStore;
   const roundAuth = options.roundAuth;
@@ -392,7 +403,7 @@ export function createSocketServer(
           payload,
           {
             prisma: lifecyclePrisma as RoomsPrismaClient | undefined,
-            allowedStatuses: ['LOBBY'],
+            allowedStatuses: TEXT_CHAT_ALLOWED_STATUSES,
           },
         );
         lifecycleManager.assertActiveSocket(guest.guestId, socket.id);
@@ -470,6 +481,41 @@ export function createSocketServer(
         ack?.({ ok: true, data: result });
       } catch (error) {
         ack?.(toSocketErrorResponse(error, 'Unable to send reaction.'));
+      }
+    });
+
+    socket.on(SOCKET_EVENTS.REMATCH_REQUEST, async (payload, ack) => {
+      try {
+        const initialGuest = getAuthenticatedSocketGuest(socket);
+        lifecycleManager.assertActiveSocket(initialGuest.guestId, socket.id);
+        const { guest, data } = await authorizeSocketRoomCommand(
+          socket,
+          rematchRequestPayloadSchema,
+          payload,
+          {
+            prisma: lifecyclePrisma as RoomsPrismaClient | undefined,
+            allowedStatuses: ['MATCH_COMPLETED'],
+          },
+        );
+        lifecycleManager.assertActiveSocket(guest.guestId, socket.id);
+        const result = await matchRematchService.handleRematchAction(
+          guest,
+          data,
+          {
+            prisma: options.prisma as RematchPrismaClient | undefined,
+            io,
+            lifecycleManager,
+            matchCountdownService,
+            onCountdownCompleted: options.onCountdownCompleted,
+            assertActiveSocket: () =>
+              lifecycleManager.assertActiveSocket(guest.guestId, socket.id),
+          },
+        );
+        ack?.({ ok: true, data: result });
+      } catch (error) {
+        ack?.(
+          toSocketErrorResponse(error, 'Unable to process rematch action.'),
+        );
       }
     });
 

@@ -1,7 +1,12 @@
-import type {
-  GameStartedPayload,
-  GuestIdentity,
-  RoomState,
+import {
+  SOCKET_EVENTS,
+  type GameStartedPayload,
+  type GuestIdentity,
+  type LobbyChatMessage,
+  type PresetMessageId,
+  type PresetMessagePayload,
+  type RoomState,
+  type SocketAck,
 } from '@draw-battle/shared';
 import { useCallback, useEffect, useState } from 'react';
 import { leaveRoom, retrySubmissionEvaluation } from '../../../services/api';
@@ -16,11 +21,14 @@ import { useDrawingSync } from '../hooks/useDrawingSync';
 import { useEvaluationStatus } from '../hooks/useEvaluationStatus';
 import { useMatchProgression } from '../hooks/useMatchProgression';
 import { useMatchRecovery } from '../hooks/useMatchRecovery';
+import { useMatchReactions, useMatchRematch } from '../hooks/useMatchSocial';
 import { useRoundResult } from '../hooks/useRoundResult';
 import { useRoundReveal } from '../hooks/useRoundReveal';
 import type { DrawingSyncSocket } from '../sync/DrawingSyncController';
 import { DrawingWorkspace } from './DrawingWorkspace';
+import { MatchChatPanel } from './MatchChatPanel';
 import { MatchCompletionCard } from './MatchCompletionCard';
+import { MatchReactionBar } from './MatchReactionBar';
 import { RoundRevealPanel } from './RoundRevealPanel';
 
 export interface ActiveMatchScreenProps {
@@ -29,6 +37,9 @@ export interface ActiveMatchScreenProps {
   readonly socket: TypedClientSocket | null;
   readonly connectionState: SocketConnectionState;
   readonly initialActiveRound: GameStartedPayload | null;
+  readonly chatMessages?: LobbyChatMessage[];
+  readonly presetMessages?: ReadonlyArray<PresetMessagePayload>;
+  readonly isLoadingChat?: boolean;
   readonly onRoomUpdated?: (room: RoomState | null) => void;
 }
 
@@ -43,6 +54,9 @@ export function ActiveMatchScreen({
   socket,
   connectionState,
   initialActiveRound,
+  chatMessages = [],
+  presetMessages = [],
+  isLoadingChat = false,
   onRoomUpdated,
 }: ActiveMatchScreenProps) {
   const [engine, setEngine] = useState<DrawingEngine | null>(null);
@@ -97,6 +111,19 @@ export function ActiveMatchScreen({
     guestId: guest.guestId,
     roomId: room.id,
     roundId: activeRoundId,
+  });
+
+  const matchReactions = useMatchReactions({
+    socket,
+    roomId: room.id,
+    isConnected: connectionState === 'connected',
+  });
+
+  const matchRematch = useMatchRematch({
+    socket,
+    roomId: room.id,
+    isConnected: connectionState === 'connected',
+    recoveredRematch: matchRecovery.recovery?.rematch ?? null,
   });
 
   // Sync live GAME_STARTED events into progression coordinator
@@ -163,7 +190,11 @@ export function ActiveMatchScreen({
   // Tick authoritative timer display against server endsAt
   useEffect(() => {
     const deadlineIso =
-      activeRound?.endsAt ?? progression.countdown?.endsAt ?? null;
+      activeRound?.endsAt ??
+      progression.countdown?.endsAt ??
+      (matchRematch.rematch?.status === 'pending'
+        ? matchRematch.rematch.expiresAt
+        : null);
     if (!deadlineIso) {
       return;
     }
@@ -172,7 +203,12 @@ export function ActiveMatchScreen({
       setNowMs(Date.now());
     }, 250);
     return () => clearInterval(interval);
-  }, [activeRound?.endsAt, progression.countdown?.endsAt]);
+  }, [
+    activeRound?.endsAt,
+    progression.countdown?.endsAt,
+    matchRematch.rematch?.status,
+    matchRematch.rematch?.expiresAt,
+  ]);
 
   const handleSubmitDrawing = useCallback(async () => {
     if (
@@ -229,6 +265,32 @@ export function ActiveMatchScreen({
       room.id,
       roundResult.coordinator,
     ],
+  );
+
+  const handleSendPresetMessage = useCallback(
+    async (presetId: PresetMessageId): Promise<void> => {
+      if (!socket || connectionState !== 'connected') {
+        throw new Error('Not connected to room.');
+      }
+      await new Promise<void>((resolve, reject) => {
+        socket.emit(
+          SOCKET_EVENTS.PRESET_SEND,
+          { roomId: room.id, presetId },
+          (response: SocketAck<PresetMessagePayload>) => {
+            if (!response?.ok) {
+              reject(
+                new Error(
+                  response?.error?.message ?? 'Unable to send quick message.',
+                ),
+              );
+              return;
+            }
+            resolve();
+          },
+        );
+      });
+    },
+    [connectionState, room.id, socket],
   );
 
   const handleLeaveCompletedRoom = useCallback(async () => {
@@ -366,6 +428,23 @@ export function ActiveMatchScreen({
               onLeaveRoom={() => void handleLeaveCompletedRoom()}
               isLeavingRoom={isLeavingRoom}
               leaveError={leaveError}
+              rematch={matchRematch.rematch}
+              onRequestRematch={() => void matchRematch.requestRematch()}
+              onAcceptRematch={() => void matchRematch.acceptRematch()}
+              onDeclineRematch={() => void matchRematch.declineRematch()}
+              isRematchBusy={matchRematch.isBusy}
+              rematchError={matchRematch.error}
+              isConnected={connectionState === 'connected'}
+              nowMs={nowMs}
+            />
+            <MatchReactionBar
+              players={room.players}
+              currentGuestId={guest.guestId}
+              reactions={matchReactions.reactions}
+              isConnected={connectionState === 'connected'}
+              isSending={matchReactions.isSending}
+              error={matchReactions.error}
+              onSendReaction={matchReactions.sendReaction}
             />
             {reveal.status !== 'idle' ? (
               <RoundRevealPanel
@@ -386,16 +465,27 @@ export function ActiveMatchScreen({
         )
       ) : isEvaluatingOrResult ? (
         reveal.status !== 'idle' ? (
-          <RoundRevealPanel
-            state={reveal}
-            players={room.players}
-            currentGuestId={guest.guestId}
-            roundResult={roundResult.result}
-            evaluationStatus={evaluationStatus.status}
-            onRetrySubmission={handleRetryEvaluation}
-            isRetryingSubmissionId={retryingSubmissionId}
-            retryError={retryError}
-          />
+          <div className="flex flex-col gap-4">
+            <RoundRevealPanel
+              state={reveal}
+              players={room.players}
+              currentGuestId={guest.guestId}
+              roundResult={roundResult.result}
+              evaluationStatus={evaluationStatus.status}
+              onRetrySubmission={handleRetryEvaluation}
+              isRetryingSubmissionId={retryingSubmissionId}
+              retryError={retryError}
+            />
+            <MatchReactionBar
+              players={room.players}
+              currentGuestId={guest.guestId}
+              reactions={matchReactions.reactions}
+              isConnected={connectionState === 'connected'}
+              isSending={matchReactions.isSending}
+              error={matchReactions.error}
+              onSendReaction={matchReactions.sendReaction}
+            />
+          </div>
         ) : (
           <p className="shell-status" data-testid="reveal-pending-status">
             {matchRecovery.status === 'error'
@@ -416,6 +506,18 @@ export function ActiveMatchScreen({
             : (matchRecovery.error ?? 'Waiting for active round details…')}
         </p>
       )}
+
+      <MatchChatPanel
+        roomId={room.id}
+        roomStatus={effectiveStatus}
+        currentGuestId={guest.guestId}
+        players={room.players}
+        chatMessages={chatMessages}
+        presetMessages={presetMessages}
+        isLoadingChat={isLoadingChat}
+        isConnected={connectionState === 'connected'}
+        onSendPreset={handleSendPresetMessage}
+      />
     </div>
   );
 }
