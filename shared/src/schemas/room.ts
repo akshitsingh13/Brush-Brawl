@@ -76,6 +76,7 @@ export const roomStateSchema = z
     players: z.array(playerStateSchema).max(MAX_PLAYERS_PER_ROOM),
     hostId: z.string().min(1),
     joinOpen: z.boolean(),
+    currentRoundNumber: z.number().int().min(0).optional(),
     createdAt: z.iso.datetime(),
   })
   .superRefine((room, ctx) => {

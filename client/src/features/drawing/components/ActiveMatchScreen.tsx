@@ -1,5 +1,6 @@
 import {
   SOCKET_EVENTS,
+  type GameCountdownPayload,
   type GameStartedPayload,
   type GuestIdentity,
   type LobbyChatMessage,
@@ -12,6 +13,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { leaveRoom, retrySubmissionEvaluation } from '../../../services/api';
 import { getErrorMessage } from '../../../utils/errors';
 import { formatRemainingSeconds } from '../../room/roomHelpers';
+import { useAppPreferences } from '../../preferences/appPreferencesContext';
 import type {
   SocketConnectionState,
   TypedClientSocket,
@@ -21,7 +23,11 @@ import { useDrawingSync } from '../hooks/useDrawingSync';
 import { useEvaluationStatus } from '../hooks/useEvaluationStatus';
 import { useMatchProgression } from '../hooks/useMatchProgression';
 import { useMatchRecovery } from '../hooks/useMatchRecovery';
-import { useMatchReactions, useMatchRematch } from '../hooks/useMatchSocial';
+import {
+  useMatchReactions,
+  useMatchRematch,
+  useResultsReturn,
+} from '../hooks/useMatchSocial';
 import { useRoundResult } from '../hooks/useRoundResult';
 import { useRoundReveal } from '../hooks/useRoundReveal';
 import type { DrawingSyncSocket } from '../sync/DrawingSyncController';
@@ -29,6 +35,7 @@ import { DrawingWorkspace } from './DrawingWorkspace';
 import { MatchChatPanel } from './MatchChatPanel';
 import { MatchCompletionCard } from './MatchCompletionCard';
 import { MatchReactionBar } from './MatchReactionBar';
+import { NextRoundCountdown } from './NextRoundCountdown';
 import { RoundRevealPanel } from './RoundRevealPanel';
 
 export interface ActiveMatchScreenProps {
@@ -37,6 +44,7 @@ export interface ActiveMatchScreenProps {
   readonly socket: TypedClientSocket | null;
   readonly connectionState: SocketConnectionState;
   readonly initialActiveRound: GameStartedPayload | null;
+  readonly initialCountdown?: GameCountdownPayload | null;
   readonly chatMessages?: LobbyChatMessage[];
   readonly presetMessages?: ReadonlyArray<PresetMessagePayload>;
   readonly isLoadingChat?: boolean;
@@ -54,6 +62,7 @@ export function ActiveMatchScreen({
   socket,
   connectionState,
   initialActiveRound,
+  initialCountdown = null,
   chatMessages = [],
   presetMessages = [],
   isLoadingChat = false,
@@ -64,12 +73,14 @@ export function ActiveMatchScreen({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isLeavingRoom, setIsLeavingRoom] = useState(false);
+  const [confirmingLeaveMatch, setConfirmingLeaveMatch] = useState(false);
   const [leaveError, setLeaveError] = useState<string | null>(null);
   const [retryingSubmissionId, setRetryingSubmissionId] = useState<
     string | null
   >(null);
   const [retryError, setRetryError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const { playSfx } = useAppPreferences();
 
   const syncSocket = socket as DrawingSyncSocket | null;
 
@@ -126,12 +137,26 @@ export function ActiveMatchScreen({
     recoveredRematch: matchRecovery.recovery?.rematch ?? null,
   });
 
+  const resultsReturn = useResultsReturn({
+    socket,
+    roomId: room.id,
+    isConnected: connectionState === 'connected',
+    recoveredReturn: matchRecovery.recovery?.resultsReturn ?? null,
+  });
+
   // Sync live GAME_STARTED events into progression coordinator
   useEffect(() => {
     if (initialActiveRound) {
       progression.coordinator.handleGameStartedEvent(initialActiveRound);
     }
   }, [initialActiveRound, progression.coordinator]);
+
+  // Sync live GAME_COUNTDOWN events into progression coordinator
+  useEffect(() => {
+    if (initialCountdown) {
+      progression.coordinator.handleCountdownEvent(initialCountdown);
+    }
+  }, [initialCountdown, progression.coordinator]);
 
   // Reset per-round submission flags when round changes
   useEffect(() => {
@@ -142,12 +167,12 @@ export function ActiveMatchScreen({
   }, [activeRoundId]);
 
   // Keep opponent disconnect presence in sync with ROOM_UPDATED
+  const { recover, syncRoomPresence } = matchRecovery;
   useEffect(() => {
-    matchRecovery.syncRoomPresence(room);
-  }, [matchRecovery, room]);
+    syncRoomPresence(room);
+  }, [syncRoomPresence, room]);
 
   // Restore full match state on initial mount / browser refresh / reconnect
-  const { recover } = matchRecovery;
   const { coordinator: progressionCoord } = progression;
   const { coordinator: revealCoord } = reveal;
   const { coordinator: evalStatusCoord } = evaluationStatus;
@@ -172,20 +197,75 @@ export function ActiveMatchScreen({
     room.id,
   ]);
 
-  // Enforce read-only canvas when restored or submitted, and clear stale submit errors once confirmed
+  // Play gameplay SFX with dedupe keys so rerenders/duplicate deliveries never replay
   useEffect(() => {
-    if (drawingSync.submissionConfirmed) {
+    if (progression.phase === 'countdown' && progression.countdown) {
+      void playSfx(
+        'countdown',
+        `countdown:${progression.countdown.matchId}:${progression.countdown.endsAt}`,
+      );
+    }
+  }, [playSfx, progression.countdown, progression.phase]);
+
+  useEffect(() => {
+    if (activeRound?.roundId) {
+      void playSfx('round_start', `round_start:${activeRound.roundId}`);
+    }
+  }, [activeRound?.roundId, playSfx]);
+
+  useEffect(() => {
+    if (hasSubmitted && activeRoundId) {
+      void playSfx('submission', `submission:${activeRoundId}`);
+    }
+  }, [activeRoundId, hasSubmitted, playSfx]);
+
+  useEffect(() => {
+    if (reveal.status === 'ready' && activeRoundId && !roundResult.result) {
+      void playSfx('round_end', `round_end:${activeRoundId}`);
+      void playSfx('judging', `judging:${activeRoundId}`);
+    }
+  }, [activeRoundId, playSfx, reveal.status, roundResult.result]);
+
+  useEffect(() => {
+    if (roundResult.result) {
+      void playSfx(
+        'score_reveal',
+        `score_reveal:${roundResult.result.roundId}`,
+      );
+    }
+  }, [playSfx, roundResult.result]);
+
+  useEffect(() => {
+    if (progression.matchResult) {
+      void playSfx(
+        'winner_celebration',
+        `winner:${progression.matchResult.matchId}`,
+      );
+    }
+  }, [playSfx, progression.matchResult]);
+
+  // Enforce read-only canvas when restored or submitted, and clear stale submit errors once confirmed
+  const {
+    markLocked: markDrawingLocked,
+    status: drawingSyncStatus,
+    submissionConfirmed: drawingSubmissionConfirmed,
+  } = drawingSync;
+
+  useEffect(() => {
+    if (drawingSubmissionConfirmed) {
       setHasSubmitted(true);
       setSubmitError(null);
     }
-  }, [drawingSync.submissionConfirmed]);
+  }, [drawingSubmissionConfirmed]);
 
   useEffect(() => {
-    if (hasSubmitted || drawingSync.status === 'locked') {
+    if (hasSubmitted || drawingSyncStatus === 'locked') {
       engine?.setReadOnly(true);
-      drawingSync.markLocked();
+      if (drawingSyncStatus !== 'locked') {
+        markDrawingLocked();
+      }
     }
-  }, [drawingSync, engine, hasSubmitted]);
+  }, [drawingSyncStatus, engine, hasSubmitted, markDrawingLocked]);
 
   // Tick authoritative timer display against server endsAt
   useEffect(() => {
@@ -194,6 +274,9 @@ export function ActiveMatchScreen({
       progression.countdown?.endsAt ??
       (matchRematch.rematch?.status === 'pending'
         ? matchRematch.rematch.expiresAt
+        : null) ??
+      (resultsReturn.resultsReturn?.status === 'pending'
+        ? resultsReturn.resultsReturn.expiresAt
         : null);
     if (!deadlineIso) {
       return;
@@ -208,6 +291,8 @@ export function ActiveMatchScreen({
     progression.countdown?.endsAt,
     matchRematch.rematch?.status,
     matchRematch.rematch?.expiresAt,
+    resultsReturn.resultsReturn?.status,
+    resultsReturn.resultsReturn?.expiresAt,
   ]);
 
   const handleSubmitDrawing = useCallback(async () => {
@@ -329,6 +414,14 @@ export function ActiveMatchScreen({
     progression.phase === 'match_completed' ||
     effectiveStatus === 'MATCH_COMPLETED' ||
     effectiveStatus === 'INTERRUPTED';
+  const activeBetweenRoundCountdown =
+    progression.phase === 'countdown' &&
+    progression.countdown &&
+    !progression.countdown.cancelled
+      ? progression.countdown
+      : null;
+  const isBetweenRoundCountdown =
+    !isMatchCompleted && Boolean(activeBetweenRoundCountdown);
 
   const remainingRoundSeconds = activeRound
     ? formatRemainingSeconds(activeRound.endsAt, nowMs)
@@ -349,12 +442,17 @@ export function ActiveMatchScreen({
             className="text-xl font-extrabold text-[var(--db-ink,#242238)]"
             data-testid="active-round-word"
           >
-            {activeRound ? `Draw: ${activeRound.targetWord}` : 'Draw Battle'}
+            {activeRound && !isBetweenRoundCountdown
+              ? `Draw: ${activeRound.targetWord}`
+              : 'Draw Battle'}
           </h1>
         </div>
 
         <div className="flex items-center gap-3">
-          {activeRound && !isEvaluatingOrResult && !isMatchCompleted ? (
+          {activeRound &&
+          !isEvaluatingOrResult &&
+          !isMatchCompleted &&
+          !isBetweenRoundCountdown ? (
             <span
               className="rounded-full border-2 border-[var(--db-border-strong,#242238)] bg-[var(--db-surface,#FFFFFF)] px-3 py-1 text-sm font-extrabold text-[var(--db-ink,#242238)]"
               data-testid="round-timer-display"
@@ -363,7 +461,9 @@ export function ActiveMatchScreen({
             </span>
           ) : null}
 
-          {!isEvaluatingOrResult && !isMatchCompleted ? (
+          {!isEvaluatingOrResult &&
+          !isMatchCompleted &&
+          !isBetweenRoundCountdown ? (
             <button
               type="button"
               className="btn btn-primary btn-sm"
@@ -383,8 +483,72 @@ export function ActiveMatchScreen({
                   : 'Submit Drawing'}
             </button>
           ) : null}
+
+          {!isMatchCompleted ? (
+            <button
+              type="button"
+              className="btn btn-tertiary btn-sm"
+              disabled={isLeavingRoom}
+              data-testid="leave-game-btn"
+              onClick={() => {
+                setLeaveError(null);
+                setConfirmingLeaveMatch(true);
+              }}
+            >
+              Leave Game
+            </button>
+          ) : null}
         </div>
       </header>
+
+      {confirmingLeaveMatch && !isMatchCompleted ? (
+        <div
+          role="alertdialog"
+          aria-modal="false"
+          aria-labelledby="leave-game-confirm-title"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-[var(--db-border-strong,#242238)] bg-[var(--db-paper,#FFFDF7)] p-4"
+          data-testid="leave-game-confirm-dialog"
+        >
+          <div className="flex flex-col gap-1">
+            <strong
+              id="leave-game-confirm-title"
+              className="text-sm font-extrabold text-[var(--db-ink,#242238)]"
+            >
+              Leave active match?
+            </strong>
+            <span className="text-xs text-[var(--db-ink-muted,#5A5672)]">
+              Leaving an active match counts as a forfeit and awards the win to
+              your opponent.
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className="btn btn-destructive btn-sm"
+              disabled={isLeavingRoom}
+              data-testid="confirm-leave-game-btn"
+              onClick={() => void handleLeaveCompletedRoom()}
+            >
+              {isLeavingRoom ? 'Leaving…' : 'Forfeit & Leave'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-tertiary btn-sm"
+              disabled={isLeavingRoom}
+              data-testid="cancel-leave-game-btn"
+              onClick={() => setConfirmingLeaveMatch(false)}
+            >
+              Stay in Match
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {leaveError && !isMatchCompleted ? (
+        <p className="form-alert" role="alert">
+          {leaveError}
+        </p>
+      ) : null}
 
       {matchRecovery.opponentDisconnected ? (
         <div
@@ -405,19 +569,6 @@ export function ActiveMatchScreen({
         </p>
       ) : null}
 
-      {progression.phase === 'countdown' && progression.countdown ? (
-        <div
-          className="banner banner-info"
-          role="status"
-          data-testid="next-round-countdown-banner"
-        >
-          <span>
-            Next round starting in{' '}
-            {formatRemainingSeconds(progression.countdown.endsAt, nowMs)}s…
-          </span>
-        </div>
-      ) : null}
-
       {isMatchCompleted ? (
         progression.matchResult ? (
           <div className="flex flex-col gap-4">
@@ -434,6 +585,10 @@ export function ActiveMatchScreen({
               onDeclineRematch={() => void matchRematch.declineRematch()}
               isRematchBusy={matchRematch.isBusy}
               rematchError={matchRematch.error}
+              resultsReturn={resultsReturn.resultsReturn}
+              onReturnToLobby={() => void resultsReturn.requestReturnToLobby()}
+              isReturningToLobby={resultsReturn.isBusy}
+              returnError={resultsReturn.error}
               isConnected={connectionState === 'connected'}
               nowMs={nowMs}
             />
@@ -463,6 +618,13 @@ export function ActiveMatchScreen({
               : 'Loading match result…'}
           </p>
         )
+      ) : activeBetweenRoundCountdown ? (
+        <NextRoundCountdown
+          countdown={activeBetweenRoundCountdown}
+          totalRegularRounds={room.settings.rounds}
+          nowMs={nowMs}
+          players={room.players}
+        />
       ) : isEvaluatingOrResult ? (
         reveal.status !== 'idle' ? (
           <div className="flex flex-col gap-4">
@@ -500,11 +662,33 @@ export function ActiveMatchScreen({
           <DrawingWorkspace onEngineReady={setEngine} />
         </div>
       ) : (
-        <p className="shell-status" data-testid="round-unavailable-status">
-          {matchRecovery.status === 'recovering'
-            ? 'Restoring active round…'
-            : (matchRecovery.error ?? 'Waiting for active round details…')}
-        </p>
+        <div className="flex flex-col items-start gap-2">
+          <p className="shell-status" data-testid="round-unavailable-status">
+            {matchRecovery.status === 'recovering'
+              ? 'Recovering active match…'
+              : (matchRecovery.error ?? 'Waiting for active round details…')}
+          </p>
+          {matchRecovery.status === 'error' ? (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              data-testid="retry-match-recovery-btn"
+              onClick={() =>
+                void recover({
+                  progression: progressionCoord,
+                  reveal: revealCoord,
+                  evaluationStatus: evalStatusCoord,
+                  roundResult: resultCoord,
+                  onRoundSubmittedRestore: (submitted) => {
+                    setHasSubmitted(submitted);
+                  },
+                })
+              }
+            >
+              Retry Recovery
+            </button>
+          ) : null}
+        </div>
       )}
 
       <MatchChatPanel

@@ -10,6 +10,8 @@ import {
   readGuestPreferences,
   writeGuestPreferences,
 } from '../features/guest/guestPreferences';
+import { PreferencesQuickBar } from '../features/preferences/SettingsModal';
+import { AppPreferencesProvider } from '../features/preferences/useAppPreferences';
 import { ActiveMatchScreen } from '../features/drawing/components/ActiveMatchScreen';
 import { LobbyScreen } from '../features/room/LobbyScreen';
 import { RoomEntryPanel } from '../features/room/RoomEntryPanel';
@@ -57,6 +59,25 @@ export default function App() {
     guest,
     initialRoom,
   });
+
+  async function restoreSession() {
+    setRestoreError(null);
+    setIsRestoring(true);
+    try {
+      const restored = await fetchGuestSession();
+      setGuest(restored);
+      if (restored) {
+        const activeRoom = await fetchCurrentRoom();
+        setInitialRoom(activeRoom);
+      }
+    } catch (error) {
+      setRestoreError(
+        getErrorMessage(error, 'Could not check your previous guest session.'),
+      );
+    } finally {
+      setIsRestoring(false);
+    }
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -108,82 +129,119 @@ export default function App() {
     setGuest(created);
   }
 
+  function handleGuestUpdated(updated: GuestIdentity) {
+    writeGuestPreferences({
+      username: updated.username,
+      avatar: updated.avatar,
+    });
+    setGuest(updated);
+  }
+
+  const hasSavedGuestPreferences = Boolean(preferences.username);
   const isWideView = Boolean(guest && !isRestoring);
-  const screen = resolveAppScreen({ isRestoring, guest, room });
+  const screen = resolveAppScreen({
+    isRestoring,
+    guest,
+    room,
+    countdown,
+    hasSavedGuestPreferences,
+  });
 
   return (
-    <main className="shell">
-      <section className={`shell-card ${isWideView ? 'shell-card--wide' : ''}`}>
-        {screen === 'RESTORING' ? (
-          <>
-            <p className="shell-badge">Draw Battle · Guest Entry</p>
-            <h1 className="shell-title">Draw Battle</h1>
-            <p className="shell-status" aria-busy="true">
-              Restoring guest session…
-            </p>
-          </>
-        ) : screen === 'ACTIVE_MATCH' && guest && room ? (
-          <ActiveMatchScreen
-            guest={guest}
-            room={room}
-            socket={socket}
-            connectionState={connectionState}
-            initialActiveRound={activeRound}
-            chatMessages={chatMessages}
-            presetMessages={presetMessages}
-            isLoadingChat={isLoadingChat}
-            onRoomUpdated={setRoom}
-          />
-        ) : screen === 'LOBBY' && guest && room ? (
-          <LobbyScreen
-            guest={guest}
-            room={room}
-            connectionState={connectionState}
-            socketError={socketError}
-            pendingJoinRequests={pendingJoinRequests}
-            onRemovePendingJoinRequest={removePendingJoinRequest}
-            pendingHostTransfer={pendingHostTransfer}
-            chatMessages={chatMessages}
-            isLoadingChat={isLoadingChat}
-            countdown={countdown}
-            onStartMatch={startMatch}
-            notice={notice}
-            onClearNotice={clearNotice}
-            onRoomUpdated={setRoom}
-          />
-        ) : screen === 'ROOM_ENTRY' && guest ? (
-          <>
-            <p className="shell-badge">Draw Battle · Private Rooms</p>
-            <h1 className="shell-title">Draw Battle</h1>
-            <p className="shell-subtitle">
-              Create a private 1v1 room or join with a friend&apos;s room code.
-            </p>
-            <RoomEntryPanel
+    <AppPreferencesProvider>
+      <main className="shell">
+        <section
+          className={`shell-card ${isWideView ? 'shell-card--wide' : ''}`}
+        >
+          <div className="mb-3 flex justify-end">
+            <PreferencesQuickBar />
+          </div>
+          {screen === 'RESTORING' ? (
+            <>
+              <p className="shell-badge">Draw Battle · Session Check</p>
+              <h1 className="shell-title">Draw Battle</h1>
+              <p className="shell-status" aria-busy="true">
+                Checking your session…
+              </p>
+            </>
+          ) : screen === 'ACTIVE_MATCH' && guest && room ? (
+            <ActiveMatchScreen
               guest={guest}
-              initialInviteCode={inviteCode}
-              outgoingJoinOutcome={outgoingJoinOutcome}
-              onClearOutgoingJoinOutcome={clearOutgoingJoinOutcome}
+              room={room}
+              socket={socket}
+              connectionState={connectionState}
+              initialActiveRound={activeRound}
+              initialCountdown={countdown}
+              chatMessages={chatMessages}
+              presetMessages={presetMessages}
+              isLoadingChat={isLoadingChat}
+              onRoomUpdated={setRoom}
+            />
+          ) : screen === 'LOBBY' && guest && room ? (
+            <LobbyScreen
+              guest={guest}
+              room={room}
+              connectionState={connectionState}
+              socketError={socketError}
+              pendingJoinRequests={pendingJoinRequests}
+              onRemovePendingJoinRequest={removePendingJoinRequest}
+              pendingHostTransfer={pendingHostTransfer}
+              chatMessages={chatMessages}
+              isLoadingChat={isLoadingChat}
+              countdown={countdown}
+              onStartMatch={startMatch}
               notice={notice}
               onClearNotice={clearNotice}
-              onRoomCreated={setRoom}
+              onGuestUpdated={handleGuestUpdated}
+              onRoomUpdated={setRoom}
             />
-          </>
-        ) : (
-          <>
-            <p className="shell-badge">Draw Battle · Guest Entry</p>
-            <h1 className="shell-title">Draw Battle</h1>
-            <p className="shell-subtitle">
-              Pick a username and avatar to jump into a 1v1 drawing battle.
-            </p>
-            <GuestEntryForm
-              initialUsername={preferences.username}
-              initialAvatar={preferences.avatar}
-              initialError={restoreError}
-              onSubmit={handleCreateGuest}
-            />
-          </>
-        )}
-      </section>
-    </main>
+          ) : screen === 'ROOM_ENTRY' && guest ? (
+            <>
+              <p className="shell-badge">Draw Battle · Private Rooms</p>
+              <h1 className="shell-title">Draw Battle</h1>
+              <p className="shell-subtitle">
+                Create a private 1v1 room or join with a friend&apos;s room
+                code.
+              </p>
+              <RoomEntryPanel
+                guest={guest}
+                initialInviteCode={inviteCode}
+                outgoingJoinOutcome={outgoingJoinOutcome}
+                onClearOutgoingJoinOutcome={clearOutgoingJoinOutcome}
+                notice={notice}
+                onClearNotice={clearNotice}
+                onRoomCreated={setRoom}
+              />
+            </>
+          ) : (
+            <>
+              <p className="shell-badge">Draw Battle · Guest Entry</p>
+              <h1 className="shell-title">Draw Battle</h1>
+              <p className="shell-subtitle">
+                Pick a username and avatar to jump into a 1v1 drawing battle.
+              </p>
+              {restoreError ? (
+                <div className="mb-3 flex justify-end">
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    data-testid="retry-restore-btn"
+                    onClick={() => void restoreSession()}
+                  >
+                    Retry Session Check
+                  </button>
+                </div>
+              ) : null}
+              <GuestEntryForm
+                initialUsername={preferences.username}
+                initialAvatar={preferences.avatar}
+                initialError={restoreError}
+                onSubmit={handleCreateGuest}
+              />
+            </>
+          )}
+        </section>
+      </main>
+    </AppPreferencesProvider>
   );
 }

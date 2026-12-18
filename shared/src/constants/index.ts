@@ -76,6 +76,12 @@ export const REMATCH_STATUSES = [
   'declined',
   'expired',
 ] as const;
+export const RESULTS_RETURN_STATUSES = [
+  'pending',
+  'completed',
+  'expired',
+] as const;
+export const RESULTS_RETURN_TIMEOUT_MS = 5 * 60 * 1000;
 export const REPORT_REASONS = [
   'harassment',
   'inappropriate_content',
@@ -188,6 +194,8 @@ export const SOCKET_EVENTS = {
   REACTION_RECEIVED: 'reaction:received',
   REMATCH_REQUEST: 'rematch:request',
   REMATCH_UPDATED: 'rematch:updated',
+  RESULTS_RETURN_LOBBY: 'results:return_lobby',
+  RESULTS_RETURN_UPDATED: 'results:return_updated',
   SESSION_REPLACED: 'session:replaced',
   ERROR: 'error',
 } as const;
@@ -233,11 +241,12 @@ export const SOCKET_EVENT_GROUPS = {
     serverToClient: [SOCKET_EVENTS.ROUND_SUBMITTED, SOCKET_EVENTS.ROUND_REVEAL],
   },
   results: {
-    clientToServer: [],
+    clientToServer: [SOCKET_EVENTS.RESULTS_RETURN_LOBBY],
     serverToClient: [
       SOCKET_EVENTS.EVALUATION_STATUS,
       SOCKET_EVENTS.ROUND_RESULT,
       SOCKET_EVENTS.MATCH_RESULT,
+      SOCKET_EVENTS.RESULTS_RETURN_UPDATED,
     ],
   },
   social: {

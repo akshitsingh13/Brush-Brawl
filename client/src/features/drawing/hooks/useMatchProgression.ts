@@ -102,11 +102,26 @@ export class MatchProgressionCoordinator {
       return;
     }
     if (payload.cancelled) {
+      if (
+        this.state.phase === 'idle' &&
+        this.state.countdown?.matchId === payload.matchId &&
+        this.state.countdown?.cancelled
+      ) {
+        return;
+      }
       this.setState({
         ...this.state,
         phase: 'idle',
         countdown: payload,
       });
+      return;
+    }
+    if (
+      this.state.phase === 'countdown' &&
+      this.state.countdown?.matchId === payload.matchId &&
+      this.state.countdown?.endsAt === payload.endsAt &&
+      !this.state.countdown?.cancelled
+    ) {
       return;
     }
     this.setState({

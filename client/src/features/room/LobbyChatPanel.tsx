@@ -3,6 +3,7 @@ import {
   REPORT_REASONS,
   sendChatMessageRequestSchema,
   type LobbyChatMessage,
+  type PlayerState,
   type ReportReason,
 } from '@draw-battle/shared';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
@@ -19,6 +20,7 @@ const REPORT_REASON_LABELS: Record<ReportReason, string> = {
 export interface LobbyChatPanelProps {
   roomId: string;
   currentGuestId: string;
+  players?: ReadonlyArray<PlayerState>;
   messages: LobbyChatMessage[];
   isLoading: boolean;
   isConnected: boolean;
@@ -27,6 +29,7 @@ export interface LobbyChatPanelProps {
 export function LobbyChatPanel({
   roomId,
   currentGuestId,
+  players = [],
   messages,
   isLoading,
   isConnected,
@@ -142,7 +145,12 @@ export function LobbyChatPanel({
           <p className="chat-empty">No messages yet. Say hello!</p>
         ) : (
           messages.map((msg) => {
-            const avatar = AVATAR_DISPLAY[msg.senderAvatar];
+            const liveSender = players.find(
+              (p) => p.guestId === msg.senderGuestId,
+            );
+            const senderUsername = liveSender?.username ?? msg.senderUsername;
+            const senderAvatar = liveSender?.avatar ?? msg.senderAvatar;
+            const avatar = AVATAR_DISPLAY[senderAvatar];
             const isSelf = msg.senderGuestId === currentGuestId;
             const isReported = reportedMessageIds.has(msg.id);
             const isEditingReport = reportingMessageId === msg.id;
@@ -155,7 +163,7 @@ export function LobbyChatPanel({
                 <div className="chat-message-meta">
                   <span className="chat-message-sender">
                     <span aria-hidden="true">{avatar.symbol}</span>{' '}
-                    <strong>{msg.senderUsername}</strong>
+                    <strong>{senderUsername}</strong>
                     {isSelf ? <span className="tag tag-self">You</span> : null}
                   </span>
                   <span className="chat-message-actions">
@@ -175,7 +183,7 @@ export function LobbyChatPanel({
                         <button
                           type="button"
                           className="btn-link-subtle"
-                          aria-label={`Report message from ${msg.senderUsername}`}
+                          aria-label={`Report message from ${senderUsername}`}
                           disabled={isReporting}
                           onClick={() => {
                             setReportError(null);

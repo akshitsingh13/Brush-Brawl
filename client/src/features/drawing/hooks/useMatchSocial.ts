@@ -1,11 +1,13 @@
 import {
   reactionReceivedPayloadSchema,
   rematchUpdatedPayloadSchema,
+  resultsReturnUpdatedPayloadSchema,
   SOCKET_EVENTS,
   type ReactionEmoji,
   type ReactionReceivedPayload,
   type RematchAction,
   type RematchUpdatedPayload,
+  type ResultsReturnUpdatedPayload,
   type SocketAck,
 } from '@draw-battle/shared';
 import { useCallback, useEffect, useState } from 'react';
@@ -196,5 +198,95 @@ export function useMatchRematch({
     requestRematch: () => sendRematchAction('request'),
     acceptRematch: () => sendRematchAction('accept'),
     declineRematch: () => sendRematchAction('decline'),
+  };
+}
+
+export interface UseResultsReturnOptions {
+  readonly socket: TypedClientSocket | null;
+  readonly roomId: string;
+  readonly isConnected: boolean;
+  readonly recoveredReturn?: ResultsReturnUpdatedPayload | null;
+}
+
+export function useResultsReturn({
+  socket,
+  roomId,
+  isConnected,
+  recoveredReturn = null,
+}: UseResultsReturnOptions) {
+  const [resultsReturn, setResultsReturn] =
+    useState<ResultsReturnUpdatedPayload | null>(recoveredReturn);
+  const [isBusy, setIsBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setResultsReturn(null);
+    setError(null);
+  }, [roomId]);
+
+  useEffect(() => {
+    if (recoveredReturn !== undefined) {
+      setResultsReturn(recoveredReturn);
+    }
+  }, [recoveredReturn]);
+
+  useEffect(() => {
+    if (!socket) {
+      return;
+    }
+
+    const handleReturnUpdated = (raw: unknown) => {
+      const parsed = resultsReturnUpdatedPayloadSchema.safeParse(raw);
+      if (!parsed.success || parsed.data.roomId !== roomId) {
+        return;
+      }
+      setResultsReturn(parsed.data);
+      setError(null);
+    };
+
+    socket.on(SOCKET_EVENTS.RESULTS_RETURN_UPDATED, handleReturnUpdated);
+    return () => {
+      socket.off(SOCKET_EVENTS.RESULTS_RETURN_UPDATED, handleReturnUpdated);
+    };
+  }, [roomId, socket]);
+
+  const requestReturnToLobby = useCallback(async (): Promise<void> => {
+    if (!socket || !isConnected || isBusy) {
+      return;
+    }
+    setError(null);
+    setIsBusy(true);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        socket.emit(
+          SOCKET_EVENTS.RESULTS_RETURN_LOBBY,
+          { roomId },
+          (response: SocketAck<ResultsReturnUpdatedPayload>) => {
+            if (!response?.ok) {
+              reject(
+                new Error(
+                  response?.error?.message ??
+                    'Unable to return to lobby right now.',
+                ),
+              );
+              return;
+            }
+            setResultsReturn(response.data);
+            resolve();
+          },
+        );
+      });
+    } catch (err) {
+      setError(getErrorMessage(err, 'Unable to return to lobby right now.'));
+    } finally {
+      setIsBusy(false);
+    }
+  }, [isBusy, isConnected, roomId, socket]);
+
+  return {
+    resultsReturn,
+    isBusy,
+    error,
+    requestReturnToLobby,
   };
 }

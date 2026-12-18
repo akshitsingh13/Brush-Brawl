@@ -115,6 +115,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
     createGuestRouter({
       isProduction,
       prisma: options.prisma,
+      getSocketServer: options.getSocketServer,
     }),
   );
 

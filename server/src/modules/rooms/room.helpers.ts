@@ -60,10 +60,15 @@ export async function lockRoomForUpdate(
   }
 }
 
+export interface MapRoomToStateOptions {
+  readonly currentRoundNumber?: number;
+}
+
 export function mapRoomToState(
   room: RoomWithActiveMemberships,
   getConnectionStatus: (guestId: string) => PlayerConnectionStatus = () =>
     'connected',
+  options?: MapRoomToStateOptions,
 ): RoomState {
   const roomState = roomStateSchema.parse({
     id: room.id,
@@ -85,6 +90,9 @@ export function mapRoomToState(
     })),
     hostId: room.hostId,
     joinOpen: room.joinOpen,
+    ...(options?.currentRoundNumber !== undefined
+      ? { currentRoundNumber: options.currentRoundNumber }
+      : {}),
     createdAt: room.createdAt.toISOString(),
   });
 

@@ -2,8 +2,16 @@ import type {
   MatchResultPayload,
   PlayerState,
   RematchUpdatedPayload,
+  ResultsReturnUpdatedPayload,
 } from '@draw-battle/shared';
 import { formatRemainingSeconds } from '../../room/roomHelpers';
+
+function formatMinuteCountdown(expiresAt: string, nowMs: number): string {
+  const totalSeconds = formatRemainingSeconds(expiresAt, nowMs);
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes}:${seconds.toString().padStart(2, '0')}`;
+}
 
 export interface MatchCompletionCardProps {
   readonly matchResult: MatchResultPayload;
@@ -18,6 +26,10 @@ export interface MatchCompletionCardProps {
   readonly onDeclineRematch?: () => void;
   readonly isRematchBusy?: boolean;
   readonly rematchError?: string | null;
+  readonly resultsReturn?: ResultsReturnUpdatedPayload | null;
+  readonly onReturnToLobby?: () => void;
+  readonly isReturningToLobby?: boolean;
+  readonly returnError?: string | null;
   readonly isConnected?: boolean;
   readonly nowMs?: number;
 }
@@ -39,9 +51,17 @@ export function MatchCompletionCard({
   onDeclineRematch,
   isRematchBusy = false,
   rematchError = null,
+  resultsReturn = null,
+  onReturnToLobby,
+  isReturningToLobby = false,
+  returnError = null,
   isConnected = true,
   nowMs = Date.now(),
 }: MatchCompletionCardProps) {
+  const hasReturnedToLobby = Boolean(
+    resultsReturn?.status === 'pending' &&
+    resultsReturn.returnedGuestIds.includes(currentGuestId),
+  );
   const playerNameById = new Map(
     players.map((player) => [player.guestId, player.username]),
   );
@@ -206,6 +226,34 @@ export function MatchCompletionCard({
         </div>
       ) : null}
 
+      {resultsReturn?.status === 'pending' ? (
+        <div
+          className="banner banner-info"
+          role="status"
+          data-testid="results-return-banner"
+        >
+          <span>
+            {hasReturnedToLobby
+              ? `Waiting for opponent to return to lobby${
+                  resultsReturn.expiresAt
+                    ? ` (${formatMinuteCountdown(resultsReturn.expiresAt, nowMs)})`
+                    : ''
+                }…`
+              : `Opponent returned to the lobby${
+                  resultsReturn.expiresAt
+                    ? ` — returning automatically in ${formatMinuteCountdown(resultsReturn.expiresAt, nowMs)}`
+                    : ''
+                }.`}
+          </span>
+        </div>
+      ) : null}
+
+      {returnError ? (
+        <p className="form-alert" role="alert" data-testid="return-lobby-error">
+          {returnError}
+        </p>
+      ) : null}
+
       {rematchError ? (
         <p className="form-alert" role="alert" data-testid="rematch-error">
           {rematchError}
@@ -219,6 +267,7 @@ export function MatchCompletionCard({
       ) : null}
 
       {onLeaveRoom ||
+      onReturnToLobby ||
       (onRequestRematch &&
         matchResult.status === 'MATCH_COMPLETED' &&
         (!rematch || rematch.status !== 'pending')) ? (
@@ -232,15 +281,37 @@ export function MatchCompletionCard({
         >
           {onRequestRematch &&
           matchResult.status === 'MATCH_COMPLETED' &&
-          (!rematch || rematch.status !== 'pending') ? (
+          (!rematch || rematch.status !== 'pending') &&
+          !hasReturnedToLobby ? (
             <button
               type="button"
               className="btn btn-primary btn-sm"
-              disabled={!isConnected || isRematchBusy || isLeavingRoom}
+              disabled={
+                !isConnected ||
+                isRematchBusy ||
+                isLeavingRoom ||
+                isReturningToLobby
+              }
               data-testid="play-again-btn"
               onClick={onRequestRematch}
             >
               {isRematchBusy ? 'Requesting…' : 'Play Again'}
+            </button>
+          ) : null}
+          {onReturnToLobby && !hasReturnedToLobby ? (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={
+                !isConnected ||
+                isReturningToLobby ||
+                isLeavingRoom ||
+                isRematchBusy
+              }
+              data-testid="return-to-lobby-btn"
+              onClick={onReturnToLobby}
+            >
+              {isReturningToLobby ? 'Returning…' : 'Return to Lobby'}
             </button>
           ) : null}
           {onLeaveRoom ? (

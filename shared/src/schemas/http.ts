@@ -39,6 +39,24 @@ export const guestSessionResponseSchema = z.object({
 
 export type GuestSessionResponse = z.infer<typeof guestSessionResponseSchema>;
 
+export const updateGuestProfileRequestSchema = z.object({
+  username: usernameSchema,
+  avatar: avatarSchema,
+});
+
+export type UpdateGuestProfileRequest = z.infer<
+  typeof updateGuestProfileRequestSchema
+>;
+
+export const updateGuestProfileResponseSchema = z.object({
+  guest: guestIdentitySchema,
+  room: roomStateSchema.nullable(),
+});
+
+export type UpdateGuestProfileResponse = z.infer<
+  typeof updateGuestProfileResponseSchema
+>;
+
 export const createRoomRequestSchema = z.object({
   settings: roomSettingsSchema.optional(),
 });

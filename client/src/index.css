@@ -18,6 +18,85 @@
   --color-error-bg: #ffe8ea;
   --color-error-ink: #9f1239;
   --color-error-border: #ff6b6b;
+  --db-paper: #fffdf7;
+  --db-surface: #ffffff;
+  --db-surface-muted: #f3f4f6;
+  --db-ink: #242238;
+  --db-ink-muted: #6b7280;
+  --db-border: #e5e7eb;
+  --db-border-strong: #242238;
+  --db-accent: #4f46e5;
+  --db-accent-soft: #eef2ff;
+}
+
+:root[data-theme='light'] {
+  --color-background: #efe9da;
+  --color-surface: #f7f3e8;
+  --color-surface-elevated: #ffffff;
+  --color-ink: #242238;
+  --color-muted: #5a5672;
+  --color-border: #d7d0be;
+  --db-paper: #fffdf7;
+  --db-surface: #ffffff;
+  --db-surface-muted: #f3f4f6;
+  --db-ink: #242238;
+  --db-ink-muted: #5a5672;
+  --db-border: #d7d0be;
+  --db-border-strong: #242238;
+  --db-accent: #4f46e5;
+  --db-accent-soft: #eef2ff;
+}
+
+:root[data-theme='dark'] {
+  --color-background: #17152b;
+  --color-surface: #221f3d;
+  --color-surface-elevated: #2b274b;
+  --color-ink: #f7f3e8;
+  --color-muted: #a7a3b8;
+  --color-border: #3d3766;
+  --color-success-bg: #123828;
+  --color-success-ink: #86efac;
+  --color-warning-bg: #3b2f13;
+  --color-warning-ink: #fde68a;
+  --color-error-bg: #3f1822;
+  --color-error-ink: #fda4af;
+  --db-paper: #221f3d;
+  --db-surface: #2b274b;
+  --db-surface-muted: #1b1833;
+  --db-ink: #f7f3e8;
+  --db-ink-muted: #a7a3b8;
+  --db-border: #3d3766;
+  --db-border-strong: #a78bfa;
+  --db-accent: #818cf8;
+  --db-accent-soft: #312e81;
+}
+
+:root[data-text-size='small'] {
+  font-size: 14px;
+}
+
+:root[data-text-size='default'] {
+  font-size: 16px;
+}
+
+:root[data-text-size='large'] {
+  font-size: 18px;
+}
+
+:where(button, [href], input, select, textarea, [tabindex]):focus-visible {
+  outline: 3px solid var(--color-cyan);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 *,

@@ -92,10 +92,14 @@ describe('M3.1 shared socket event names and groups', () => {
       SOCKET_EVENTS.ROUND_SUBMITTED,
       SOCKET_EVENTS.ROUND_REVEAL,
     ]);
+    expect(SOCKET_EVENT_GROUPS.results.clientToServer).toEqual([
+      SOCKET_EVENTS.RESULTS_RETURN_LOBBY,
+    ]);
     expect(SOCKET_EVENT_GROUPS.results.serverToClient).toEqual([
       SOCKET_EVENTS.EVALUATION_STATUS,
       SOCKET_EVENTS.ROUND_RESULT,
       SOCKET_EVENTS.MATCH_RESULT,
+      SOCKET_EVENTS.RESULTS_RETURN_UPDATED,
     ]);
     expect(SOCKET_EVENT_GROUPS.social.clientToServer).toEqual([
       SOCKET_EVENTS.CHAT_SEND,

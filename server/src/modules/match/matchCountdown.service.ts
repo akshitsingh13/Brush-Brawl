@@ -331,13 +331,19 @@ export class MatchCountdownService {
 
       return {
         matchId: createdMatch.id,
-        roomState: mapRoomToState(updatedRoom, (id) =>
-          lifecycleManager.getConnectionStatus(id),
+        roomState: mapRoomToState(
+          updatedRoom,
+          (id) => lifecycleManager.getConnectionStatus(id),
+          { currentRoundNumber: 0 },
         ),
       };
     });
 
-    return this.scheduleCommittedCountdown(roomId, matchId, roomState, deps);
+    return this.scheduleCommittedCountdown(roomId, matchId, roomState, deps, {
+      nextRoundNumber: 1,
+      totalRegularRounds: roomState.settings.rounds,
+      isSuddenDeath: false,
+    });
   }
 
   /**
@@ -368,73 +374,83 @@ export class MatchCountdownService {
         this.activeCountdowns.delete(roomId);
       }
 
-      const { matchId, roomState } = await prisma.$transaction(async (tx) => {
-        const txNow = deps.now ? deps.now() : new Date();
-        await lockRoomForUpdate(tx, roomId);
+      const { matchId, currentRoundNumber, roomState } =
+        await prisma.$transaction(async (tx) => {
+          const txNow = deps.now ? deps.now() : new Date();
+          await lockRoomForUpdate(tx, roomId);
 
-        const txRoom = await tx.room.findUnique({
-          where: { id: roomId },
-          include: ACTIVE_MEMBERSHIPS_INCLUDE,
+          const txRoom = await tx.room.findUnique({
+            where: { id: roomId },
+            include: ACTIVE_MEMBERSHIPS_INCLUDE,
+          });
+          if (!txRoom || txRoom.closedAt !== null) {
+            throw new AppError(404, 'NOT_FOUND', 'Room not found.');
+          }
+          if (
+            txRoom.status !== 'ROUND_RESULT' &&
+            txRoom.status !== 'SUDDEN_DEATH'
+          ) {
+            throw new AppError(
+              409,
+              'CONFLICT',
+              `Cannot start next round countdown from room state ${txRoom.status}.`,
+            );
+          }
+          if (txRoom.memberships.length !== 2) {
+            throw new AppError(
+              409,
+              'CONFLICT',
+              'Exactly two active players are required to continue the match.',
+            );
+          }
+
+          const txMatch = await tx.match.findFirst({
+            where: { id: params.matchId, roomId },
+          });
+          if (
+            !txMatch ||
+            (txMatch.status !== 'ROUND_RESULT' &&
+              txMatch.status !== 'SUDDEN_DEATH')
+          ) {
+            throw new AppError(
+              409,
+              'CONFLICT',
+              `Cannot start next round countdown from match state ${txMatch?.status ?? 'missing'}.`,
+            );
+          }
+
+          await tx.match.update({
+            where: { id: txMatch.id },
+            data: { status: 'COUNTDOWN' },
+          });
+
+          const updatedRoom = await tx.room.update({
+            where: { id: roomId },
+            data: {
+              status: 'COUNTDOWN',
+              lastActivityAt: txNow,
+            },
+            include: ACTIVE_MEMBERSHIPS_INCLUDE,
+          });
+
+          return {
+            matchId: txMatch.id,
+            currentRoundNumber: txMatch.currentRoundNumber,
+            roomState: mapRoomToState(
+              updatedRoom,
+              (id) => lifecycleManager.getConnectionStatus(id),
+              { currentRoundNumber: txMatch.currentRoundNumber },
+            ),
+          };
         });
-        if (!txRoom || txRoom.closedAt !== null) {
-          throw new AppError(404, 'NOT_FOUND', 'Room not found.');
-        }
-        if (
-          txRoom.status !== 'ROUND_RESULT' &&
-          txRoom.status !== 'SUDDEN_DEATH'
-        ) {
-          throw new AppError(
-            409,
-            'CONFLICT',
-            `Cannot start next round countdown from room state ${txRoom.status}.`,
-          );
-        }
-        if (txRoom.memberships.length !== 2) {
-          throw new AppError(
-            409,
-            'CONFLICT',
-            'Exactly two active players are required to continue the match.',
-          );
-        }
 
-        const txMatch = await tx.match.findFirst({
-          where: { id: params.matchId, roomId },
-        });
-        if (
-          !txMatch ||
-          (txMatch.status !== 'ROUND_RESULT' &&
-            txMatch.status !== 'SUDDEN_DEATH')
-        ) {
-          throw new AppError(
-            409,
-            'CONFLICT',
-            `Cannot start next round countdown from match state ${txMatch?.status ?? 'missing'}.`,
-          );
-        }
-
-        await tx.match.update({
-          where: { id: txMatch.id },
-          data: { status: 'COUNTDOWN' },
-        });
-
-        const updatedRoom = await tx.room.update({
-          where: { id: roomId },
-          data: {
-            status: 'COUNTDOWN',
-            lastActivityAt: txNow,
-          },
-          include: ACTIVE_MEMBERSHIPS_INCLUDE,
-        });
-
-        return {
-          matchId: txMatch.id,
-          roomState: mapRoomToState(updatedRoom, (id) =>
-            lifecycleManager.getConnectionStatus(id),
-          ),
-        };
+      const nextRoundNumber = currentRoundNumber + 1;
+      const totalRegularRounds = roomState.settings.rounds;
+      return this.scheduleCommittedCountdown(roomId, matchId, roomState, deps, {
+        nextRoundNumber,
+        totalRegularRounds,
+        isSuddenDeath: nextRoundNumber > totalRegularRounds,
       });
-
-      return this.scheduleCommittedCountdown(roomId, matchId, roomState, deps);
     });
   }
 
@@ -482,6 +498,11 @@ export class MatchCountdownService {
     matchId: string,
     roomState: RoomState,
     deps: MatchCountdownDeps,
+    roundMeta?: {
+      readonly nextRoundNumber: number;
+      readonly totalRegularRounds: number;
+      readonly isSuddenDeath: boolean;
+    },
   ): StartCountdownResult {
     const countdownStartedAt = deps.now ? deps.now() : new Date();
     const endsAtMs = countdownStartedAt.getTime() + COUNTDOWN_DURATION_MS;
@@ -510,6 +531,7 @@ export class MatchCountdownService {
       secondsRemaining: COUNTDOWN_SECONDS,
       endsAt: endsAtIso,
       cancelled: false,
+      ...(roundMeta ?? {}),
     });
 
     if (deps.io) {

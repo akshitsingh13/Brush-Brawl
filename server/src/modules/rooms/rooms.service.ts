@@ -13,6 +13,7 @@ import {
   kickPlayerRequestSchema,
   kickPlayerResponseSchema,
   leaveRoomResponseSchema,
+  matchResultPayloadSchema,
   MAX_PLAYERS_PER_ROOM,
   rejectJoinRequestResponseSchema,
   requestHostTransferBodySchema,
@@ -49,6 +50,7 @@ import {
   type KickPlayerResponse,
   type LeaveRoomResponse,
   type LobbyChatMessage,
+  type MatchResultPayload,
   type PendingHostTransfer,
   type PendingJoinRequest,
   type RejectJoinRequestResponse,
@@ -94,6 +96,10 @@ import {
   type RoomWithActiveMemberships,
 } from './room.helpers.js';
 import {
+  forfeitMatch,
+  type MatchMachineState,
+} from '../match/matchStateMachine.js';
+import {
   defaultRoomLifecycleManager,
   type RoomLifecycleManager,
 } from './roomLifecycle.manager.js';
@@ -114,6 +120,7 @@ import {
   type MatchProgressionService,
 } from '../match/matchProgression.service.js';
 import { defaultMatchRematchService } from '../match/matchRematch.service.js';
+import { defaultMatchReturnService } from '../match/matchReturn.service.js';
 import {
   defaultMatchRevealService,
   type MatchRevealService,
@@ -751,6 +758,7 @@ export async function leaveRoom(
           wasActiveMember: false,
           cancelledCountdown: false,
           cancelledMatchId: null as string | null,
+          forfeitMatchResult: null as MatchResultPayload | null,
         };
       }
 
@@ -781,26 +789,103 @@ export async function leaveRoom(
           wasActiveMember: false,
           cancelledCountdown: false,
           cancelledMatchId: null as string | null,
+          forfeitMatchResult: null as MatchResultPayload | null,
         };
       }
 
       deps.assertActiveSocket?.();
 
-      const wasCountdown = txRoom.status === 'COUNTDOWN';
+      const wasInitialCountdown =
+        txRoom.status === 'COUNTDOWN' && !('match' in tx && tx.match);
+      let cancelledCountdown = wasInitialCountdown;
       let cancelledMatchId: string | null = null;
-      if (wasCountdown && 'match' in tx && tx.match) {
-        const activeMatch = await (tx.match as PrismaClient['match']).findFirst(
+      let forfeitMatchResult: MatchResultPayload | null = null;
+      let forfeitedRoundNumber: number | undefined;
+
+      if ('match' in tx && tx.match) {
+        const latestMatch = await (tx.match as PrismaClient['match']).findFirst(
           {
-            where: { roomId, status: 'COUNTDOWN' },
+            where: { roomId },
             orderBy: { createdAt: 'desc' },
           },
         );
-        if (activeMatch) {
-          cancelledMatchId = activeMatch.id;
-          await (tx.match as PrismaClient['match']).update({
-            where: { id: activeMatch.id },
-            data: { status: 'INTERRUPTED' },
-          });
+        if (latestMatch) {
+          if (
+            latestMatch.status === 'COUNTDOWN' &&
+            latestMatch.currentRoundNumber === 0
+          ) {
+            cancelledCountdown = true;
+            cancelledMatchId = latestMatch.id;
+            await (tx.match as PrismaClient['match']).update({
+              where: { id: latestMatch.id },
+              data: { status: 'INTERRUPTED' },
+            });
+          } else if (
+            (latestMatch.status === 'COUNTDOWN' &&
+              latestMatch.currentRoundNumber > 0) ||
+            latestMatch.status === 'ROUND_ACTIVE' ||
+            latestMatch.status === 'EVALUATING' ||
+            latestMatch.status === 'ROUND_RESULT' ||
+            latestMatch.status === 'SUDDEN_DEATH'
+          ) {
+            const totalRegularRounds = txRoom.rounds === 5 ? 5 : 3;
+            const machineState: MatchMachineState = {
+              matchId: latestMatch.id,
+              roomId,
+              status: latestMatch.status as MatchMachineState['status'],
+              totalRegularRounds,
+              currentRoundNumber: latestMatch.currentRoundNumber,
+              playerOneGuestId: latestMatch.playerOneGuestId,
+              playerTwoGuestId: latestMatch.playerTwoGuestId,
+              playerOneScore: latestMatch.playerOneScore,
+              playerTwoScore: latestMatch.playerTwoScore,
+              playerOneReady: true,
+              playerTwoReady: true,
+              winnerGuestId: latestMatch.winnerGuestId,
+              forfeitedByGuestId: null,
+              interruptedReason: null,
+              activeRound: null,
+            };
+            const nextState = forfeitMatch(machineState, {
+              disconnectedGuestId: guest.guestId,
+            });
+            await (tx.match as PrismaClient['match']).update({
+              where: { id: latestMatch.id },
+              data: {
+                status: nextState.status,
+                winnerGuestId: nextState.winnerGuestId,
+                completedAt: now,
+              },
+            });
+            const regularRoundsCompleted = Math.min(
+              latestMatch.currentRoundNumber,
+              totalRegularRounds,
+            );
+            const suddenDeathRoundsPlayed = Math.max(
+              0,
+              latestMatch.currentRoundNumber - totalRegularRounds,
+            );
+            forfeitMatchResult = matchResultPayloadSchema.parse({
+              roomId,
+              matchId: latestMatch.id,
+              status: nextState.status,
+              winnerGuestId: nextState.winnerGuestId,
+              players: [
+                {
+                  guestId: latestMatch.playerOneGuestId,
+                  totalScore: latestMatch.playerOneScore,
+                },
+                {
+                  guestId: latestMatch.playerTwoGuestId,
+                  totalScore: latestMatch.playerTwoScore,
+                },
+              ],
+              regularRoundsCompleted,
+              suddenDeathRoundsPlayed,
+              completedAt: now.toISOString(),
+            });
+            forfeitedRoundNumber = latestMatch.currentRoundNumber;
+          }
         }
       }
 
@@ -834,12 +919,13 @@ export async function leaveRoom(
           closed: true,
           room: null,
           wasActiveMember: true,
-          cancelledCountdown: wasCountdown,
+          cancelledCountdown,
           cancelledMatchId,
+          forfeitMatchResult,
         };
       }
 
-      if (wasCountdown) {
+      if (cancelledCountdown) {
         await tx.roomMembership.updateMany({
           where: { roomId, leftAt: null },
           data: { isReady: false },
@@ -855,7 +941,11 @@ export async function leaveRoom(
         where: { id: roomId },
         data: {
           hostId: nextHostId,
-          ...(wasCountdown ? { status: 'LOBBY' } : {}),
+          ...(cancelledCountdown
+            ? { status: 'LOBBY' }
+            : forfeitMatchResult
+              ? { status: forfeitMatchResult.status }
+              : {}),
           lastActivityAt: now,
         },
         include: ACTIVE_MEMBERSHIPS_INCLUDE,
@@ -865,12 +955,17 @@ export async function leaveRoom(
 
       return {
         closed: false,
-        room: mapRoomToState(updatedRoom, (id) =>
-          lifecycleManager.getConnectionStatus(id),
+        room: mapRoomToState(
+          updatedRoom,
+          (id) => lifecycleManager.getConnectionStatus(id),
+          forfeitedRoundNumber !== undefined
+            ? { currentRoundNumber: forfeitedRoundNumber }
+            : undefined,
         ),
         wasActiveMember: true,
-        cancelledCountdown: wasCountdown,
+        cancelledCountdown,
         cancelledMatchId,
+        forfeitMatchResult,
       };
     }),
   );
@@ -910,6 +1005,7 @@ export async function leaveRoom(
     matchRevealService.clearRoom(roomId);
     matchProgressionService.clearRoom(roomId);
     defaultMatchRematchService.clearRoom(roomId);
+    defaultMatchReturnService.clearRoom(roomId);
     submissionArtifactStore.clearRoom?.(roomId);
     joinRequestStore.cancelRequestsByRoom(roomId);
     lobbyChatStore.clearRoom(roomId);
@@ -926,6 +1022,11 @@ export async function leaveRoom(
     }
   } else if (txResult.room && txResult.wasActiveMember) {
     defaultMatchRematchService.clearRoom(roomId);
+    defaultMatchReturnService.clearRoom(roomId);
+    if (txResult.forfeitMatchResult) {
+      matchCountdownService.clearRoom(roomId);
+      matchTimerService.clearRoom(roomId);
+    }
     if (txResult.cancelledCountdown) {
       matchCountdownService.emitCancelledCountdown(
         roomId,
@@ -938,6 +1039,11 @@ export async function leaveRoom(
         .in(guestChannel(guest.guestId))
         .socketsLeave(roomChannel(roomId));
       emitRoomUpdated(deps.io, roomId, txResult.room);
+      if (txResult.forfeitMatchResult) {
+        deps.io
+          .to(roomChannel(roomId))
+          .emit(SOCKET_EVENTS.MATCH_RESULT, txResult.forfeitMatchResult);
+      }
     }
   }
 
@@ -1600,7 +1706,25 @@ export async function getCurrentRoom(
     return null;
   }
 
-  return mapRoomToState(room, (id) => lifecycleManager.getConnectionStatus(id));
+  let currentRoundNumber: number | undefined;
+  if (room.status !== 'LOBBY' && 'match' in prisma && prisma.match) {
+    const latestMatch = await (prisma.match as PrismaClient['match']).findFirst(
+      {
+        where: { roomId: room.id },
+        orderBy: { createdAt: 'desc' },
+        select: { currentRoundNumber: true },
+      },
+    );
+    if (latestMatch) {
+      currentRoundNumber = latestMatch.currentRoundNumber;
+    }
+  }
+
+  return mapRoomToState(
+    room,
+    (id) => lifecycleManager.getConnectionStatus(id),
+    currentRoundNumber !== undefined ? { currentRoundNumber } : undefined,
+  );
 }
 
 /**

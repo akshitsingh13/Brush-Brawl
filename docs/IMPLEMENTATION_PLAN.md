@@ -624,32 +624,32 @@ Only the final score is shown to players during live matches; do not expose the 
 
 ### M6.4 — Return-to-lobby, active-game leave/forfeit and cleanup
 
-- [ ] Implement the five-minute results/lobby return behaviour from `GAME_RULES.md`.
+- [x] Implement the five-minute results/lobby return behaviour from `GAME_RULES.md`.
 - [ ] Add an explicit Leave Game action during an active match with a modular `LeaveGameDialog` confirmation component (independent of match/forfeit business logic).
 - [ ] Update server-side `leaveRoom` / match-forfeit handling so leaving during an active match (`ROUND_ACTIVE`, `EVALUATING`, `ROUND_RESULT`, `SUDDEN_DEATH`) triggers proper forfeit/outcome persistence, cancels active timers, notifies the opponent, and cleans up client state instead of a client-only socket disconnect.
-- [ ] Implement room-session chat reporting and report retention.
-- [ ] Implement room expiry cleanup and temporary data deletion.
+- [x] Implement room-session chat reporting and report retention.
+- [x] Implement room expiry cleanup and temporary data deletion.
 
 ### M6.5 — Theme, audio and preferences
 
-- [ ] Follow system dark/light theme by default.
-- [ ] Allow manual theme override and restore-to-system option.
-- [ ] Persist theme preference on the same device.
-- [ ] Add separate music and sound-effect mute/volume controls.
-- [ ] Add one default arcade-style background music track.
-- [ ] Add sound effects for key gameplay events.
+- [x] Follow system dark/light theme by default.
+- [x] Allow manual theme override and restore-to-system option.
+- [x] Persist theme preference on the same device.
+- [x] Add separate music and sound-effect mute/volume controls.
+- [x] Add one default arcade-style background music track.
+- [x] Add sound effects for key gameplay events.
 
 ### M6.6 — How to Play and accessibility pass
 
-- [ ] Add on-demand How to Play; do not launch an automatic tutorial.
-- [ ] Implement readable text, sufficient contrast, colourblind-friendly palettes, adjustable text size, visible focus, keyboard-accessible controls and reduced-motion support.
+- [x] Add on-demand How to Play; do not launch an automatic tutorial.
+- [x] Implement readable text, sufficient contrast, colourblind-friendly palettes, adjustable text size, visible focus, keyboard-accessible controls and reduced-motion support.
 
 ### M6.7 — Profile editing, session restoration UX, next-round countdown and match UX polish
 
-- [ ] Add a modular `ProfileEditor` component (separate from initial `GuestEntryForm`) backed by an authenticated guest profile update endpoint to edit display name and avatar, persist updates, and synchronize identity wherever the player is displayed (room state, player cards, chat).
-- [ ] Improve initial session restoration UX (`App.tsx` / `appScreen.ts`) to avoid showing a disruptive `"Restoring guest session…"` blocking screen on normal visits while preserving M4.9 recovery and reconnect behaviour.
-- [ ] Replace the confusing transition back to `LOBBY` during between-round `COUNTDOWN` (`appScreen.ts` / `ActiveMatchScreen.tsx`) with a dedicated, modular `NextRoundCountdown` component (independent of match state-transition logic) using the existing server-authoritative 5-second progression.
-- [ ] Polish end-to-end match flow responsiveness and visual coherence without coupling UI appearance to backend behaviour (preparing for M7 visual redesign).
+- [x] Add a modular `ProfileEditor` component (separate from initial `GuestEntryForm`) backed by an authenticated guest profile update endpoint to edit display name and avatar, persist updates, and synchronize identity wherever the player is displayed (room state, player cards, chat).
+- [x] Improve initial session restoration UX (`App.tsx` / `appScreen.ts`) to avoid showing a disruptive `"Restoring guest session…"` blocking screen on normal visits while preserving M4.9 recovery and reconnect behaviour.
+- [x] Replace the confusing transition back to `LOBBY` during between-round `COUNTDOWN` (`appScreen.ts` / `ActiveMatchScreen.tsx`) with a dedicated, modular `NextRoundCountdown` component (independent of match state-transition logic) using the existing server-authoritative 5-second progression.
+- [x] Polish end-to-end match flow responsiveness and visual coherence without coupling UI appearance to backend behaviour (preparing for M7 visual redesign).
 
 ### Acceptance criteria
 

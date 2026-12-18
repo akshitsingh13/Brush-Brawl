@@ -39,10 +39,14 @@ import {
   sendChatMessageRequestSchema,
   setPlayerReadyRequestSchema,
   setRoomJoinOpenRequestSchema,
+  updateGuestProfileRequestSchema,
+  updateGuestProfileResponseSchema,
   updateRoomSettingsRequestSchema,
   type AcceptHostTransferResponse,
   type ApiErrorCode,
   type ApproveJoinRequestResponse,
+  type UpdateGuestProfileRequest,
+  type UpdateGuestProfileResponse,
   type ChatMessageResponse,
   type CreateGuestRequest,
   type CreateReportResponse,
@@ -187,6 +191,22 @@ export async function fetchGuestSession(): Promise<GuestIdentity | null> {
       `Failed to restore guest session (status ${status})`,
   });
   return data.guest;
+}
+
+/**
+ * Updates the authenticated guest's username and preset avatar via PATCH /api/guest/profile.
+ */
+export async function updateGuestProfile(
+  input: UpdateGuestProfileRequest,
+): Promise<UpdateGuestProfileResponse> {
+  const validatedInput = updateGuestProfileRequestSchema.parse(input);
+  return requestJson('/api/guest/profile', {
+    method: 'PATCH',
+    body: validatedInput,
+    schema: updateGuestProfileResponseSchema,
+    fallbackError: (status) =>
+      `Failed to update guest profile (status ${status})`,
+  });
 }
 
 /**

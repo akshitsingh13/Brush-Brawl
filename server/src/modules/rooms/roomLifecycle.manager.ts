@@ -42,14 +42,17 @@ import {
   lockRoomForUpdate,
   mapRoomToState,
 } from './room.helpers.js';
+import { cleanupExpiredReports } from '../reports/reports.service.js';
 
 export const DISCONNECT_GRACE_TTL_MS = 30_000;
 export const INACTIVITY_SWEEP_INTERVAL_MS = 60_000;
+export const CLOSED_ROOM_PURGE_GRACE_MS = 5 * 60 * 1000;
 
 export type RoomLifecyclePrismaClient = Pick<
   PrismaClient,
   'room' | 'roomMembership' | '$transaction'
->;
+> &
+  Partial<Pick<PrismaClient, 'report'>>;
 
 export interface RoomLifecycleDeps {
   prisma?: RoomLifecyclePrismaClient;
@@ -60,6 +63,7 @@ export interface RoomLifecycleDeps {
   drawingStreamService?: DrawingStreamService;
   io?: TypedSocketServer;
   now?: () => Date;
+  onRoomClosedCleanup?: (roomId: string) => void;
   onMatchGraceExpired?: (
     roomId: string,
     guestId: string,
@@ -709,6 +713,7 @@ export class RoomLifecycleManager {
         lobbyChatStore.clearRoom(candidate.id);
         socialRateLimitStore.clearRoom(candidate.id);
         drawingStreamService.clearRoom(candidate.id);
+        deps.onRoomClosedCleanup?.(candidate.id);
         const cancelledTransfer = hostTransferStore.cancelTransferByRoom(
           candidate.id,
         );
@@ -743,6 +748,75 @@ export class RoomLifecycleManager {
   }
 
   /**
+   * Deletes closed rooms whose retention grace has elapsed (cascading temporary
+   * memberships, matches, rounds, submissions, and evaluations while preserving
+   * Reports via ON DELETE SET NULL) and clears any lingering room-scoped state.
+   */
+  async purgeClosedRooms(
+    deps: RoomLifecycleDeps & { closedRetentionMs?: number } = {},
+  ): Promise<number> {
+    if (this.isShuttingDown) {
+      return 0;
+    }
+    const prisma = deps.prisma ?? this.tryGetPrisma();
+    if (!prisma) {
+      return 0;
+    }
+    const now = deps.now ? deps.now() : new Date();
+    const retentionMs = deps.closedRetentionMs ?? CLOSED_ROOM_PURGE_GRACE_MS;
+    const cutoff = new Date(now.getTime() - retentionMs);
+
+    const closedRooms = await prisma.room.findMany({
+      where: {
+        closedAt: { not: null, lte: cutoff },
+      },
+      select: { id: true },
+    });
+
+    if (closedRooms.length === 0) {
+      return 0;
+    }
+
+    const joinRequestStore = deps.joinRequestStore ?? defaultJoinRequestStore;
+    const hostTransferStore =
+      deps.hostTransferStore ?? defaultHostTransferStore;
+    const lobbyChatStore = deps.lobbyChatStore ?? defaultLobbyChatStore;
+    const socialRateLimitStore =
+      deps.socialRateLimitStore ?? defaultSocialRateLimitStore;
+    const drawingStreamService =
+      deps.drawingStreamService ?? defaultDrawingStreamService;
+
+    let deletedCount = 0;
+    for (const room of closedRooms) {
+      const deleted = await prisma.room.deleteMany({
+        where: { id: room.id, closedAt: { not: null, lte: cutoff } },
+      });
+      deletedCount += deleted.count;
+      this.clearRoomState(room.id);
+      joinRequestStore.cancelRequestsByRoom(room.id);
+      hostTransferStore.cancelTransferByRoom(room.id);
+      lobbyChatStore.clearRoom(room.id);
+      socialRateLimitStore.clearRoom(room.id);
+      drawingStreamService.clearRoom(room.id);
+      deps.onRoomClosedCleanup?.(room.id);
+    }
+
+    return deletedCount;
+  }
+
+  private async runMaintenanceSweep(deps: RoomLifecycleDeps): Promise<void> {
+    await this.cleanupInactiveLobbies(deps);
+    await this.purgeClosedRooms(deps);
+    const prisma = deps.prisma ?? this.tryGetPrisma();
+    if (prisma?.report) {
+      await cleanupExpiredReports({
+        prisma: { report: prisma.report },
+        now: deps.now,
+      });
+    }
+  }
+
+  /**
    * Starts periodic 15-minute lobby inactivity sweeps and runs an initial sweep
    * to discover expired lobbies after a server restart.
    */
@@ -755,12 +829,12 @@ export class RoomLifecycleManager {
       return;
     }
 
-    void this.cleanupInactiveLobbies(deps).catch((error) => {
+    void this.runMaintenanceSweep(deps).catch((error) => {
       console.error('[lifecycle] initial inactivity sweep failed:', error);
     });
 
     this.sweepTimer = setInterval(() => {
-      void this.cleanupInactiveLobbies(deps).catch((error) => {
+      void this.runMaintenanceSweep(deps).catch((error) => {
         console.error('[lifecycle] inactivity sweep failed:', error);
       });
     }, intervalMs);

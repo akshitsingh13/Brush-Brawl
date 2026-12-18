@@ -4,6 +4,35 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Draw Battle</title>
+    <script>
+      (function () {
+        try {
+          var raw = localStorage.getItem('draw-battle:app-preferences');
+          var parsed = raw ? JSON.parse(raw) : null;
+          var pref =
+            parsed && (parsed.theme === 'light' || parsed.theme === 'dark')
+              ? parsed.theme
+              : 'system';
+          var resolved =
+            pref === 'system'
+              ? window.matchMedia &&
+                window.matchMedia('(prefers-color-scheme: dark)').matches
+                ? 'dark'
+                : 'light'
+              : pref;
+          document.documentElement.dataset.theme = resolved;
+          document.documentElement.style.colorScheme = resolved;
+          var textSize =
+            parsed &&
+            (parsed.textSize === 'small' ||
+              parsed.textSize === 'default' ||
+              parsed.textSize === 'large')
+              ? parsed.textSize
+              : 'default';
+          document.documentElement.dataset.textSize = textSize;
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

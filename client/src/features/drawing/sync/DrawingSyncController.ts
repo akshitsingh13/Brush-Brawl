@@ -386,6 +386,9 @@ export class DrawingSyncController {
     if (!active) {
       return;
     }
+    if (active.locked && active.status === 'locked') {
+      return;
+    }
     active.locked = true;
     active.status = 'locked';
     this.clearBatchAndRetryTimers();

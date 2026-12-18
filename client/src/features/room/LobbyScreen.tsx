@@ -19,10 +19,12 @@ import {
   requestHostTransfer,
   setPlayerReady,
   setRoomJoinOpen,
+  updateGuestProfile,
   updateRoomSettings,
 } from '../../services/api';
 import { getErrorMessage } from '../../utils/errors';
 import { AVATAR_DISPLAY } from '../guest/avatarDisplay';
+import { ProfileEditor } from '../guest/ProfileEditor';
 import { LobbyChatPanel } from './LobbyChatPanel';
 import { PlayerSlotCard } from './PlayerSlotCard';
 import { RoomSettingsForm } from './RoomSettingsForm';
@@ -46,6 +48,7 @@ export interface LobbyScreenProps {
   onStartMatch?: (roomId: string) => Promise<unknown>;
   notice: RoomTransientNotice | null;
   onClearNotice: () => void;
+  onGuestUpdated?: (guest: GuestIdentity) => void;
   onRoomUpdated: (room: RoomState | null) => void;
 }
 
@@ -85,6 +88,7 @@ export function LobbyScreen({
   onStartMatch,
   notice,
   onClearNotice,
+  onGuestUpdated,
   onRoomUpdated,
 }: LobbyScreenProps) {
   const [actionError, setActionError] = useState<string | null>(null);
@@ -93,6 +97,9 @@ export function LobbyScreen({
   const [isSavingSettings, setIsSavingSettings] = useState(false);
   const [isStartingMatch, setIsStartingMatch] = useState(false);
   const [confirmingLeave, setConfirmingLeave] = useState(false);
+  const [isProfileEditorOpen, setIsProfileEditorOpen] = useState(false);
+  const [profileTriggerEl, setProfileTriggerEl] =
+    useState<HTMLButtonElement | null>(null);
   const [copiedTarget, setCopiedTarget] = useState<'code' | 'link' | null>(
     null,
   );
@@ -234,6 +241,21 @@ export function LobbyScreen({
                 ? '○ Connecting…'
                 : '○ Reconnecting…'}
           </span>
+
+          {room.status === 'LOBBY' ? (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={isBusy}
+              data-testid="edit-profile-btn"
+              onClick={(event) => {
+                setProfileTriggerEl(event.currentTarget);
+                setIsProfileEditorOpen(true);
+              }}
+            >
+              Edit Profile
+            </button>
+          ) : null}
 
           {confirmingLeave ? (
             <div
@@ -591,9 +613,25 @@ export function LobbyScreen({
       <LobbyChatPanel
         roomId={room.id}
         currentGuestId={guest.guestId}
+        players={room.players}
         messages={chatMessages}
         isLoading={isLoadingChat}
         isConnected={connectionState === 'connected'}
+      />
+
+      <ProfileEditor
+        isOpen={isProfileEditorOpen && room.status === 'LOBBY'}
+        guest={guest}
+        disabled={isBusy}
+        returnFocusTo={profileTriggerEl}
+        onClose={() => setIsProfileEditorOpen(false)}
+        onSave={async (input) => {
+          const result = await updateGuestProfile(input);
+          onGuestUpdated?.(result.guest);
+          if (result.room) {
+            onRoomUpdated(result.room);
+          }
+        }}
       />
     </div>
   );

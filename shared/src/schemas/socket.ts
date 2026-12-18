@@ -8,6 +8,7 @@ import {
   PRESET_MESSAGE_IDS,
   PRESET_REACTIONS,
   REMATCH_STATUSES,
+  RESULTS_RETURN_STATUSES,
   SOCKET_EVENTS,
 } from '../constants/index.js';
 import {
@@ -187,6 +188,9 @@ export const gameCountdownPayloadSchema = z.object({
   secondsRemaining: z.number().int().min(0).max(5),
   endsAt: z.iso.datetime(),
   cancelled: z.boolean(),
+  nextRoundNumber: z.number().int().min(1).optional(),
+  totalRegularRounds: z.number().int().min(1).optional(),
+  isSuddenDeath: z.boolean().optional(),
 });
 
 export type GameCountdownPayload = z.infer<typeof gameCountdownPayloadSchema>;
@@ -545,6 +549,29 @@ export const rematchUpdatedPayloadSchema = z.object({
 
 export type RematchUpdatedPayload = z.infer<typeof rematchUpdatedPayloadSchema>;
 
+export const resultsReturnStatusSchema = z.enum(RESULTS_RETURN_STATUSES);
+
+export type ResultsReturnStatus = z.infer<typeof resultsReturnStatusSchema>;
+
+export const resultsReturnRequestPayloadSchema = z.object({
+  roomId: nonEmptyIdSchema,
+});
+
+export type ResultsReturnRequestPayload = z.infer<
+  typeof resultsReturnRequestPayloadSchema
+>;
+
+export const resultsReturnUpdatedPayloadSchema = z.object({
+  roomId: nonEmptyIdSchema,
+  status: resultsReturnStatusSchema,
+  returnedGuestIds: z.array(nonEmptyIdSchema).max(MAX_PLAYERS_PER_ROOM),
+  expiresAt: z.iso.datetime().nullable(),
+});
+
+export type ResultsReturnUpdatedPayload = z.infer<
+  typeof resultsReturnUpdatedPayloadSchema
+>;
+
 export const matchRecoveryResponseSchema = z.object({
   room: roomStateSchema,
   match: z
@@ -578,6 +605,7 @@ export const matchRecoveryResponseSchema = z.object({
   roundResult: roundResultPayloadSchema.nullable(),
   matchResult: matchResultPayloadSchema.nullable(),
   rematch: rematchUpdatedPayloadSchema.nullable().optional(),
+  resultsReturn: resultsReturnUpdatedPayloadSchema.nullable().optional(),
 });
 
 export type MatchRecoveryResponse = z.infer<typeof matchRecoveryResponseSchema>;
@@ -698,6 +726,10 @@ export interface ClientToServerEvents {
     payload: RematchRequestPayload,
     ack?: (response: SocketAck<RematchUpdatedPayload>) => void,
   ) => void;
+  [SOCKET_EVENTS.RESULTS_RETURN_LOBBY]: (
+    payload: ResultsReturnRequestPayload,
+    ack?: (response: SocketAck<ResultsReturnUpdatedPayload>) => void,
+  ) => void;
 }
 
 export interface ServerToClientEvents {
@@ -750,6 +782,9 @@ export interface ServerToClientEvents {
   [SOCKET_EVENTS.PRESET_MESSAGE]: (payload: PresetMessagePayload) => void;
   [SOCKET_EVENTS.REACTION_RECEIVED]: (payload: ReactionReceivedPayload) => void;
   [SOCKET_EVENTS.REMATCH_UPDATED]: (payload: RematchUpdatedPayload) => void;
+  [SOCKET_EVENTS.RESULTS_RETURN_UPDATED]: (
+    payload: ResultsReturnUpdatedPayload,
+  ) => void;
   [SOCKET_EVENTS.SESSION_REPLACED]: (payload: SessionReplacedPayload) => void;
   [SOCKET_EVENTS.ERROR]: (payload: ApiErrorResponse) => void;
 }

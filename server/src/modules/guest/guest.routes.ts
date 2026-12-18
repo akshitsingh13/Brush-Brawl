@@ -2,11 +2,19 @@ import {
   createGuestRequestSchema,
   guestResponseSchema,
   guestSessionResponseSchema,
+  updateGuestProfileRequestSchema,
+  updateGuestProfileResponseSchema,
 } from '@draw-battle/shared';
 import { Router, type Request, type Response } from 'express';
 import {
+  createRequireGuestAuth,
+  getAuthenticatedGuest,
+} from '../../middleware/requireGuestAuth.js';
+import type { TypedSocketServer } from '../../sockets/channels.js';
+import {
   createGuestSession,
   restoreGuestSession,
+  updateGuestProfile,
   type GuestPrismaClient,
 } from './guest.service.js';
 import {
@@ -19,6 +27,7 @@ import {
 export interface GuestRouterOptions {
   isProduction: boolean;
   prisma?: GuestPrismaClient;
+  getSocketServer?: () => TypedSocketServer | undefined;
 }
 
 /**
@@ -69,6 +78,24 @@ export function createGuestRouter(options: GuestRouterOptions): Router {
       .status(200)
       .json(guestSessionResponseSchema.parse({ guest: result.guest }));
   });
+
+  router.patch(
+    '/profile',
+    createRequireGuestAuth({
+      isProduction: options.isProduction,
+      prisma: options.prisma,
+    }),
+    async (req: Request, res: Response) => {
+      const guest = getAuthenticatedGuest(req);
+      const input = updateGuestProfileRequestSchema.parse(req.body);
+      const result = await updateGuestProfile(guest, input, {
+        prisma: options.prisma,
+        io: options.getSocketServer?.(),
+      });
+
+      res.status(200).json(updateGuestProfileResponseSchema.parse(result));
+    },
+  );
 
   return router;
 }

@@ -3,20 +3,37 @@ import {
   guestIdentitySchema,
   type CreateGuestRequest,
   type GuestIdentity,
+  type RoomState,
+  type UpdateGuestProfileRequest,
 } from '@draw-battle/shared';
 import { getPrismaClient } from '../../database/prisma.js';
 import type { PrismaClient } from '../../generated/prisma/client.js';
+import { AppError } from '../../middleware/errorHandler.js';
+import type { TypedSocketServer } from '../../sockets/channels.js';
+import {
+  ACTIVE_MEMBERSHIPS_INCLUDE,
+  emitRoomUpdated,
+  lockRoomForUpdate,
+  mapRoomToState,
+} from '../rooms/room.helpers.js';
+import {
+  defaultRoomLifecycleManager,
+  type RoomLifecycleManager,
+} from '../rooms/roomLifecycle.manager.js';
 import {
   GUEST_SESSION_TTL_MS,
   generateSessionToken,
   hashSessionToken,
 } from './guest.tokens.js';
 
-export type GuestPrismaClient = Pick<PrismaClient, 'guest'>;
+export type GuestPrismaClient = Pick<PrismaClient, 'guest'> &
+  Partial<Pick<PrismaClient, 'room' | 'roomMembership' | '$transaction'>>;
 
 export interface GuestServiceDeps {
   prisma?: GuestPrismaClient;
   now?: Date;
+  io?: TypedSocketServer;
+  lifecycleManager?: RoomLifecycleManager;
 }
 
 export interface CreateGuestSessionResult {
@@ -141,4 +158,116 @@ export async function restoreGuestSession(
     clearCookie: false,
     refreshedToken: rawToken,
   };
+}
+
+export interface UpdateGuestProfileResult {
+  guest: GuestIdentity;
+  room: RoomState | null;
+}
+
+/**
+ * Updates an authenticated guest's username and preset avatar.
+ * Allowed outside rooms or while in a LOBBY room (enforcing room-level
+ * username uniqueness and broadcasting room:updated to the other player).
+ */
+export async function updateGuestProfile(
+  guest: GuestIdentity,
+  input: UpdateGuestProfileRequest,
+  deps: GuestServiceDeps = {},
+): Promise<UpdateGuestProfileResult> {
+  const prisma = deps.prisma ?? getPrismaClient();
+  const now = deps.now ?? new Date();
+  const lifecycleManager = deps.lifecycleManager ?? defaultRoomLifecycleManager;
+
+  const runUpdate = async (
+    tx: Pick<PrismaClient, 'guest'> &
+      Partial<Pick<PrismaClient, 'room' | 'roomMembership'>>,
+  ): Promise<UpdateGuestProfileResult> => {
+    let activeRoomId: string | null = null;
+    if (tx.roomMembership) {
+      const memberships = await tx.roomMembership.findMany({
+        where: {
+          guestId: guest.guestId,
+          leftAt: null,
+          room: { closedAt: null },
+        },
+        orderBy: { joinedAt: 'desc' },
+        select: { roomId: true },
+      });
+      activeRoomId = memberships[0]?.roomId ?? null;
+    }
+
+    if (activeRoomId && tx.room) {
+      await lockRoomForUpdate(tx, activeRoomId);
+
+      const txRoom = await tx.room.findUnique({
+        where: { id: activeRoomId },
+        include: ACTIVE_MEMBERSHIPS_INCLUDE,
+      });
+
+      if (txRoom && txRoom.closedAt === null) {
+        if (txRoom.status !== 'LOBBY') {
+          throw new AppError(
+            409,
+            'CONFLICT',
+            'Profile can only be edited while in the lobby.',
+          );
+        }
+
+        const nextUsernameLower = input.username.toLowerCase();
+        const collision = txRoom.memberships.some(
+          (m) =>
+            m.guestId !== guest.guestId &&
+            m.guest.username.toLowerCase() === nextUsernameLower,
+        );
+        if (collision) {
+          throw new AppError(
+            409,
+            'CONFLICT',
+            'A player with this username is already in the room.',
+          );
+        }
+      } else {
+        activeRoomId = null;
+      }
+    }
+
+    const updatedGuest = await tx.guest.update({
+      where: { id: guest.guestId },
+      data: {
+        username: input.username,
+        avatar: input.avatar,
+        lastSeenAt: now,
+      },
+    });
+
+    let updatedRoomState: RoomState | null = null;
+    if (activeRoomId && tx.room) {
+      const refreshedRoom = await tx.room.findUnique({
+        where: { id: activeRoomId },
+        include: ACTIVE_MEMBERSHIPS_INCLUDE,
+      });
+      if (refreshedRoom && refreshedRoom.closedAt === null) {
+        updatedRoomState = mapRoomToState(refreshedRoom, (id) =>
+          lifecycleManager.getConnectionStatus(id),
+        );
+      }
+    }
+
+    return {
+      guest: toGuestIdentity(updatedGuest),
+      room: updatedRoomState,
+    };
+  };
+
+  const result =
+    typeof prisma.$transaction === 'function'
+      ? await prisma.$transaction((tx) => runUpdate(tx))
+      : await runUpdate(prisma);
+
+  if (result.room && deps.io) {
+    emitRoomUpdated(deps.io, result.room.id, result.room);
+  }
+
+  return result;
 }

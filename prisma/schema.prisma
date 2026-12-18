@@ -116,10 +116,12 @@ model Match {
   winnerGuestId             String?   @map("winner_guest_id")
   startedAt                 DateTime? @map("started_at")
   completedAt               DateTime? @map("completed_at")
-  rematchRequestedByGuestId String?   @map("rematch_requested_by_guest_id")
-  rematchAcceptedGuestIds   String[]  @default([]) @map("rematch_accepted_guest_ids")
-  rematchExpiresAt          DateTime? @map("rematch_expires_at")
-  createdAt                 DateTime  @default(now()) @map("created_at")
+  rematchRequestedByGuestId   String?   @map("rematch_requested_by_guest_id")
+  rematchAcceptedGuestIds     String[]  @default([]) @map("rematch_accepted_guest_ids")
+  rematchExpiresAt            DateTime? @map("rematch_expires_at")
+  returnRequestedByGuestIds   String[]  @default([]) @map("return_requested_by_guest_ids")
+  returnDeadlineAt            DateTime? @map("return_deadline_at")
+  createdAt                   DateTime  @default(now()) @map("created_at")
   updatedAt                 DateTime  @updatedAt @map("updated_at")
 
   room      Room    @relation(fields: [roomId], references: [id], onDelete: Cascade)
@@ -197,7 +199,7 @@ model Evaluation {
 
 model Report {
   id                  String       @id @default(cuid())
-  roomId              String       @map("room_id")
+  roomId              String?      @map("room_id")
   reporterGuestId     String       @map("reporter_guest_id")
   reportedGuestId     String       @map("reported_guest_id")
   messageId           String       @map("message_id")
@@ -207,7 +209,7 @@ model Report {
   expiresAt           DateTime     @map("expires_at")
   createdAt           DateTime     @default(now()) @map("created_at")
 
-  room     Room  @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  room     Room? @relation(fields: [roomId], references: [id], onDelete: SetNull)
   reporter Guest @relation("ReportReporter", fields: [reporterGuestId], references: [id])
   reported Guest @relation("ReportReported", fields: [reportedGuestId], references: [id])
 

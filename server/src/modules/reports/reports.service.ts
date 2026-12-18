@@ -179,3 +179,23 @@ export async function createReport(
     throw error;
   }
 }
+
+/**
+ * Deletes reports whose 30-day retention deadline has elapsed while preserving
+ * all active (non-expired) reports.
+ */
+export async function cleanupExpiredReports(
+  deps: {
+    prisma?: Pick<PrismaClient, 'report'>;
+    now?: () => Date;
+  } = {},
+): Promise<number> {
+  const prisma = deps.prisma ?? getPrismaClient();
+  const now = deps.now ? deps.now() : new Date();
+  const result = await prisma.report.deleteMany({
+    where: {
+      expiresAt: { lte: now },
+    },
+  });
+  return result.count;
+}

@@ -41,6 +41,11 @@ import {
   type RematchPrismaClient,
 } from './matchRematch.service.js';
 import {
+  defaultMatchReturnService,
+  type MatchReturnPrismaClient,
+  type MatchReturnService,
+} from './matchReturn.service.js';
+import {
   defaultEvaluationService,
   type EvaluationPrismaClient,
   type EvaluationService,
@@ -104,6 +109,7 @@ export interface MatchRecoveryDeps {
   matchRevealService?: MatchRevealService;
   matchProgressionService?: MatchProgressionService;
   matchRematchService?: MatchRematchService;
+  matchReturnService?: MatchReturnService;
   artifactStore?: SubmissionArtifactStore;
   drawingJudge?: DrawingJudge;
   evaluationService?: EvaluationService;
@@ -549,6 +555,7 @@ export class MatchRecoveryService {
         roundResult: null,
         matchResult: null,
         rematch: null,
+        resultsReturn: null,
       });
     }
 
@@ -582,6 +589,13 @@ export class MatchRecoveryService {
       };
     }
 
+    if (roomState.currentRoundNumber === undefined) {
+      roomState = {
+        ...roomState,
+        currentRoundNumber: match.currentRoundNumber,
+      };
+    }
+
     let countdown = null;
     if (match.status === 'COUNTDOWN') {
       const activeCd = matchCountdownService.getActiveCountdown(roomId);
@@ -594,12 +608,17 @@ export class MatchRecoveryService {
         0,
         Math.min(5, Math.ceil((endsAtMs - now.getTime()) / 1000)),
       );
+      const totalRegularRounds = room.rounds === 5 ? 5 : 3;
+      const nextRoundNumber = match.currentRoundNumber + 1;
       countdown = gameCountdownPayloadSchema.parse({
         roomId,
         matchId: match.id,
         secondsRemaining,
         endsAt: new Date(endsAtMs).toISOString(),
         cancelled: false,
+        nextRoundNumber,
+        totalRegularRounds,
+        isSuddenDeath: nextRoundNumber > totalRegularRounds,
       });
     }
 
@@ -938,6 +957,52 @@ export class MatchRecoveryService {
       }
     }
 
+    let resultsReturnState = null as ReturnType<
+      typeof matchRecoveryResponseSchema.parse
+    >['resultsReturn'];
+    const matchReturnService =
+      deps.matchReturnService ?? defaultMatchReturnService;
+    if (
+      (matchStatus === 'MATCH_COMPLETED' || matchStatus === 'INTERRUPTED') &&
+      match.returnDeadlineAt
+    ) {
+      if (now.getTime() >= match.returnDeadlineAt.getTime()) {
+        const expiredReturn = await matchReturnService.expireIfDue(roomId, {
+          prisma: prisma as unknown as MatchReturnPrismaClient,
+          io: deps.io,
+          lifecycleManager,
+          matchCountdownService:
+            deps.matchCountdownService ?? defaultMatchCountdownService,
+          matchRematchService: rematchService,
+          now: deps.now,
+        });
+        if (expiredReturn.expired && expiredReturn.lobbyRoom) {
+          roomState = expiredReturn.lobbyRoom;
+        }
+        resultsReturnState = null;
+      } else {
+        matchReturnService.ensureExpiryTimer(
+          roomId,
+          match.returnDeadlineAt.getTime(),
+          {
+            prisma: prisma as unknown as MatchReturnPrismaClient,
+            io: deps.io,
+            lifecycleManager,
+            matchCountdownService:
+              deps.matchCountdownService ?? defaultMatchCountdownService,
+            matchRematchService: rematchService,
+            now: deps.now,
+          },
+        );
+        resultsReturnState = {
+          roomId,
+          status: 'pending',
+          returnedGuestIds: match.returnRequestedByGuestIds ?? [],
+          expiresAt: match.returnDeadlineAt.toISOString(),
+        };
+      }
+    }
+
     return matchRecoveryResponseSchema.parse({
       room: roomState,
       match: {
@@ -959,6 +1024,7 @@ export class MatchRecoveryService {
       roundResult,
       matchResult,
       rematch: rematchState,
+      resultsReturn: resultsReturnState,
     });
   }
 
@@ -1307,6 +1373,62 @@ export class MatchRecoveryService {
               deps.lifecycleManager ?? defaultRoomLifecycleManager,
             matchCountdownService,
             onCountdownCompleted: deps.onCountdownCompleted,
+            now: deps.now,
+          },
+        );
+      }
+    }
+
+    const matchReturnService =
+      deps.matchReturnService ?? defaultMatchReturnService;
+    const completedRoomsWithReturn = await prisma.room.findMany({
+      where: {
+        closedAt: null,
+        status: { in: ['MATCH_COMPLETED', 'INTERRUPTED'] },
+        matches: {
+          some: {
+            status: { in: ['MATCH_COMPLETED', 'INTERRUPTED'] },
+            returnDeadlineAt: { not: null },
+          },
+        },
+      },
+      include: ACTIVE_MEMBERSHIPS_INCLUDE,
+    });
+
+    for (const room of completedRoomsWithReturn) {
+      const latestMatch = await prisma.match.findFirst({
+        where: { roomId: room.id },
+        orderBy: { createdAt: 'desc' },
+      });
+      if (
+        !latestMatch ||
+        (latestMatch.status !== 'MATCH_COMPLETED' &&
+          latestMatch.status !== 'INTERRUPTED') ||
+        !latestMatch.returnDeadlineAt
+      ) {
+        continue;
+      }
+      if (now.getTime() >= latestMatch.returnDeadlineAt.getTime()) {
+        await matchReturnService.expireIfDue(room.id, {
+          prisma: prisma as unknown as MatchReturnPrismaClient,
+          io: deps.io,
+          lifecycleManager:
+            deps.lifecycleManager ?? defaultRoomLifecycleManager,
+          matchCountdownService,
+          matchRematchService: rematchService,
+          now: deps.now,
+        });
+      } else {
+        matchReturnService.ensureExpiryTimer(
+          room.id,
+          latestMatch.returnDeadlineAt.getTime(),
+          {
+            prisma: prisma as unknown as MatchReturnPrismaClient,
+            io: deps.io,
+            lifecycleManager:
+              deps.lifecycleManager ?? defaultRoomLifecycleManager,
+            matchCountdownService,
+            matchRematchService: rematchService,
             now: deps.now,
           },
         );

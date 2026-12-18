@@ -9,6 +9,7 @@ import {
   REACTION_ALLOWED_STATUSES,
   reactionSendPayloadSchema,
   rematchRequestPayloadSchema,
+  resultsReturnRequestPayloadSchema,
   SOCKET_EVENTS,
   SOCKET_MAX_HTTP_BUFFER_SIZE,
   TEXT_CHAT_ALLOWED_STATUSES,
@@ -40,6 +41,11 @@ import {
   type MatchRematchService,
   type RematchPrismaClient,
 } from '../modules/match/matchRematch.service.js';
+import {
+  defaultMatchReturnService,
+  type MatchReturnPrismaClient,
+  type MatchReturnService,
+} from '../modules/match/matchReturn.service.js';
 import {
   defaultMatchSubmissionService,
   type MatchSubmissionPrismaClient,
@@ -109,7 +115,8 @@ export interface CreateSocketServerOptions {
         RoundAuthorizationPrismaClient &
         MatchCountdownPrismaClient &
         MatchSubmissionPrismaClient &
-        RematchPrismaClient
+        RematchPrismaClient &
+        MatchReturnPrismaClient
     >;
   joinRequestStore?: JoinRequestStore;
   hostTransferStore?: HostTransferStore;
@@ -121,6 +128,7 @@ export interface CreateSocketServerOptions {
   matchSubmissionService?: MatchSubmissionService;
   matchRecoveryService?: MatchRecoveryService;
   matchRematchService?: MatchRematchService;
+  matchReturnService?: MatchReturnService;
   submissionArtifactStore?: SubmissionArtifactStore;
   onCountdownCompleted?: (
     context: CountdownCompletedContext,
@@ -156,6 +164,8 @@ export function createSocketServer(
     options.matchRecoveryService ?? defaultMatchRecoveryService;
   const matchRematchService =
     options.matchRematchService ?? defaultMatchRematchService;
+  const matchReturnService =
+    options.matchReturnService ?? defaultMatchReturnService;
   const submissionArtifactStore =
     options.submissionArtifactStore ?? defaultSubmissionArtifactStore;
   const roundAuth = options.roundAuth;
@@ -515,6 +525,41 @@ export function createSocketServer(
       } catch (error) {
         ack?.(
           toSocketErrorResponse(error, 'Unable to process rematch action.'),
+        );
+      }
+    });
+
+    socket.on(SOCKET_EVENTS.RESULTS_RETURN_LOBBY, async (payload, ack) => {
+      try {
+        const initialGuest = getAuthenticatedSocketGuest(socket);
+        lifecycleManager.assertActiveSocket(initialGuest.guestId, socket.id);
+        const { guest, data } = await authorizeSocketRoomCommand(
+          socket,
+          resultsReturnRequestPayloadSchema,
+          payload,
+          {
+            prisma: lifecyclePrisma as RoomsPrismaClient | undefined,
+            allowedStatuses: ['MATCH_COMPLETED', 'INTERRUPTED'],
+          },
+        );
+        lifecycleManager.assertActiveSocket(guest.guestId, socket.id);
+        const result = await matchReturnService.requestReturnToLobby(
+          guest,
+          data,
+          {
+            prisma: options.prisma as MatchReturnPrismaClient | undefined,
+            io,
+            lifecycleManager,
+            matchCountdownService,
+            matchRematchService,
+            assertActiveSocket: () =>
+              lifecycleManager.assertActiveSocket(guest.guestId, socket.id),
+          },
+        );
+        ack?.({ ok: true, data: result });
+      } catch (error) {
+        ack?.(
+          toSocketErrorResponse(error, 'Unable to return to lobby right now.'),
         );
       }
     });

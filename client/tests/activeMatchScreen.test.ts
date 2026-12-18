@@ -563,4 +563,70 @@ describe('ActiveMatchScreen rendering for host and guest', () => {
     expect(resultsHtml).toContain('Report');
     expect(resultsHtml).not.toContain('data-testid="preset-chat-mode"');
   });
+
+  it('renders MatchCompletionCard Return to Lobby button and 5-minute return-window banners', () => {
+    const players = makeActiveRoom().players;
+    const baseResult = {
+      roomId: 'room_1',
+      matchId: 'match_1',
+      status: 'MATCH_COMPLETED' as const,
+      winnerGuestId: HOST_GUEST.guestId,
+      players: [
+        { guestId: HOST_GUEST.guestId, totalScore: 200 },
+        { guestId: OPPONENT_GUEST.guestId, totalScore: 150 },
+      ],
+      regularRoundsCompleted: 3,
+      suddenDeathRoundsPlayed: 0,
+      completedAt: '2026-12-06T12:05:00.000Z',
+    };
+
+    const defaultHtml = renderToStaticMarkup(
+      createElement(MatchCompletionCard, {
+        currentGuestId: HOST_GUEST.guestId,
+        players,
+        matchResult: baseResult,
+        onReturnToLobby: () => {},
+        onLeaveRoom: () => {},
+      }),
+    );
+    expect(defaultHtml).toContain('data-testid="return-to-lobby-btn"');
+    expect(defaultHtml).toContain('Return to Lobby');
+
+    const waitingHtml = renderToStaticMarkup(
+      createElement(MatchCompletionCard, {
+        currentGuestId: HOST_GUEST.guestId,
+        players,
+        matchResult: baseResult,
+        resultsReturn: {
+          roomId: 'room_1',
+          status: 'pending',
+          returnedGuestIds: [HOST_GUEST.guestId],
+          expiresAt: new Date(Date.now() + 240_000).toISOString(),
+        },
+        onReturnToLobby: () => {},
+        nowMs: Date.now(),
+      }),
+    );
+    expect(waitingHtml).toContain('data-testid="results-return-banner"');
+    expect(waitingHtml).toContain('Waiting for opponent to return to lobby');
+    expect(waitingHtml).not.toContain('data-testid="return-to-lobby-btn"');
+
+    const opponentReturnedHtml = renderToStaticMarkup(
+      createElement(MatchCompletionCard, {
+        currentGuestId: HOST_GUEST.guestId,
+        players,
+        matchResult: baseResult,
+        resultsReturn: {
+          roomId: 'room_1',
+          status: 'pending',
+          returnedGuestIds: [OPPONENT_GUEST.guestId],
+          expiresAt: new Date(Date.now() + 240_000).toISOString(),
+        },
+        onReturnToLobby: () => {},
+        nowMs: Date.now(),
+      }),
+    );
+    expect(opponentReturnedHtml).toContain('Opponent returned to the lobby');
+    expect(opponentReturnedHtml).toContain('data-testid="return-to-lobby-btn"');
+  });
 });

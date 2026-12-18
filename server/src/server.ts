@@ -16,6 +16,7 @@ import {
 import { defaultMatchProgressionService } from './modules/match/matchProgression.service.js';
 import { defaultMatchRecoveryService } from './modules/match/matchRecovery.service.js';
 import { defaultMatchRematchService } from './modules/match/matchRematch.service.js';
+import { defaultMatchReturnService } from './modules/match/matchReturn.service.js';
 import {
   defaultMatchResultService,
   type RoundResultAppliedContext,
@@ -137,6 +138,15 @@ defaultRoomLifecycleManager.startInactivitySweep({
   hostTransferStore: defaultHostTransferStore,
   lobbyChatStore: defaultLobbyChatStore,
   io,
+  onRoomClosedCleanup: (roomId) => {
+    defaultMatchCountdownService.clearRoom(roomId);
+    defaultMatchTimerService.clearRoom(roomId);
+    defaultMatchSubmissionService.clearRoom(roomId);
+    defaultMatchRevealService.clearRoom(roomId);
+    defaultMatchProgressionService.clearRoom(roomId);
+    defaultMatchRematchService.clearRoom(roomId);
+    defaultMatchReturnService.clearRoom(roomId);
+  },
 });
 
 let isShuttingDown = false;
@@ -163,6 +173,7 @@ function shutdown(signal: NodeJS.Signals): void {
       defaultMatchRevealService.shutdown();
       defaultMatchProgressionService.shutdown();
       defaultMatchRematchService.shutdown();
+      defaultMatchReturnService.shutdown();
       defaultSubmissionArtifactStore.clearAll();
       defaultRoomLifecycleManager.clearAll();
       defaultJoinRequestStore.clearAll();

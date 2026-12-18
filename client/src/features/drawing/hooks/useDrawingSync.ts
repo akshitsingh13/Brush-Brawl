@@ -7,7 +7,7 @@ import {
   type RoundSubmittedPayload,
   type SocketAck,
 } from '@draw-battle/shared';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetchMatchRecovery } from '../../../services/api';
 import type { DrawingEngine } from '../canvas/DrawingEngine';
 import { DraftOutboxStore } from '../sync/draftOutboxStore';
@@ -557,20 +557,39 @@ export function useDrawingSync(
   const getController = useCallback(() => activeController, [activeController]);
   const getRecoveryCoordinator = useCallback(() => coordinatorRef.current, []);
 
-  return {
-    ...syncState,
-    recovery: recoveryState,
-    isInteractionAllowed: recoveryState.isInteractionAllowed,
-    submissionConfirmed: activeController.isSubmissionConfirmed(),
-    replaced,
-    flush,
-    markLocked,
-    submitDrawing,
-    recover,
-    handleReconnectRoomSynced,
-    handleSessionReplaced,
-    retryPendingCleanup,
-    getController,
-    getRecoveryCoordinator,
-  };
+  const submissionConfirmed = activeController.isSubmissionConfirmed();
+
+  return useMemo(
+    () => ({
+      ...syncState,
+      recovery: recoveryState,
+      isInteractionAllowed: recoveryState.isInteractionAllowed,
+      submissionConfirmed,
+      replaced,
+      flush,
+      markLocked,
+      submitDrawing,
+      recover,
+      handleReconnectRoomSynced,
+      handleSessionReplaced,
+      retryPendingCleanup,
+      getController,
+      getRecoveryCoordinator,
+    }),
+    [
+      syncState,
+      recoveryState,
+      submissionConfirmed,
+      replaced,
+      flush,
+      markLocked,
+      submitDrawing,
+      recover,
+      handleReconnectRoomSynced,
+      handleSessionReplaced,
+      retryPendingCleanup,
+      getController,
+      getRecoveryCoordinator,
+    ],
+  );
 }
