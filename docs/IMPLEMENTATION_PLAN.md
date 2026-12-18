@@ -241,15 +241,15 @@ The task checklists in the milestone sections below remain the detailed scope. U
 
 | Sub-phase | Focus | Expected checkpoint |
 |---|---|---|
-| M6.1 | Results data contract and results screen | Server result is presented accurately |
+| M6.1 | Results experience and submission timeout fix | Server result is presented accurately; accepted early submissions never show "Drawing submission timed out." |
 | M6.2 | Drawing downloads and share actions | PNG download and permitted sharing work |
-| M6.3 | Reactions and rematch | Reactions sync; rematch requires mutual acceptance |
-| M6.4 | Return-to-lobby and cleanup rules | Timed return and room cleanup work |
+| M6.3 | Reactions, rematch and in-match chat | Reactions sync; rematch requires mutual acceptance; collapsible `MatchChatPanel` works across match/results without obstructing drawing |
+| M6.4 | Return-to-lobby, active-game leave/forfeit and cleanup | Timed return, explicit `LeaveGameDialog` active-match forfeit/leave, and room cleanup work |
 | M6.5 | Theme, audio and preferences | Preferences work and persist as specified |
 | M6.6 | How to Play and accessibility pass | Help and accessibility requirements are met |
-| M6.7 | Full match UX polish | Complete match flow is coherent and responsive |
+| M6.7 | Profile editing, session restoration UX, next-round countdown and match UX polish | `ProfileEditor`, non-disruptive session restoration, dedicated `NextRoundCountdown` screen, and cohesive responsive flow work |
 
-**M6 integration review:** Finish a real two-player match, inspect both results, download both drawings, react, rematch, decline a rematch and verify return/cleanup behaviour.
+**M6 integration review:** Finish a real two-player match, inspect both results, verify early submission ack/event ordering, download both drawings, use in-match chat/reactions, test active-game leave/forfeit, rematch, decline a rematch, edit profile, verify smooth session restoration and next-round countdown, and verify return/cleanup behaviour.
 
 ### M7 — Demo, quality assurance and launch sub-phases
 
@@ -600,22 +600,37 @@ Only the final score is shown to players during live matches; do not expose the 
 
 ## 13. M6 — Results, rematch and social experience
 
-- [ ] Build results screen with both drawings, round scores, cumulative totals and winner.
-- [ ] Show only final AI scores, not category breakdowns.
+### M6.1 — Results experience and submission timeout fix
+
+- [x] Build results screen with both drawings, round scores, cumulative totals and winner.
+- [x] Show only final AI scores, not category breakdowns.
+- [x] Fix the submission timeout bug: ensure an accepted early submission never displays `"Drawing submission timed out."` by reconciling `round:submit` acknowledgements, `ROUND_SUBMITTED`, `ROUND_ENDED`, and `ActiveMatchScreen` error/timer state while preserving the server's 5-second finalization window and authoritative deadline.
+
+### M6.2 — Drawing downloads and share actions
+
 - [ ] Allow both players to download either drawing as PNG.
-- [ ] Implement real-time emoji reactions on revealed drawings/results.
 - [ ] Implement share actions with a preset message containing the website link.
 - [ ] Offer branded and clean drawing-share image options where supported.
 - [ ] Add the final production domain to share content once available.
+
+### M6.3 — Reactions, rematch and in-match chat
+
+- [ ] Implement real-time emoji reactions on revealed drawings/results.
 - [ ] Implement Play Again and Return to Lobby.
 - [ ] Require both players to accept a rematch within 30 seconds.
 - [ ] If declined or unanswered, return both players to the lobby.
 - [ ] Reuse settings, select fresh words and reset scores for a rematch.
+- [ ] Implement a modular, collapsible, responsive `MatchChatPanel` during active matches and results, reusing existing M3.4 chat contracts/services, authorization, rate limits, and chat moderation/reporting without obstructing drawing *(requires confirmation on in-round unrestricted text chat vs. in-round preset messages per `GAME_RULES.md` §11.2 / `PRD.md`)*.
+
+### M6.4 — Return-to-lobby, active-game leave/forfeit and cleanup
+
 - [ ] Implement the five-minute results/lobby return behaviour from `GAME_RULES.md`.
+- [ ] Add an explicit Leave Game action during an active match with a modular `LeaveGameDialog` confirmation component (independent of match/forfeit business logic).
+- [ ] Update server-side `leaveRoom` / match-forfeit handling so leaving during an active match (`ROUND_ACTIVE`, `EVALUATING`, `ROUND_RESULT`, `SUDDEN_DEATH`) triggers proper forfeit/outcome persistence, cancels active timers, notifies the opponent, and cleans up client state instead of a client-only socket disconnect.
 - [ ] Implement room-session chat reporting and report retention.
 - [ ] Implement room expiry cleanup and temporary data deletion.
 
-### Preferences, help and accessibility
+### M6.5 — Theme, audio and preferences
 
 - [ ] Follow system dark/light theme by default.
 - [ ] Allow manual theme override and restore-to-system option.
@@ -623,15 +638,28 @@ Only the final score is shown to players during live matches; do not expose the 
 - [ ] Add separate music and sound-effect mute/volume controls.
 - [ ] Add one default arcade-style background music track.
 - [ ] Add sound effects for key gameplay events.
+
+### M6.6 — How to Play and accessibility pass
+
 - [ ] Add on-demand How to Play; do not launch an automatic tutorial.
 - [ ] Implement readable text, sufficient contrast, colourblind-friendly palettes, adjustable text size, visible focus, keyboard-accessible controls and reduced-motion support.
+
+### M6.7 — Profile editing, session restoration UX, next-round countdown and match UX polish
+
+- [ ] Add a modular `ProfileEditor` component (separate from initial `GuestEntryForm`) backed by an authenticated guest profile update endpoint to edit display name and avatar, persist updates, and synchronize identity wherever the player is displayed (room state, player cards, chat).
+- [ ] Improve initial session restoration UX (`App.tsx` / `appScreen.ts`) to avoid showing a disruptive `"Restoring guest session…"` blocking screen on normal visits while preserving M4.9 recovery and reconnect behaviour.
+- [ ] Replace the confusing transition back to `LOBBY` during between-round `COUNTDOWN` (`appScreen.ts` / `ActiveMatchScreen.tsx`) with a dedicated, modular `NextRoundCountdown` component (independent of match state-transition logic) using the existing server-authoritative 5-second progression.
+- [ ] Polish end-to-end match flow responsiveness and visual coherence without coupling UI appearance to backend behaviour (preparing for M7 visual redesign).
 
 ### Acceptance criteria
 
 - Results accurately reflect server-calculated scores.
+- Accepted early submissions never display a false `"Drawing submission timed out."` error.
 - Downloads are valid PNG files.
-- Reactions are visible to both players.
+- Reactions and in-match chat/reporting work across both players without obstructing drawing.
+- Active-match Leave Game forfeits cleanly on the server, notifies the opponent, and resets client state.
 - Rematch rules and timeout behaviour match `GAME_RULES.md`.
+- Profile edits persist and propagate across active UI views; normal visits avoid disruptive restoration screens; between-round countdowns render a dedicated `NextRoundCountdown` view instead of flashing back to the lobby.
 - Preferences persist on the same device where browser storage is available.
 - Help is accessible on demand and no automatic tutorial interrupts the player.
 

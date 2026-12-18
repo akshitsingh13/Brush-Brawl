@@ -145,7 +145,14 @@ export function ActiveMatchScreen({
     room.id,
   ]);
 
-  // Enforce read-only canvas when restored or submitted
+  // Enforce read-only canvas when restored or submitted, and clear stale submit errors once confirmed
+  useEffect(() => {
+    if (drawingSync.submissionConfirmed) {
+      setHasSubmitted(true);
+      setSubmitError(null);
+    }
+  }, [drawingSync.submissionConfirmed]);
+
   useEffect(() => {
     if (hasSubmitted || drawingSync.status === 'locked') {
       engine?.setReadOnly(true);
@@ -168,7 +175,12 @@ export function ActiveMatchScreen({
   }, [activeRound?.endsAt, progression.countdown?.endsAt]);
 
   const handleSubmitDrawing = useCallback(async () => {
-    if (isSubmitting || hasSubmitted || drawingSync.status === 'locked') {
+    if (
+      isSubmitting ||
+      hasSubmitted ||
+      drawingSync.submissionConfirmed ||
+      drawingSync.status === 'locked'
+    ) {
       return;
     }
     setSubmitError(null);
@@ -346,14 +358,25 @@ export function ActiveMatchScreen({
 
       {isMatchCompleted ? (
         progression.matchResult ? (
-          <MatchCompletionCard
-            matchResult={progression.matchResult}
-            players={room.players}
-            currentGuestId={guest.guestId}
-            onLeaveRoom={() => void handleLeaveCompletedRoom()}
-            isLeavingRoom={isLeavingRoom}
-            leaveError={leaveError}
-          />
+          <div className="flex flex-col gap-4">
+            <MatchCompletionCard
+              matchResult={progression.matchResult}
+              players={room.players}
+              currentGuestId={guest.guestId}
+              onLeaveRoom={() => void handleLeaveCompletedRoom()}
+              isLeavingRoom={isLeavingRoom}
+              leaveError={leaveError}
+            />
+            {reveal.status !== 'idle' ? (
+              <RoundRevealPanel
+                state={reveal}
+                players={room.players}
+                currentGuestId={guest.guestId}
+                roundResult={roundResult.result}
+                evaluationStatus={evaluationStatus.status}
+              />
+            ) : null}
+          </div>
         ) : (
           <p className="shell-status" data-testid="match-result-loading">
             {matchRecovery.status === 'error'

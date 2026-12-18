@@ -47,7 +47,11 @@ function RevealedCanvasCard({
 
   return (
     <article
-      className="flex flex-col gap-3 rounded-2xl border-2 border-[var(--db-border-strong,#242238)] bg-[var(--db-surface,#FFFFFF)] p-4 shadow-[0_4px_0_var(--db-border-strong,#242238)]"
+      className={`flex flex-col gap-3 rounded-2xl border-2 bg-[var(--db-surface,#FFFFFF)] p-4 shadow-[0_4px_0_var(--db-border-strong,#242238)] ${
+        isSelf
+          ? 'border-[var(--db-accent,#4F46E5)]'
+          : 'border-[var(--db-border-strong,#242238)]'
+      }`}
       data-testid={isSelf ? 'reveal-card-self' : 'reveal-card-opponent'}
     >
       <header className="flex items-center justify-between gap-2">
@@ -198,6 +202,24 @@ export function RoundRevealPanel({
       evaluationStatus.overallStatus === 'PARTIAL_FAILURE' ||
       !evaluationStatus.providerAvailable);
 
+  const roundOutcomeText = (() => {
+    if (!roundResult || roundResult.results.length < 2) {
+      return null;
+    }
+    const [first, second] = roundResult.results;
+    if (!first || !second) {
+      return null;
+    }
+    if (first.roundScore === second.roundScore) {
+      return 'Round Tied';
+    }
+    const leader = first.roundScore > second.roundScore ? first : second;
+    if (leader.guestId === currentGuestId) {
+      return 'You won this round';
+    }
+    return `${playerNameById.get(leader.guestId) ?? 'Opponent'} won this round`;
+  })();
+
   return (
     <section
       aria-live="polite"
@@ -216,12 +238,22 @@ export function RoundRevealPanel({
             Word: {reveal.targetWord}
           </h2>
         </div>
-        <span
-          className="rounded-full border border-[var(--db-border-strong,#242238)] bg-[var(--db-surface,#FFFFFF)] px-3 py-1 text-xs font-semibold text-[var(--db-ink,#242238)]"
-          data-testid="reveal-status-badge"
-        >
-          {getHeaderBadgeText(roundResult, evaluationStatus, isRetrying)}
-        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          {roundOutcomeText ? (
+            <span
+              className="rounded-full border border-[var(--db-border-strong,#242238)] bg-[var(--db-accent-soft,#EEF2FF)] px-3 py-1 text-xs font-bold text-[var(--db-accent,#4F46E5)]"
+              data-testid="round-result-summary"
+            >
+              {roundOutcomeText}
+            </span>
+          ) : null}
+          <span
+            className="rounded-full border border-[var(--db-border-strong,#242238)] bg-[var(--db-surface,#FFFFFF)] px-3 py-1 text-xs font-semibold text-[var(--db-ink,#242238)]"
+            data-testid="reveal-status-badge"
+          >
+            {getHeaderBadgeText(roundResult, evaluationStatus, isRetrying)}
+          </span>
+        </div>
       </div>
 
       {!roundResult && hasFailureState && evaluationStatus ? (

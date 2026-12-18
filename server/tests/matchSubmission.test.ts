@@ -1101,4 +1101,147 @@ describe('M4.5 MatchSubmissionService & Canvas Locking', () => {
     await vi.advanceTimersByTimeAsync(65_000);
     expect(consoleErrorSpy).toHaveBeenCalled();
   });
+
+  it('acknowledges ROUND_SUBMIT immediately without waiting for onRoundFinalized and logs async finalization rejections', async () => {
+    const p1 = await createGuest('AckHost');
+    const p2 = await createGuest('AckGuest');
+    const startedAt = new Date();
+    const endsAt = new Date(startedAt.getTime() + 60_000);
+    db.seedActiveRound({
+      roomId: 'room_ack',
+      matchId: 'match_ack',
+      roundId: 'round_ack',
+      hostId: p1.guest.guestId,
+      guestId: p2.guest.guestId,
+      startedAt,
+      endsAt,
+    });
+
+    let resolveFinalized!: () => void;
+    let rejectFinalized!: (err: Error) => void;
+    let callCount = 0;
+    const onRoundFinalized = vi.fn(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          callCount++;
+          if (callCount === 1) {
+            resolveFinalized = resolve;
+          } else {
+            rejectFinalized = reject;
+          }
+        }),
+    );
+
+    const localHttp = createServer();
+    const localIo = createSocketServer(localHttp, {
+      prisma: db.prisma as never,
+      drawingStreamService: streamService,
+      matchTimerService: timerService,
+      matchSubmissionService: submissionService,
+      submissionArtifactStore: artifactStore,
+      onRoundFinalized,
+    });
+
+    try {
+      await new Promise<void>((resolve) => {
+        localHttp.listen(0, '127.0.0.1', () => resolve());
+      });
+      const localUrl = `http://127.0.0.1:${(localHttp.address() as AddressInfo).port}`;
+
+      const connectLocal = async (rawToken: string) => {
+        const sock = connectSocketClient(localUrl, {
+          extraHeaders: {
+            cookie: `${GUEST_SESSION_COOKIE_NAME}=${rawToken}`,
+          },
+          transports: ['websocket'],
+          forceNew: true,
+        });
+        clients.push(sock);
+        await new Promise<void>((resolve, reject) => {
+          sock.once('connect', () => resolve());
+          sock.once('connect_error', reject);
+        });
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        return sock;
+      };
+
+      const sock1 = await connectLocal(p1.rawToken);
+      const sock2 = await connectLocal(p2.rawToken);
+
+      const ack1 = await new Promise<SocketAck<RoundSubmittedPayload>>(
+        (resolve) => {
+          sock1.emit(
+            SOCKET_EVENTS.ROUND_SUBMIT,
+            { roomId: 'room_ack', roundId: 'round_ack', isBlank: true },
+            resolve,
+          );
+        },
+      );
+      expect(ack1.ok).toBe(true);
+
+      // Player 2 submits: onRoundFinalized remains unresolved, yet ack2 returns immediately
+      const ack2 = await new Promise<SocketAck<RoundSubmittedPayload>>(
+        (resolve) => {
+          sock2.emit(
+            SOCKET_EVENTS.ROUND_SUBMIT,
+            { roomId: 'room_ack', roundId: 'round_ack', isBlank: true },
+            resolve,
+          );
+        },
+      );
+      expect(ack2.ok).toBe(true);
+      if (ack2.ok) {
+        expect(ack2.data.allSubmitted).toBe(true);
+      }
+      expect(onRoundFinalized).toHaveBeenCalledTimes(1);
+
+      resolveFinalized();
+      await Promise.resolve();
+
+      // Verify async rejection in onRoundFinalized is caught and logged
+      const consoleErrorSpy = vi
+        .spyOn(console, 'error')
+        .mockImplementation(() => undefined);
+      const p3 = await createGuest('AckHost2');
+      const p4 = await createGuest('AckGuest2');
+      db.seedActiveRound({
+        roomId: 'room_ack_err',
+        matchId: 'match_ack_err',
+        roundId: 'round_ack_err',
+        hostId: p3.guest.guestId,
+        guestId: p4.guest.guestId,
+        startedAt,
+        endsAt,
+      });
+      const sock3 = await connectLocal(p3.rawToken);
+      const sock4 = await connectLocal(p4.rawToken);
+      const ack3 = await new Promise<SocketAck<RoundSubmittedPayload>>(
+        (resolve) => {
+          sock3.emit(
+            SOCKET_EVENTS.ROUND_SUBMIT,
+            { roomId: 'room_ack_err', roundId: 'round_ack_err', isBlank: true },
+            resolve,
+          );
+        },
+      );
+      expect(ack3).toEqual({ ok: true, data: expect.anything() });
+      const ack4 = await new Promise<SocketAck<RoundSubmittedPayload>>(
+        (resolve) => {
+          sock4.emit(
+            SOCKET_EVENTS.ROUND_SUBMIT,
+            { roomId: 'room_ack_err', roundId: 'round_ack_err', isBlank: true },
+            resolve,
+          );
+        },
+      );
+      expect(ack4).toEqual({ ok: true, data: expect.anything() });
+      rejectFinalized(new Error('Simulated async AI reveal failure'));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(consoleErrorSpy).toHaveBeenCalled();
+    } finally {
+      await new Promise<void>((resolve) => {
+        localIo.close(() => resolve());
+      });
+    }
+  });
 });

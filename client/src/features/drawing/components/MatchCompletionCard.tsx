@@ -59,11 +59,13 @@ export function MatchCompletionCard({
               : ''}
           </p>
           <h2 className="text-2xl font-extrabold text-[var(--db-ink,#242238)]">
-            {winnerName
-              ? didCurrentUserWin
-                ? 'Victory!'
-                : `${winnerName} Wins`
-              : 'Match Interrupted'}
+            {matchResult.status === 'INTERRUPTED'
+              ? 'Match Interrupted'
+              : winnerName
+                ? didCurrentUserWin
+                  ? 'Victory!'
+                  : `${winnerName} Wins`
+                : 'Match Draw'}
           </h2>
         </div>
         {matchResult.regularRoundsCompleted !== undefined ? (

@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { ActiveMatchScreen } from '../src/features/drawing/components/ActiveMatchScreen.js';
 import { MatchCompletionCard } from '../src/features/drawing/components/MatchCompletionCard.js';
+import { RoundRevealPanel } from '../src/features/drawing/components/RoundRevealPanel.js';
 
 const HOST_GUEST: GuestIdentity = {
   guestId: 'guest_host',
@@ -197,5 +198,136 @@ describe('ActiveMatchScreen rendering for host and guest', () => {
     expect(html).not.toContain('cmxc5l92h0002q7j2n5hie64m');
     expect(html).toContain('data-testid="leave-completed-room-btn"');
     expect(html).toContain('Leave Room');
+  });
+
+  it('renders RoundRevealPanel with round winner, tie, final scores only, and MatchCompletionCard draw/Sudden Death states', () => {
+    const players = makeActiveRoom().players;
+    const baseRevealState = {
+      status: 'ready' as const,
+      reveal: {
+        roomId: 'room_1',
+        matchId: 'match_1',
+        roundId: 'round_1',
+        roundNumber: 1,
+        isSuddenDeath: false,
+        targetWord: 'telescope',
+        revealedAt: '2026-12-06T12:01:00.000Z',
+        drawings: [
+          {
+            submissionId: 'sub_1',
+            guestId: HOST_GUEST.guestId,
+            isBlank: false,
+          },
+          {
+            submissionId: 'sub_2',
+            guestId: OPPONENT_GUEST.guestId,
+            isBlank: true,
+          },
+        ],
+      },
+      artifactsBySubmissionId: {},
+      error: null,
+    };
+
+    const winHtml = renderToStaticMarkup(
+      createElement(RoundRevealPanel, {
+        state: baseRevealState,
+        players,
+        currentGuestId: HOST_GUEST.guestId,
+        roundResult: {
+          roomId: 'room_1',
+          matchId: 'match_1',
+          roundId: 'round_1',
+          roundNumber: 1,
+          isSuddenDeath: false,
+          targetWord: 'telescope',
+          nextMatchStatus: 'ROUND_RESULT',
+          evaluatedAt: '2026-12-06T12:01:05.000Z',
+          results: [
+            {
+              guestId: HOST_GUEST.guestId,
+              roundScore: 84,
+              cumulativeScore: 84,
+              isBlank: false,
+              imageUrl: null,
+            },
+            {
+              guestId: OPPONENT_GUEST.guestId,
+              roundScore: 0,
+              cumulativeScore: 0,
+              isBlank: true,
+              imageUrl: null,
+            },
+          ],
+        },
+      }),
+    );
+
+    expect(winHtml).toContain('You won this round');
+    expect(winHtml).toContain('Round: 84 / 100');
+    expect(winHtml).toContain('Total: 84');
+    expect(winHtml).toContain('Round Leader');
+    expect(winHtml).not.toContain('Recognizability');
+
+    const tieHtml = renderToStaticMarkup(
+      createElement(RoundRevealPanel, {
+        state: baseRevealState,
+        players,
+        currentGuestId: HOST_GUEST.guestId,
+        roundResult: {
+          roomId: 'room_1',
+          matchId: 'match_1',
+          roundId: 'round_1',
+          roundNumber: 1,
+          isSuddenDeath: false,
+          targetWord: 'telescope',
+          nextMatchStatus: 'ROUND_RESULT',
+          evaluatedAt: '2026-12-06T12:01:05.000Z',
+          results: [
+            {
+              guestId: HOST_GUEST.guestId,
+              roundScore: 70,
+              cumulativeScore: 70,
+              isBlank: false,
+              imageUrl: null,
+            },
+            {
+              guestId: OPPONENT_GUEST.guestId,
+              roundScore: 70,
+              cumulativeScore: 70,
+              isBlank: false,
+              imageUrl: null,
+            },
+          ],
+        },
+      }),
+    );
+
+    expect(tieHtml).toContain('Round Tied');
+    expect(tieHtml).toContain('Round Tie');
+
+    const drawMatchHtml = renderToStaticMarkup(
+      createElement(MatchCompletionCard, {
+        currentGuestId: HOST_GUEST.guestId,
+        players,
+        matchResult: {
+          roomId: 'room_1',
+          matchId: 'match_1',
+          status: 'MATCH_COMPLETED',
+          winnerGuestId: null,
+          players: [
+            { guestId: HOST_GUEST.guestId, totalScore: 150 },
+            { guestId: OPPONENT_GUEST.guestId, totalScore: 150 },
+          ],
+          regularRoundsCompleted: 3,
+          suddenDeathRoundsPlayed: 1,
+          completedAt: '2026-12-06T12:05:00.000Z',
+        },
+      }),
+    );
+
+    expect(drawMatchHtml).toContain('Match Draw');
+    expect(drawMatchHtml).toContain('1 Sudden Death Round');
+    expect(drawMatchHtml).toContain('150');
   });
 });

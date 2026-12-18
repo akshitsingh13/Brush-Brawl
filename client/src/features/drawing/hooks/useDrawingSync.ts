@@ -8,6 +8,7 @@ import {
   type SocketAck,
 } from '@draw-battle/shared';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { fetchMatchRecovery } from '../../../services/api';
 import type { DrawingEngine } from '../canvas/DrawingEngine';
 import { DraftOutboxStore } from '../sync/draftOutboxStore';
 import {
@@ -45,11 +46,16 @@ export interface UseDrawingSyncOptions {
   recoveryCoordinator?: DrawingRecoveryCoordinator;
   draftStore?: DraftOutboxStore;
   recoveryTransport?: DrawingRecoveryTransport;
+  reconcileSubmission?: (
+    roomId: string,
+    roundId: string,
+  ) => Promise<RoundSubmittedPayload | null>;
 }
 
 export interface UseDrawingSyncResult extends DrawingSyncState {
   readonly recovery: DrawingRecoveryState;
   readonly isInteractionAllowed: boolean;
+  readonly submissionConfirmed: boolean;
   readonly replaced: boolean;
   flush: () => boolean;
   markLocked: () => void;
@@ -290,8 +296,7 @@ export function bindRoundSubmissionListeners(params: {
       return;
     }
     if (guestId && payload.guestId === guestId) {
-      engine?.setReadOnly(true);
-      controller.markLocked();
+      controller.confirmSubmission(payload, engine);
     }
   };
 
@@ -495,13 +500,45 @@ export function useDrawingSync(
     engine?.setReadOnly(true);
     activeController.markLocked();
   }, [activeController, engine]);
+  const { reconcileSubmission: customReconcileSubmission } = options;
   const submitDrawing = useCallback(
     (params?: { isBlank?: boolean; operations?: DrawingOperation[] }) =>
       activeController.submitRound({
         ...params,
         engine,
+        reconcileSubmission:
+          customReconcileSubmission ??
+          (async (targetRoomId, targetRoundId) => {
+            const recovery = await fetchMatchRecovery(targetRoomId);
+            if (
+              recovery.activeRound?.roundId === targetRoundId &&
+              recovery.activeRound.hasSubmitted &&
+              guestId
+            ) {
+              return {
+                roomId: targetRoomId,
+                roundId: targetRoundId,
+                guestId,
+                submittedAt: new Date().toISOString(),
+                allSubmitted:
+                  recovery.match?.status === 'EVALUATING' ||
+                  recovery.match?.status === 'ROUND_RESULT' ||
+                  recovery.match?.status === 'MATCH_COMPLETED',
+              };
+            }
+            if (recovery.reveal?.roundId === targetRoundId && guestId) {
+              return {
+                roomId: targetRoomId,
+                roundId: targetRoundId,
+                guestId,
+                submittedAt: recovery.reveal.revealedAt,
+                allSubmitted: true,
+              };
+            }
+            return null;
+          }),
       }),
-    [activeController, engine],
+    [activeController, customReconcileSubmission, engine, guestId],
   );
   const recover = useCallback(() => bridgeRef.current!.recover(), []);
   const handleReconnectRoomSynced = useCallback(
@@ -524,6 +561,7 @@ export function useDrawingSync(
     ...syncState,
     recovery: recoveryState,
     isInteractionAllowed: recoveryState.isInteractionAllowed,
+    submissionConfirmed: activeController.isSubmissionConfirmed(),
     replaced,
     flush,
     markLocked,

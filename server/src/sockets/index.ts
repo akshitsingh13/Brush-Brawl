@@ -557,7 +557,18 @@ export function createSocketServer(
               drawingStreamService,
               matchTimerService,
               artifactStore: submissionArtifactStore,
-              onRoundFinalized: options.onRoundFinalized,
+              onRoundFinalized: options.onRoundFinalized
+                ? (context) => {
+                    void Promise.resolve(
+                      options.onRoundFinalized?.(context),
+                    ).catch((error) => {
+                      console.error(
+                        `[socket] failed to finalize round ${context.roundId}:`,
+                        error,
+                      );
+                    });
+                  }
+                : undefined,
             });
           },
         );

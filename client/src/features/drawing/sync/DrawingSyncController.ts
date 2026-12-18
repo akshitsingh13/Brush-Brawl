@@ -87,6 +87,14 @@ interface RoundOutboxState {
   lastKnownSequence: number;
   retryAttempt: number;
   locked: boolean;
+  submissionConfirmed: boolean;
+  confirmedSubmission: RoundSubmittedPayload | null;
+  pendingSubmit: {
+    promise: Promise<RoundSubmittedPayload>;
+    resolve: (payload: RoundSubmittedPayload) => void;
+    reject: (error: Error) => void;
+    cancelTimeout: () => void;
+  } | null;
   status: DrawingSyncStatus;
   lastError: string | null;
   epoch: number;
@@ -150,6 +158,9 @@ function createRoundOutboxState(
     lastKnownSequence: -1,
     retryAttempt: 0,
     locked: false,
+    submissionConfirmed: false,
+    confirmedSubmission: null,
+    pendingSubmit: null,
     status: 'idle',
     lastError: null,
     epoch: 0,
@@ -251,6 +262,15 @@ export class DrawingSyncController {
     }));
   }
 
+  private cancelPendingSubmitTimer(round: RoundOutboxState): void {
+    const pending = round.pendingSubmit;
+    if (!pending) {
+      return;
+    }
+    round.pendingSubmit = null;
+    pending.cancelTimeout();
+  }
+
   /**
    * Deliberate, explicit discard for a round's outbox (e.g., once a room closes
    * or the caller intentionally discards obsolete round state).
@@ -260,6 +280,7 @@ export class DrawingSyncController {
     const existing = this.rounds.get(key);
     if (existing) {
       existing.epoch++;
+      this.cancelPendingSubmitTimer(existing);
       this.rounds.delete(key);
     }
     if (this.activeRoomId === roomId && this.activeRoundId === roundId) {
@@ -339,6 +360,7 @@ export class DrawingSyncController {
     const previous = this.getActiveRound();
     if (previous) {
       previous.epoch++;
+      this.cancelPendingSubmitTimer(previous);
       this.resetInFlightState(previous);
       if (previous.outbox.length > 0 && !previous.locked) {
         previous.status = 'idle';
@@ -367,6 +389,37 @@ export class DrawingSyncController {
     active.locked = true;
     active.status = 'locked';
     this.clearBatchAndRetryTimers();
+    this.notifyState();
+  }
+
+  isSubmissionConfirmed(context?: DrawingRoundContext): boolean {
+    const target = context
+      ? (this.rounds.get(roundKey(context.roomId, context.roundId)) ?? null)
+      : this.getActiveRound();
+    return Boolean(target?.submissionConfirmed);
+  }
+
+  confirmSubmission(
+    payload: RoundSubmittedPayload,
+    engine?: DrawingEngine | null,
+  ): void {
+    const round = this.getOrCreateRound(payload.roomId, payload.roundId);
+    round.submissionConfirmed = true;
+    round.confirmedSubmission = payload;
+    round.locked = true;
+    round.status = 'locked';
+    if (
+      this.activeRoomId === payload.roomId &&
+      this.activeRoundId === payload.roundId
+    ) {
+      this.clearBatchAndRetryTimers();
+      engine?.setReadOnly(true);
+    }
+    const pending = round.pendingSubmit;
+    if (pending) {
+      round.pendingSubmit = null;
+      pending.resolve(payload);
+    }
     this.notifyState();
   }
 
@@ -1168,6 +1221,7 @@ export class DrawingSyncController {
     this.detachEngine = null;
     for (const round of this.rounds.values()) {
       round.epoch++;
+      this.cancelPendingSubmitTimer(round);
       this.resetInFlightState(round);
     }
     this.stateListeners.clear();
@@ -1182,12 +1236,29 @@ export class DrawingSyncController {
     isBlank?: boolean;
     operations?: DrawingOperation[];
     engine?: DrawingEngine | null;
+    reconcileSubmission?: (
+      roomId: string,
+      roundId: string,
+    ) => Promise<RoundSubmittedPayload | null>;
   }): Promise<RoundSubmittedPayload> {
     const active = this.getActiveRound();
     if (!active) {
       return Promise.reject(
         new Error('Cannot submit drawing without an active round context.'),
       );
+    }
+    if (active.submissionConfirmed && active.confirmedSubmission) {
+      if (
+        this.activeRoomId === active.roomId &&
+        this.activeRoundId === active.roundId
+      ) {
+        this.markLocked();
+        params?.engine?.setReadOnly(true);
+      }
+      return Promise.resolve(active.confirmedSubmission);
+    }
+    if (active.pendingSubmit) {
+      return active.pendingSubmit.promise;
     }
     const socket = this.socket;
     if (!socket || !socket.connected) {
@@ -1214,39 +1285,162 @@ export class DrawingSyncController {
       ...(fallbackOps !== undefined ? { operations: fallbackOps } : {}),
     });
 
-    return new Promise<RoundSubmittedPayload>((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        reject(new Error('Drawing submission timed out.'));
-      }, this.ackTimeoutMs);
-
-      socket.emit(
-        SOCKET_EVENTS.ROUND_SUBMIT,
-        payload,
-        (response: SocketAck<RoundSubmittedPayload>) => {
-          clearTimeout(timeout);
-          if (
-            !response ||
-            typeof response !== 'object' ||
-            typeof response.ok !== 'boolean'
-          ) {
-            reject(new Error('Malformed round:submit acknowledgement.'));
-            return;
-          }
-          if (!response.ok) {
-            reject(
-              new Error(response.error?.message ?? 'Unable to submit drawing.'),
-            );
-            return;
-          }
-          const parsed = roundSubmittedPayloadSchema.parse(response.data);
-          if (this.activeRoomId === roomId && this.activeRoundId === roundId) {
-            this.markLocked();
-            params?.engine?.setReadOnly(true);
-          }
-          resolve(parsed);
-        },
-      );
+    let resolveOuter!: (result: RoundSubmittedPayload) => void;
+    let rejectOuter!: (error: Error) => void;
+    const promise = new Promise<RoundSubmittedPayload>((resolve, reject) => {
+      resolveOuter = resolve;
+      rejectOuter = reject;
     });
+
+    let settled = false;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+
+    const cleanupPending = () => {
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+      if (active.pendingSubmit?.promise === promise) {
+        active.pendingSubmit = null;
+      }
+    };
+
+    const resolveOnce = (result: RoundSubmittedPayload) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanupPending();
+      active.submissionConfirmed = true;
+      active.confirmedSubmission = result;
+      active.locked = true;
+      active.status = 'locked';
+      if (this.activeRoomId === roomId && this.activeRoundId === roundId) {
+        this.clearBatchAndRetryTimers();
+        params?.engine?.setReadOnly(true);
+        this.notifyState();
+      }
+      resolveOuter(result);
+    };
+
+    const rejectOnce = (error: Error) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanupPending();
+      rejectOuter(error);
+    };
+
+    const cancelTimeout = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanupPending();
+    };
+
+    active.pendingSubmit = {
+      promise,
+      resolve: resolveOnce,
+      reject: rejectOnce,
+      cancelTimeout,
+    };
+
+    timeoutId = setTimeout(() => {
+      timeoutId = null;
+      if (settled) {
+        return;
+      }
+      if (active.submissionConfirmed && active.confirmedSubmission) {
+        resolveOnce(active.confirmedSubmission);
+        return;
+      }
+      if (params?.reconcileSubmission) {
+        void params
+          .reconcileSubmission(roomId, roundId)
+          .then((reconciled) => {
+            if (settled) {
+              return;
+            }
+            if (reconciled) {
+              resolveOnce(reconciled);
+              return;
+            }
+            if (active.submissionConfirmed && active.confirmedSubmission) {
+              resolveOnce(active.confirmedSubmission);
+              return;
+            }
+            rejectOnce(
+              new Error(
+                this.socket?.connected
+                  ? 'Submission confirmation is still pending. Please wait or try again.'
+                  : 'Connection lost while submitting. Reconnecting will restore your round state.',
+              ),
+            );
+          })
+          .catch(() => {
+            if (settled) {
+              return;
+            }
+            if (active.submissionConfirmed && active.confirmedSubmission) {
+              resolveOnce(active.confirmedSubmission);
+              return;
+            }
+            rejectOnce(
+              new Error(
+                this.socket?.connected
+                  ? 'Unable to confirm drawing submission right now. Please try again.'
+                  : 'Connection lost while submitting. Reconnecting will restore your round state.',
+              ),
+            );
+          });
+        return;
+      }
+      rejectOnce(
+        new Error(
+          this.socket?.connected
+            ? 'Submission confirmation is still pending. Waiting for server confirmation.'
+            : 'Connection lost while submitting. Reconnecting will restore your round state.',
+        ),
+      );
+    }, this.ackTimeoutMs);
+
+    socket.emit(
+      SOCKET_EVENTS.ROUND_SUBMIT,
+      payload,
+      (response: SocketAck<RoundSubmittedPayload>) => {
+        if (settled) {
+          return;
+        }
+        if (active.submissionConfirmed && active.confirmedSubmission) {
+          resolveOnce(active.confirmedSubmission);
+          return;
+        }
+        if (
+          !response ||
+          typeof response !== 'object' ||
+          typeof response.ok !== 'boolean'
+        ) {
+          rejectOnce(new Error('Malformed round:submit acknowledgement.'));
+          return;
+        }
+        if (!response.ok) {
+          rejectOnce(
+            new Error(response.error?.message ?? 'Unable to submit drawing.'),
+          );
+          return;
+        }
+        const parsed = roundSubmittedPayloadSchema.safeParse(response.data);
+        if (!parsed.success) {
+          rejectOnce(new Error('Malformed round:submit acknowledgement.'));
+          return;
+        }
+        resolveOnce(parsed.data);
+      },
+    );
+
+    return promise;
   }
 
   /**

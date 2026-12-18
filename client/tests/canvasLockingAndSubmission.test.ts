@@ -258,4 +258,228 @@ describe('M4.5 Client Canvas Locking & Submission', () => {
     unbind();
     controller.destroy();
   });
+
+  it('reconciles ROUND_SUBMITTED before delayed ack without false timeout error', async () => {
+    vi.useFakeTimers();
+    try {
+      const engine = createTestEngine();
+      const socket = createMockSyncSocket(true);
+      const controller = new DrawingSyncController({
+        socket,
+        roomId: 'room_1',
+        roundId: 'round_3',
+        ackTimeoutMs: 50,
+      });
+      controller.attachEngine(engine);
+
+      const unbind = bindRoundSubmissionListeners({
+        socket,
+        controller,
+        engine,
+        guestId: 'guest_2',
+        roomId: 'room_1',
+        roundId: 'round_3',
+      });
+
+      const submitPromise = controller.submitRound({ engine });
+      const submitEmit = socket.emitted.find(
+        (e) => e.event === SOCKET_EVENTS.ROUND_SUBMIT,
+      );
+      expect(submitEmit).toBeDefined();
+
+      // Server broadcasts ROUND_SUBMITTED for guest_2 before ack arrives
+      const confirmedPayload: RoundSubmittedPayload = {
+        roomId: 'room_1',
+        roundId: 'round_3',
+        guestId: 'guest_2',
+        submittedAt: '2026-12-06T12:03:00.000Z',
+        allSubmitted: true,
+      };
+      socket.trigger(SOCKET_EVENTS.ROUND_SUBMITTED, confirmedPayload);
+
+      // Advance past ackTimeoutMs; promise already resolved cleanly
+      await vi.advanceTimersByTimeAsync(100);
+      await expect(submitPromise).resolves.toEqual(confirmedPayload);
+      expect(controller.isSubmissionConfirmed()).toBe(true);
+
+      // Duplicate ROUND_SUBMITTED and delayed ack are safe no-ops
+      socket.trigger(SOCKET_EVENTS.ROUND_SUBMITTED, confirmedPayload);
+      submitEmit!.ack?.({ ok: true, data: confirmedPayload });
+      expect(controller.isSubmissionConfirmed()).toBe(true);
+
+      unbind();
+      controller.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reconciles ambiguous ack timeout via reconcileSubmission and never infers acceptance from ROUND_ENDED lock alone', async () => {
+    vi.useFakeTimers();
+    try {
+      const engine = createTestEngine();
+      const socket = createMockSyncSocket(true);
+      const controller = new DrawingSyncController({
+        socket,
+        roomId: 'room_1',
+        roundId: 'round_4',
+        ackTimeoutMs: 50,
+      });
+      controller.attachEngine(engine);
+
+      const unbind = bindRoundSubmissionListeners({
+        socket,
+        controller,
+        engine,
+        guestId: 'guest_2',
+        roomId: 'room_1',
+        roundId: 'round_4',
+      });
+
+      // ROUND_ENDED locks canvas, but does NOT confirm submission
+      socket.trigger(SOCKET_EVENTS.ROUND_ENDED, {
+        roomId: 'room_1',
+        matchId: 'match_1',
+        roundId: 'round_4',
+        roundNumber: 4,
+        reason: 'all_submitted',
+        endedAt: '2026-12-06T12:04:00.000Z',
+      } satisfies RoundEndedPayload);
+      expect(controller.getState().status).toBe('locked');
+      expect(controller.isSubmissionConfirmed()).toBe(false);
+
+      const reconciledPayload: RoundSubmittedPayload = {
+        roomId: 'room_1',
+        roundId: 'round_4',
+        guestId: 'guest_2',
+        submittedAt: '2026-12-06T12:04:01.000Z',
+        allSubmitted: true,
+      };
+      const reconcileSpy = vi.fn(async () => reconciledPayload);
+
+      const submitPromise = controller.submitRound({
+        engine,
+        reconcileSubmission: reconcileSpy,
+      });
+
+      await vi.advanceTimersByTimeAsync(60);
+      await expect(submitPromise).resolves.toEqual(reconciledPayload);
+      expect(reconcileSpy).toHaveBeenCalledWith('room_1', 'round_4');
+      expect(controller.isSubmissionConfirmed()).toBe(true);
+
+      unbind();
+      controller.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('rejects genuine server rejections and reports disconnected/pending outcomes accurately without false timeout wording', async () => {
+    vi.useFakeTimers();
+    try {
+      const engine = createTestEngine();
+      const socket = createMockSyncSocket(true);
+      const controller = new DrawingSyncController({
+        socket,
+        roomId: 'room_1',
+        roundId: 'round_5',
+        ackTimeoutMs: 50,
+      });
+
+      // 1. Genuine server rejection
+      const rejectedPromise = controller.submitRound({ engine });
+      const firstEmit = socket.emitted.find(
+        (e) => e.event === SOCKET_EVENTS.ROUND_SUBMIT,
+      );
+      firstEmit!.ack?.({
+        ok: false,
+        error: { code: 'CONFLICT', message: 'Round has already closed.' },
+      });
+      await expect(rejectedPromise).rejects.toThrow(
+        'Round has already closed.',
+      );
+      expect(controller.isSubmissionConfirmed()).toBe(false);
+
+      // 2. Unconfirmed timeout while disconnected
+      const pendingPromise = controller.submitRound({
+        engine,
+        reconcileSubmission: async () => null,
+      });
+      socket.connected = false;
+      const rejectionCheck = expect(pendingPromise).rejects.toThrow(
+        'Connection lost while submitting. Reconnecting will restore your round state.',
+      );
+      await vi.advanceTimersByTimeAsync(60);
+      await rejectionCheck;
+
+      controller.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels pending submitRound timeout on stop() and setRoundContext() without settling, and rejects malformed ack safely', async () => {
+    vi.useFakeTimers();
+    try {
+      const engine = createTestEngine();
+      const socket = createMockSyncSocket(true);
+      const controller = new DrawingSyncController({
+        socket,
+        roomId: 'room_1',
+        roundId: 'round_6',
+        ackTimeoutMs: 50,
+      });
+
+      // 1. Malformed ok:true ack data rejects cleanly instead of throwing uncaught
+      const malformedPromise = controller.submitRound({ engine });
+      const malformedEmit = socket.emitted.find(
+        (e) => e.event === SOCKET_EVENTS.ROUND_SUBMIT,
+      );
+      malformedEmit!.ack?.({ ok: true, data: { bad: true } as never });
+      await expect(malformedPromise).rejects.toThrow(
+        'Malformed round:submit acknowledgement.',
+      );
+
+      // 2. Switching round context cancels pending timer without settling
+      let settledOnSwitch = false;
+      const switchedPromise = controller.submitRound({ engine });
+      void switchedPromise.then(
+        () => {
+          settledOnSwitch = true;
+        },
+        () => {
+          settledOnSwitch = true;
+        },
+      );
+      controller.setRoundContext({ roomId: 'room_1', roundId: 'round_7' });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(settledOnSwitch).toBe(false);
+      expect(
+        controller.isSubmissionConfirmed({
+          roomId: 'room_1',
+          roundId: 'round_6',
+        }),
+      ).toBe(false);
+
+      // 3. stop() cancels pending timer without settling
+      let settledOnStop = false;
+      const stoppedPromise = controller.submitRound({ engine });
+      void stoppedPromise.then(
+        () => {
+          settledOnStop = true;
+        },
+        () => {
+          settledOnStop = true;
+        },
+      );
+      controller.stop();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(settledOnStop).toBe(false);
+      expect(controller.isSubmissionConfirmed()).toBe(false);
+
+      controller.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
