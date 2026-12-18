@@ -12,7 +12,12 @@ export function createClientSocket(): Socket<
   ServerToClientEvents,
   ClientToServerEvents
 > {
+  const isHostedBrowser =
+    typeof window !== 'undefined' &&
+    window.location.hostname !== 'localhost' &&
+    window.location.hostname !== '127.0.0.1';
   return io({
     autoConnect: false,
+    ...(isHostedBrowser ? { transports: ['websocket'] } : {}),
   });
 }

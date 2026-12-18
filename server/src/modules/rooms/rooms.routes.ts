@@ -62,6 +62,7 @@ import {
 } from '../match/matchRecovery.service.js';
 import {
   defaultMatchResultService,
+  type MatchResultDeps,
   type MatchResultPrismaClient,
   type MatchResultService,
 } from '../match/matchResult.service.js';
@@ -120,6 +121,7 @@ export interface RoomsRouterOptions {
   matchRecoveryService?: MatchRecoveryService;
   drawingJudge?: DrawingJudge;
   evaluationService?: EvaluationService;
+  onRoundResultApplied?: MatchResultDeps['onRoundResultApplied'];
   submissionArtifactStore?: SubmissionArtifactStore;
   getSocketServer?: () => TypedSocketServer | undefined;
 }
@@ -554,6 +556,7 @@ export function createRoomsRouter(options: RoomsRouterOptions): Router {
           matchResultService: options.matchResultService,
           drawingJudge: options.drawingJudge,
           evaluationService: options.evaluationService,
+          onRoundResultApplied: options.onRoundResultApplied,
           artifactStore: options.submissionArtifactStore,
         },
       );
@@ -642,6 +645,7 @@ export function createRoomsRouter(options: RoomsRouterOptions): Router {
             {
               prisma: options.prisma as MatchResultPrismaClient | undefined,
               io,
+              onRoundResultApplied: options.onRoundResultApplied,
             },
           );
           roundResult = applied.result;

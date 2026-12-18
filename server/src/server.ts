@@ -15,7 +15,10 @@ import {
 } from './modules/match/matchCountdown.service.js';
 import { defaultMatchProgressionService } from './modules/match/matchProgression.service.js';
 import { defaultMatchRecoveryService } from './modules/match/matchRecovery.service.js';
-import { defaultMatchResultService } from './modules/match/matchResult.service.js';
+import {
+  defaultMatchResultService,
+  type RoundResultAppliedContext,
+} from './modules/match/matchResult.service.js';
 import { defaultMatchRevealService } from './modules/match/matchReveal.service.js';
 import { defaultMatchRoundSetupService } from './modules/match/matchRoundSetup.service.js';
 import {
@@ -50,6 +53,18 @@ try {
 
 const port = env.PORT;
 const ioRef: { current?: TypedSocketServer } = {};
+const handleRoundResultApplied = (
+  appliedContext: RoundResultAppliedContext,
+): void => {
+  defaultMatchProgressionService.scheduleResultTransition(appliedContext, {
+    io: ioRef.current,
+    lifecycleManager: defaultRoomLifecycleManager,
+    matchTimerService: defaultMatchTimerService,
+    matchCountdownService: defaultMatchCountdownService,
+    onCountdownCompleted: handleCountdownCompleted,
+  });
+};
+
 const app = createApp({
   clientOrigin: env.CLIENT_ORIGIN,
   isProduction: env.NODE_ENV === 'production',
@@ -59,6 +74,7 @@ const app = createApp({
   matchRecoveryService: defaultMatchRecoveryService,
   drawingJudge,
   evaluationService: defaultEvaluationService,
+  onRoundResultApplied: handleRoundResultApplied,
   submissionArtifactStore: defaultSubmissionArtifactStore,
   getSocketServer: () => ioRef.current,
 });
@@ -73,6 +89,7 @@ const handleRoundFinalized = async (
       artifactStore: defaultSubmissionArtifactStore,
       drawingJudge,
       matchResultService: defaultMatchResultService,
+      onRoundResultApplied: handleRoundResultApplied,
     });
   } catch (error) {
     console.error(
@@ -180,28 +197,33 @@ function shutdown(signal: NodeJS.Signals): void {
 process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 
-httpServer.listen(port, () => {
-  console.info(`[server] listening on http://localhost:${port}`);
-  void defaultMatchRecoveryService
-    .recoverActiveMatchesOnStartup({
-      io,
-      lifecycleManager: defaultRoomLifecycleManager,
-      matchCountdownService: defaultMatchCountdownService,
-      matchTimerService: defaultMatchTimerService,
-      matchSubmissionService: defaultMatchSubmissionService,
-      matchRevealService: defaultMatchRevealService,
-      matchResultService: defaultMatchResultService,
-      matchProgressionService: defaultMatchProgressionService,
-      artifactStore: defaultSubmissionArtifactStore,
-      drawingJudge,
-      evaluationService: defaultEvaluationService,
-      onCountdownCompleted: handleCountdownCompleted,
-      onRoundExpired: handleRoundExpired,
-    })
-    .catch((err) => {
-      console.error(
-        '[server] failed to recover active matches on startup:',
-        err,
-      );
-    });
-});
+if (!process.env.VERCEL) {
+  httpServer.listen(port, () => {
+    console.info(`[server] listening on http://localhost:${port}`);
+    void defaultMatchRecoveryService
+      .recoverActiveMatchesOnStartup({
+        io,
+        lifecycleManager: defaultRoomLifecycleManager,
+        matchCountdownService: defaultMatchCountdownService,
+        matchTimerService: defaultMatchTimerService,
+        matchSubmissionService: defaultMatchSubmissionService,
+        matchRevealService: defaultMatchRevealService,
+        matchResultService: defaultMatchResultService,
+        matchProgressionService: defaultMatchProgressionService,
+        artifactStore: defaultSubmissionArtifactStore,
+        drawingJudge,
+        evaluationService: defaultEvaluationService,
+        onCountdownCompleted: handleCountdownCompleted,
+        onRoundExpired: handleRoundExpired,
+        onRoundResultApplied: handleRoundResultApplied,
+      })
+      .catch((err) => {
+        console.error(
+          '[server] failed to recover active matches on startup:',
+          err,
+        );
+      });
+  });
+}
+
+export default httpServer;

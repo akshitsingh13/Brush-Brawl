@@ -43,6 +43,7 @@ import {
 import type { DrawingJudge } from '../ai-judge/judge.contract.js';
 import {
   defaultMatchResultService,
+  type MatchResultDeps,
   type MatchResultPrismaClient,
   type MatchResultService,
 } from './matchResult.service.js';
@@ -107,6 +108,7 @@ export interface MatchRecoveryDeps {
     context: CountdownCompletedContext,
   ) => void | Promise<void>;
   onRoundExpired?: (context: RoundExpiredContext) => void | Promise<void>;
+  onRoundResultApplied?: MatchResultDeps['onRoundResultApplied'];
   onMatchCompleted?: (payload: MatchResultPayload) => void | Promise<void>;
 }
 
@@ -191,6 +193,7 @@ export class MatchRecoveryService {
       drawingJudge,
       evaluationService: deps.evaluationService,
       matchResultService: deps.matchResultService ?? defaultMatchResultService,
+      onRoundResultApplied: deps.onRoundResultApplied,
       enableAutomaticRetries: deps.enableAutomaticRetries ?? true,
       sleep: deps.sleep,
     })
@@ -666,6 +669,7 @@ export class MatchRecoveryService {
                   drawingJudge: deps.drawingJudge,
                   evaluationService: deps.evaluationService,
                   matchResultService: deps.matchResultService,
+                  onRoundResultApplied: deps.onRoundResultApplied,
                   enableAutomaticRetries: deps.enableAutomaticRetries,
                   sleep: deps.sleep,
                 },
@@ -735,6 +739,7 @@ export class MatchRecoveryService {
                     io: deps.io,
                     now: deps.now,
                     matchTimerService: deps.matchTimerService,
+                    onRoundResultApplied: deps.onRoundResultApplied,
                   });
                   roundResult = applied.result;
                   matchStatus = applied.result.nextMatchStatus;
@@ -1177,6 +1182,7 @@ export class MatchRecoveryService {
           drawingJudge: deps.drawingJudge,
           evaluationService: deps.evaluationService,
           matchResultService: deps.matchResultService,
+          onRoundResultApplied: deps.onRoundResultApplied,
           enableAutomaticRetries: deps.enableAutomaticRetries,
           sleep: deps.sleep,
         });
@@ -1190,6 +1196,7 @@ export class MatchRecoveryService {
           evaluationService: deps.evaluationService,
           matchResultService:
             deps.matchResultService ?? defaultMatchResultService,
+          onRoundResultApplied: deps.onRoundResultApplied,
           enableAutomaticRetries: deps.enableAutomaticRetries ?? true,
           sleep: deps.sleep,
         });

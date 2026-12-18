@@ -19,6 +19,7 @@ import type {
   MatchRecoveryService,
 } from './modules/match/matchRecovery.service.js';
 import type {
+  MatchResultDeps,
   MatchResultPrismaClient,
   MatchResultService,
 } from './modules/match/matchResult.service.js';
@@ -58,6 +59,7 @@ export interface CreateAppOptions {
   matchRecoveryService?: MatchRecoveryService;
   drawingJudge?: DrawingJudge;
   evaluationService?: EvaluationService;
+  onRoundResultApplied?: MatchResultDeps['onRoundResultApplied'];
   submissionArtifactStore?: SubmissionArtifactStore;
   getSocketServer?: () => TypedSocketServer | undefined;
 }
@@ -131,6 +133,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
       matchRecoveryService: options.matchRecoveryService,
       drawingJudge: options.drawingJudge,
       evaluationService: options.evaluationService,
+      onRoundResultApplied: options.onRoundResultApplied,
       submissionArtifactStore: options.submissionArtifactStore,
       getSocketServer: options.getSocketServer,
     }),

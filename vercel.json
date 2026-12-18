@@ -1,0 +1,26 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "services": {
+    "frontend": {
+      "root": "client",
+      "framework": "vite",
+      "installCommand": "cd .. && npm install --include=dev",
+      "buildCommand": "npm run -w @draw-battle/shared build && npm run build",
+      "outputDirectory": "dist",
+      "rewrites": [{ "source": "/(.*)", "destination": "/index.html" }]
+    },
+    "backend": {
+      "root": "server",
+      "framework": "node",
+      "entrypoint": "vercel-bundle.mjs",
+      "installCommand": "cd .. && npm install --include=dev",
+      "buildCommand": "cd .. && npm run db:generate && npm run -w @draw-battle/shared build && npm run -w @draw-battle/server build && npx esbuild server/dist/server.js --bundle --platform=node --format=esm --packages=external --outfile=server/vercel-bundle.mjs && rm -rf server/dist"
+    }
+  },
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": { "service": "backend" } },
+    { "source": "/health", "destination": { "service": "backend" } },
+    { "source": "/socket.io/(.*)", "destination": { "service": "backend" } },
+    { "source": "/(.*)", "destination": { "service": "frontend" } }
+  ]
+}

@@ -26,3 +26,5 @@ npm-debug.log*
 # Local databases
 *.db
 *.sqlite
+.vercel
+.env*

@@ -102,6 +102,7 @@ export interface MatchRevealDeps {
   drawingJudge?: DrawingJudge;
   evaluationService?: EvaluationService;
   matchResultService?: MatchResultService;
+  onRoundResultApplied?: MatchResultDeps['onRoundResultApplied'];
   enableAutomaticRetries?: boolean;
   sleep?: (ms: number) => Promise<void>;
   onRevealCompleted?: (
@@ -646,6 +647,7 @@ export class MatchRevealService {
           drawingJudge: deps.drawingJudge,
           evaluationService: deps.evaluationService,
           matchResultService: deps.matchResultService,
+          onRoundResultApplied: deps.onRoundResultApplied,
           enableAutomaticRetries: deps.enableAutomaticRetries ?? true,
           sleep: deps.sleep,
         });
