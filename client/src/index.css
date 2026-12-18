@@ -122,12 +122,14 @@ body {
 .shell {
   min-height: 100vh;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   place-items: center;
   padding: 1.5rem;
 }
 
 .shell-card {
   width: 100%;
+  min-width: 0;
   max-width: 34rem;
   padding: 2rem;
   border-radius: 1.25rem;
@@ -311,6 +313,14 @@ body {
 }
 
 @media (max-width: 480px) {
+  .shell {
+    padding: 0.65rem;
+  }
+
+  .shell-card {
+    padding: 1rem;
+  }
+
   .avatar-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -959,15 +969,19 @@ body {
 }
 
 .drawing-toolbar-group {
-  display: inline-flex;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.45rem;
+  max-width: 100%;
 }
 
 .color-swatches {
-  display: inline-flex;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.35rem;
+  max-width: 100%;
 }
 
 .color-swatch {
@@ -1002,9 +1016,11 @@ body {
 }
 
 .drawing-slider-label {
-  display: inline-flex;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.4rem;
+  max-width: 100%;
   font-size: 0.85rem;
   font-weight: 600;
 }

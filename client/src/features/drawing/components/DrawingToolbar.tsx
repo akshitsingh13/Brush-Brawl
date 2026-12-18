@@ -36,6 +36,7 @@ export interface DrawingToolbarProps {
   gridVisible?: boolean;
   onToggleGrid?: () => void;
   onExportPng?: () => void;
+  allowExport?: boolean;
 }
 
 /**
@@ -57,6 +58,7 @@ export function DrawingToolbar({
   gridVisible = false,
   onToggleGrid,
   onExportPng,
+  allowExport = true,
 }: DrawingToolbarProps) {
   const [confirmingClear, setConfirmingClear] = useState(false);
   return (
@@ -361,14 +363,16 @@ export function DrawingToolbar({
         >
           Grid
         </button>
-        <button
-          type="button"
-          className="btn btn-tertiary btn-sm"
-          data-testid="btn-export-png"
-          onClick={() => onExportPng?.()}
-        >
-          Export PNG
-        </button>
+        {allowExport ? (
+          <button
+            type="button"
+            className="btn btn-tertiary btn-sm"
+            data-testid="btn-export-png"
+            onClick={() => onExportPng?.()}
+          >
+            Export PNG
+          </button>
+        ) : null}
       </div>
     </div>
   );

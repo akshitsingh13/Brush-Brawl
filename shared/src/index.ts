@@ -1,4 +1,5 @@
 export * from './constants/index.js';
+export * from './constants/words.js';
 export * from './schemas/drawing.js';
 export * from './schemas/error.js';
 export * from './schemas/guest.js';

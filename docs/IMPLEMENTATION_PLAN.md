@@ -669,27 +669,27 @@ Only the final score is shown to players during live matches; do not expose the 
 
 ### Demo mode
 
-- [ ] Use the actual drawing engine.
-- [ ] Simulate the opponent and AI evaluation; do not make real AI API calls.
-- [ ] Keep demo sessions entirely separate from live multiplayer/Socket.IO sessions.
-- [ ] Disclose the simulated experience before starting and show a visible DEMO MODE label.
-- [ ] Use a random word from the word pool and the configured timer behaviour.
-- [ ] Do not allow demo results to be downloaded or shared.
-- [ ] Make Play Again start a fresh demo.
-- [ ] Do not save demo progress.
+- [x] Use the actual drawing engine.
+- [x] Simulate the opponent and AI evaluation; do not make real AI API calls.
+- [x] Keep demo sessions entirely separate from live multiplayer/Socket.IO sessions.
+- [x] Disclose the simulated experience before starting and show a visible DEMO MODE label.
+- [x] Use a random word from the word pool and the configured timer behaviour.
+- [x] Do not allow demo results to be downloaded or shared.
+- [x] Make Play Again start a fresh demo.
+- [x] Do not save demo progress.
 
 ### Quality assurance
 
-- [ ] Unit tests for game state transitions, scoring, permissions, drawing operations and validation.
-- [ ] Integration tests for room lifecycle, database transactions, submission idempotency and AI failure handling.
-- [ ] Playwright tests using two independent browser contexts for a full match.
-- [ ] Test disconnect, reconnect, refresh, duplicate tabs and room expiry.
-- [ ] Test AI quota exhaustion, timeout, invalid output and retry limit.
-- [ ] Test desktop, mobile and tablet layouts in portrait and landscape.
+- [x] Unit tests for game state transitions, scoring, permissions, drawing operations and validation.
+- [x] Integration tests for room lifecycle, database transactions, submission idempotency and AI failure handling.
+- [x] Playwright tests using two independent browser contexts for a full match.
+- [x] Test disconnect, reconnect, refresh, duplicate tabs and room expiry.
+- [x] Test AI quota exhaustion, timeout, invalid output and retry limit.
+- [x] Test desktop, mobile and tablet layouts in portrait and landscape.
 - [ ] Test modern stable Chrome, Edge, Firefox and Safari where available.
-- [ ] Run security checks for session handling, authorization, input validation, rate limiting and secret exposure.
-- [ ] Run realistic multiplayer/load checks and document the tested limits.
-- [ ] Verify privacy-conscious logs and temporary-data cleanup.
+- [x] Run security checks for session handling, authorization, input validation, rate limiting and secret exposure.
+- [x] Run realistic multiplayer/load checks and document the tested limits.
+- [x] Verify privacy-conscious logs and temporary-data cleanup.
 - [ ] Conduct external user testing with people unfamiliar with the project.
 
 ### Deployment and launch
@@ -699,11 +699,11 @@ Only the final score is shown to players during live matches; do not expose the 
 - [ ] Configure production secrets outside source control.
 - [ ] Deploy frontend and a persistent Node.js backend that supports WebSockets.
 - [ ] Configure database migrations and backup/recovery expectations.
-- [ ] Verify health checks, logs and error reporting.
-- [ ] Verify domain, invite links and share URLs.
-- [ ] Publish README setup instructions and known limitations.
-- [ ] Record a demo video and prepare a guided recruiter/demo flow.
-- [ ] Verify that the public application can complete a full match from room creation through results.
+- [x] Verify health checks, logs and error reporting.
+- [x] Verify domain, invite links and share URLs.
+- [x] Publish README setup instructions and known limitations. *(Updated `README.md`, `docs/ARCHITECTURE.md`, `docs/TESTING_AND_VERIFICATION_REPORT.md`, and `docs/PORTFOLIO.md` in M7.8.)*
+- [ ] Record a demo video and prepare a guided recruiter/demo flow. *(M7.8 created `docs/DEMO_VIDEO_PLAN.md`, `docs/PORTFOLIO.md`, and `README.md` screenshot placeholders; actual video recording and screenshot capture remain pending.)*
+- [ ] Verify that the public application can complete a full match from room creation through results. *(M7.7 smoke test on Vercel Functions reached Round 1 reveal on Context B, but Context A missed `round:reveal` and AI judging stalled >45s due to Vercel serverless + in-memory Socket.IO limitations; see `docs/M7_7_PRODUCTION_SMOKE_REPORT.md`.)*
 
 ### Release gate
 

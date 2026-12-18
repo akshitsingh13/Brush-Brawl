@@ -416,18 +416,84 @@ Do not trust client-provided scores, winner declarations, timer values or player
 
 ## 13. Deployment architecture
 
-| Component | V1 deployment requirement |
-|---|---|
-| Frontend | Static hosting |
-| Backend | One persistent Node.js instance with WebSocket support |
-| Database | Supabase PostgreSQL |
-| Image storage | Supabase Storage |
-| AI | NVIDIA (`nvidia/nemotron-3.5-super-vl-120b-a12b`) behind `DrawingJudge` (trial endpoint for dev; production hosting/provider TBD) |
-| Source control | GitHub |
+| Component | V1 target requirement | Current portfolio deployment |
+|---|---|---|
+| Frontend | Static hosting | Vercel (`@draw-battle/client` Vite build) |
+| Backend | One persistent Node.js instance with WebSocket support | Vercel Serverless Function (`server/vercel-bundle.mjs` via `vercel.json` Services) |
+| Database | Supabase PostgreSQL | Supabase PostgreSQL (pooled runtime + direct migrations) |
+| Image storage | Supabase Storage | Canonical `DrawingOperation[]` artifacts in PostgreSQL (`DrawingSubmission`) |
+| AI | NVIDIA (`nvidia/nemotron-3.5-super-vl-120b-a12b`) behind `DrawingJudge` | NVIDIA prototyping API (`integrate.api.nvidia.com/v1`) |
+| Source control | GitHub | GitHub (local Vercel CLI deploys) |
 
-The backend must support long-lived Socket.IO connections. A serverless-only HTTP deployment is not suitable unless it provides a compatible persistent realtime setup.
+### Vercel Serverless vs. In-Memory Realtime Limitation
 
-Because the project budget is approximately ₹100–₹200, verify current free-tier limits, inactivity behavior, storage limits, database retention and AI quotas before choosing providers. Do not assume free hosting guarantees uninterrupted service.
+While critical match state, submissions, evaluations, scores, rematch deadlines, and return-to-lobby timestamps are persisted in PostgreSQL, **Socket.IO rooms, active socket connections, round timers, and the `EvaluationConcurrencyLimiter` semaphore live in Node.js process memory**.
+
+In the current Vercel deployment, incoming `/api/*` and `/socket.io/*` requests may run on separate ephemeral serverless function instances:
+
+- **Multi-instance broadcast gaps:** A Socket.IO `room:reveal` or `round:result` emit on one function instance will not reach a player's WebSocket connected to a different instance.
+- **Timer & background task lifecycle:** Serverless invocations can be frozen or terminated after HTTP/WS responses, interrupting in-memory countdown timers or post-acknowledgement async evaluation loops.
+
+For reliable unrestricted multiplayer, the backend must be migrated to a persistent single-node WebSocket host (see [docs/M7_6_DEPLOYMENT_DECISION.md](M7_6_DEPLOYMENT_DECISION.md)).
+
+```mermaid
+flowchart LR
+  subgraph Client["Browser Client (React + Vite)"]
+    Canvas["HTML Canvas Engine"]
+    Demo["Client Demo Mode (Simulated)"]
+    SockClient["Socket.IO Client"]
+  end
+
+  subgraph Vercel["Vercel Deployment (vercel.json)"]
+    Static["Frontend Static CDN"]
+    Serverless["Backend Node Function (Express + Socket.IO)"]
+  end
+
+  DB[("Supabase PostgreSQL (Prisma 7)")]
+  NVIDIA["NVIDIA Nemotron VL API"]
+
+  Client -->|HTTPS| Static
+  Client -->|"/api/* & /health"| Serverless
+  SockClient -->|"/socket.io/*"| Serverless
+  Serverless -->|Prisma + pg.Pool| DB
+  Serverless -->|DrawingJudge| NVIDIA
+```
+
+### Multiplayer Match Lifecycle & Client/Server Flow
+
+```mermaid
+stateDiagram-v2
+  [*] --> LOBBY: Room created & joined
+  LOBBY --> COUNTDOWN: Both ready + Host start
+  COUNTDOWN --> ROUND_ACTIVE: 3s countdown complete
+  ROUND_ACTIVE --> EVALUATING: Both submitted OR deadline expired
+  EVALUATING --> ROUND_RESULT: Both evaluations SUCCEEDED
+  ROUND_RESULT --> COUNTDOWN: Next round (5s)
+  ROUND_RESULT --> SUDDEN_DEATH: Tied after final round
+  SUDDEN_DEATH --> EVALUATING: Sudden death submissions
+  ROUND_RESULT --> MATCH_COMPLETED: Decisive winner
+  MATCH_COMPLETED --> LOBBY: Rematch or Return to Lobby
+```
+
+### AI Evaluation Flow (Per-Submission Durable Pipeline)
+
+```mermaid
+flowchart TD
+  Start["Round Revealed (2 Submissions)"] --> Ensure["TX 1: ensureRoundEvaluations()"]
+  Ensure --> Slot["Acquire In-Process Semaphore Slot"]
+  Slot --> Claim["TX 2: claimEvaluationAttempt() (Atomic attemptToken + 45s lease)"]
+  Claim --> Blank{"Submission isBlank?"}
+  Blank -->|Yes| Zero["Persist SUCCEEDED score = 0 (No AI call)"]
+  Blank -->|No| Render["Render Canonical 1200x900 PNG + Call DrawingJudge"]
+  Render -->|Valid JSON & Zod pass| SaveOK["TX 3: Persist SUCCEEDED if attemptToken matches"]
+  Render -->|Retryable error| SaveRetry["TX 3: Persist FAILED + Schedule bounded backoff"]
+  Render -->|Quota / Non-retryable| SaveFail["TX 3: Persist FAILED (Manual retry / cooldown)"]
+  SaveOK --> Ready{"Both SUCCEEDED?"}
+  Ready -->|Yes| Apply["MatchResultService.applyEvaluatedResult()"]
+  Ready -->|No| Wait["Remain in EVALUATING (Recovery / Retry)"]
+```
+
+Because the project budget is approximately ₹100–₹200, free-tier limits, inactivity behavior, database retention, and AI quotas must be verified before choosing production providers. Do not assume free hosting guarantees uninterrupted service.
 
 ## 14. Testing strategy
 

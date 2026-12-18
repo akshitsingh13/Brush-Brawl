@@ -25,6 +25,7 @@ import { DrawingToolbar } from './DrawingToolbar';
 export interface DrawingWorkspaceProps {
   className?: string;
   exportFilename?: string;
+  allowExport?: boolean;
   initialOperations?: ReadonlyArray<DrawingOperation>;
   onEngineReady?: (engine: DrawingEngine | null) => void;
 }
@@ -35,6 +36,7 @@ export interface DrawingWorkspaceProps {
 export function DrawingWorkspace({
   className,
   exportFilename,
+  allowExport = true,
   initialOperations,
   onEngineReady,
 }: DrawingWorkspaceProps = {}) {
@@ -147,9 +149,14 @@ export function DrawingWorkspace({
         onResetViewport={resetViewport}
         gridVisible={gridVisible}
         onToggleGrid={toggleGrid}
-        onExportPng={() => {
-          void exportPng(exportFilename);
-        }}
+        allowExport={allowExport}
+        onExportPng={
+          allowExport
+            ? () => {
+                void exportPng(exportFilename);
+              }
+            : undefined
+        }
       />
       {exportError ? (
         <p role="alert" data-testid="export-error">

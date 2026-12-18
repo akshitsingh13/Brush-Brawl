@@ -37,6 +37,14 @@ function isMalformedJsonError(err: unknown): boolean {
   );
 }
 
+function isPayloadTooLargeError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') {
+    return false;
+  }
+  const candidate = err as { status?: unknown; type?: unknown };
+  return candidate.status === 413 || candidate.type === 'entity.too.large';
+}
+
 /**
  * Centralized Express 5 JSON error middleware using the shared ApiErrorResponse contract.
  */
@@ -64,6 +72,17 @@ export function errorHandler(
       },
     };
     res.status(400).json(payload);
+    return;
+  }
+
+  if (isPayloadTooLargeError(err)) {
+    const payload: ApiErrorResponse = {
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: 'Request payload is too large',
+      },
+    };
+    res.status(413).json(payload);
     return;
   }
 

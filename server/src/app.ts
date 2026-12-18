@@ -75,6 +75,8 @@ export function createApp(options: CreateAppOptions = {}): Express {
 
   app.use((req: Request, res: Response, next: NextFunction) => {
     res.setHeader('Vary', 'Origin');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
 
     const requestOrigin = req.headers.origin;
     if (requestOrigin === clientOrigin) {

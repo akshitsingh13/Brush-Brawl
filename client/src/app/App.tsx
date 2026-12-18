@@ -13,6 +13,7 @@ import {
 import { PreferencesQuickBar } from '../features/preferences/SettingsModal';
 import { AppPreferencesProvider } from '../features/preferences/useAppPreferences';
 import { ActiveMatchScreen } from '../features/drawing/components/ActiveMatchScreen';
+import { DemoMatchScreen } from '../features/demo/DemoMatchScreen';
 import { LobbyScreen } from '../features/room/LobbyScreen';
 import { RoomEntryPanel } from '../features/room/RoomEntryPanel';
 import { extractInviteCode } from '../features/room/roomHelpers';
@@ -29,6 +30,7 @@ export default function App() {
   const [initialRoom, setInitialRoom] = useState<RoomState | null>(null);
   const [isRestoring, setIsRestoring] = useState(true);
   const [restoreError, setRestoreError] = useState<string | null>(null);
+  const [isDemoMode, setIsDemoMode] = useState(false);
   const [preferences] = useState(() => readGuestPreferences());
   const [inviteCode] = useState(() =>
     typeof window !== 'undefined'
@@ -138,7 +140,7 @@ export default function App() {
   }
 
   const hasSavedGuestPreferences = Boolean(preferences.username);
-  const isWideView = Boolean(guest && !isRestoring);
+  const isWideView = isDemoMode || Boolean(guest && !isRestoring);
   const screen = resolveAppScreen({
     isRestoring,
     guest,
@@ -156,7 +158,9 @@ export default function App() {
           <div className="mb-3 flex justify-end">
             <PreferencesQuickBar />
           </div>
-          {screen === 'RESTORING' ? (
+          {isDemoMode ? (
+            <DemoMatchScreen onExit={() => setIsDemoMode(false)} />
+          ) : screen === 'RESTORING' ? (
             <>
               <p className="shell-badge">Draw Battle · Session Check</p>
               <h1 className="shell-title">Draw Battle</h1>
@@ -211,6 +215,7 @@ export default function App() {
                 notice={notice}
                 onClearNotice={clearNotice}
                 onRoomCreated={setRoom}
+                onTryDemo={() => setIsDemoMode(true)}
               />
             </>
           ) : (
@@ -238,6 +243,19 @@ export default function App() {
                 initialError={restoreError}
                 onSubmit={handleCreateGuest}
               />
+              <div className="mt-4 flex items-center justify-between gap-3 border-t border-[var(--db-border,#E5E7EB)] pt-4">
+                <span className="text-xs text-[var(--db-ink-muted,#5A5672)]">
+                  Want to test the canvas and judging first?
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  data-testid="try-demo-home-btn"
+                  onClick={() => setIsDemoMode(true)}
+                >
+                  Try Demo
+                </button>
+              </div>
             </>
           )}
         </section>

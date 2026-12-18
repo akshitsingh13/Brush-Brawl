@@ -96,13 +96,22 @@ test.describe('Guest identity and session lifecycle', () => {
     ]);
 
     const page = await context.newPage();
+    const sessionResponsePromise = page.waitForResponse(
+      (res) =>
+        res.url().includes('/api/guest/session') &&
+        res.request().method() === 'GET',
+    );
     await page.goto('/');
+    await sessionResponsePromise;
 
     // Falls back to guest entry form and clears the invalid cookie
     await expect(page.getByLabel('Username')).toBeVisible();
-    const cookiesAfter = await context.cookies();
-    const remaining = cookiesAfter.find((c) => c.name === 'db_guest_session');
-    expect(remaining).toBeUndefined();
+    await expect
+      .poll(async () => {
+        const cookiesAfter = await context.cookies();
+        return cookiesAfter.find((c) => c.name === 'db_guest_session');
+      })
+      .toBeUndefined();
 
     await context.close();
   });

@@ -5,6 +5,7 @@ export default defineConfig({
   fullyParallel: true,
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 2 : 0,
+  workers: 3,
   reporter: 'list',
   use: {
     baseURL: 'http://localhost:5173',
@@ -18,11 +19,19 @@ export default defineConfig({
   ],
   webServer: [
     {
+      command: 'node tests/e2e/mock-ai-server.mjs',
+      url: 'http://127.0.0.1:4010/health',
+      reuseExistingServer: !process.env.CI,
+    },
+    {
       command: 'npm run -w @draw-battle/server start',
       url: 'http://localhost:3001/health',
       env: {
         PORT: '3001',
         CLIENT_ORIGIN: 'http://localhost:5173',
+        AI_PROVIDER: 'nvidia',
+        NVIDIA_API_KEY: 'e2e-mock-key',
+        NVIDIA_BASE_URL: 'http://127.0.0.1:4010/v1',
       },
       reuseExistingServer: !process.env.CI,
     },

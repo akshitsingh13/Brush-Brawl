@@ -19,6 +19,7 @@ export interface RoomEntryPanelProps {
   notice: RoomTransientNotice | null;
   onClearNotice: () => void;
   onRoomCreated: (room: RoomState) => void;
+  onTryDemo?: () => void;
 }
 
 function describeNotice(notice: RoomTransientNotice): string | null {
@@ -44,6 +45,7 @@ export function RoomEntryPanel({
   notice,
   onClearNotice,
   onRoomCreated,
+  onTryDemo,
 }: RoomEntryPanelProps) {
   const [joinCode, setJoinCode] = useState(() =>
     normalizeRoomCodeInput(initialInviteCode),
@@ -278,6 +280,22 @@ export function RoomEntryPanel({
           </form>
         </section>
       </div>
+
+      {onTryDemo ? (
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--db-border,#E5E7EB)] bg-[var(--db-surface,#FFFFFF)] px-4 py-3">
+          <span className="text-xs text-[var(--db-ink-muted,#5A5672)]">
+            Try a simulated 1-round solo preview without creating a room.
+          </span>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            data-testid="try-demo-play-btn"
+            onClick={onTryDemo}
+          >
+            Try Demo
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }
