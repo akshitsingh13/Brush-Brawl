@@ -7,6 +7,8 @@ import {
   type RoomSettings,
 } from '@draw-battle/shared';
 import { useEffect, useState, type FormEvent } from 'react';
+import { StudioButton } from '../../components/ui';
+import { GaugeIcon, ListOrderedIcon, SaveIcon, TimerIcon } from './lobbyIcons';
 
 export interface RoomSettingsFormProps {
   settings: RoomSettings;
@@ -50,23 +52,71 @@ export function RoomSettingsForm({
 
   if (!isHost) {
     return (
-      <section className="panel-card" aria-labelledby="settings-heading">
-        <h2 id="settings-heading" className="panel-title">
-          Match Settings
-        </h2>
-        <p className="panel-copy">Only the host can change match settings.</p>
-        <dl className="settings-summary" data-testid="settings-summary">
-          <div className="settings-summary-row">
-            <dt>Difficulty</dt>
-            <dd>{DIFFICULTY_LABELS[settings.difficulty]}</dd>
+      <section
+        className="studio-settings-strip"
+        aria-labelledby="settings-heading"
+      >
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '8px',
+            marginBottom: '12px',
+          }}
+        >
+          <h2
+            id="settings-heading"
+            className="studio-settings-strip__label"
+            style={{ margin: 0 }}
+          >
+            Match Settings
+          </h2>
+          <span className="studio-hint">
+            Only the host can change match settings.
+          </span>
+        </div>
+        <dl
+          className="studio-settings-strip__form"
+          data-testid="settings-summary"
+          style={{ margin: 0 }}
+        >
+          <div className="studio-settings-strip__group">
+            <dt className="studio-settings-strip__label">
+              <GaugeIcon size={13} />
+              <span>Difficulty</span>
+            </dt>
+            <dd style={{ margin: 0, fontWeight: 700 }}>
+              {DIFFICULTY_LABELS[settings.difficulty]}
+            </dd>
           </div>
-          <div className="settings-summary-row">
-            <dt>Rounds</dt>
-            <dd>{settings.rounds} rounds</dd>
+          <span className="studio-settings-strip__divider" aria-hidden="true" />
+          <div className="studio-settings-strip__group">
+            <dt className="studio-settings-strip__label">
+              <ListOrderedIcon size={13} />
+              <span>Rounds</span>
+            </dt>
+            <dd style={{ margin: 0, fontWeight: 700 }}>
+              {settings.rounds} rounds
+            </dd>
           </div>
-          <div className="settings-summary-row">
-            <dt>Round Timer</dt>
-            <dd>{settings.roundDurationSeconds} seconds</dd>
+          <span className="studio-settings-strip__divider" aria-hidden="true" />
+          <div className="studio-settings-strip__group">
+            <dt className="studio-settings-strip__label">
+              <TimerIcon size={13} />
+              <span>Timer</span>
+            </dt>
+            <dd
+              style={{
+                margin: 0,
+                fontFamily: 'var(--font-mono)',
+                fontWeight: 700,
+                color: 'var(--studio-primary)',
+              }}
+            >
+              {settings.roundDurationSeconds}s
+            </dd>
           </div>
         </dl>
       </section>
@@ -74,22 +124,35 @@ export function RoomSettingsForm({
   }
 
   return (
-    <section className="panel-card" aria-labelledby="settings-heading">
-      <h2 id="settings-heading" className="panel-title">
+    <section
+      className="studio-settings-strip"
+      aria-labelledby="settings-heading"
+    >
+      <h2 id="settings-heading" className="sr-only">
         Host Match Settings
       </h2>
-      <form className="settings-form" onSubmit={(e) => void handleSubmit(e)}>
-        <fieldset className="field">
-          <legend className="field-label">Difficulty</legend>
-          <div className="segmented-group" role="group" aria-label="Difficulty">
+      <form
+        className="studio-settings-strip__form"
+        onSubmit={(e) => void handleSubmit(e)}
+      >
+        <fieldset className="studio-settings-strip__group">
+          <legend className="studio-settings-strip__label">
+            <GaugeIcon size={13} />
+            <span>Difficulty</span>
+          </legend>
+          <div
+            className="studio-settings-strip__pills"
+            role="group"
+            aria-label="Difficulty"
+          >
             {DIFFICULTIES.map((level) => {
               const selected = draft.difficulty === level;
               return (
                 <button
                   key={level}
                   type="button"
-                  className={`segmented-btn ${
-                    selected ? 'segmented-btn--active' : ''
+                  className={`studio-settings-pill ${
+                    selected ? 'is-active' : ''
                   }`}
                   aria-pressed={selected}
                   disabled={isSaving}
@@ -104,10 +167,15 @@ export function RoomSettingsForm({
           </div>
         </fieldset>
 
-        <fieldset className="field">
-          <legend className="field-label">Regular Rounds</legend>
+        <span className="studio-settings-strip__divider" aria-hidden="true" />
+
+        <fieldset className="studio-settings-strip__group">
+          <legend className="studio-settings-strip__label">
+            <ListOrderedIcon size={13} />
+            <span>Length</span>
+          </legend>
           <div
-            className="segmented-group"
+            className="studio-settings-strip__pills"
             role="group"
             aria-label="Regular Rounds"
           >
@@ -117,8 +185,8 @@ export function RoomSettingsForm({
                 <button
                   key={count}
                   type="button"
-                  className={`segmented-btn ${
-                    selected ? 'segmented-btn--active' : ''
+                  className={`studio-settings-pill ${
+                    selected ? 'is-active' : ''
                   }`}
                   aria-pressed={selected}
                   disabled={isSaving}
@@ -133,39 +201,49 @@ export function RoomSettingsForm({
           </div>
         </fieldset>
 
-        <div className="field">
-          <label className="field-label" htmlFor="round-duration-slider">
-            Round Duration:{' '}
-            <span className="numeric-value">{draft.roundDurationSeconds}s</span>
+        <span className="studio-settings-strip__divider" aria-hidden="true" />
+
+        <div className="studio-settings-strip__group">
+          <label
+            className="studio-settings-strip__label"
+            htmlFor="round-duration-slider"
+          >
+            <TimerIcon size={13} />
+            <span>
+              Timer ({ROUND_DURATION_MIN_SECONDS}–{ROUND_DURATION_MAX_SECONDS}s)
+            </span>
           </label>
-          <input
-            id="round-duration-slider"
-            type="range"
-            min={ROUND_DURATION_MIN_SECONDS}
-            max={ROUND_DURATION_MAX_SECONDS}
-            step={5}
-            value={draft.roundDurationSeconds}
-            disabled={isSaving}
-            onChange={(e) =>
-              setDraft((prev) => ({
-                ...prev,
-                roundDurationSeconds: Number(e.target.value),
-              }))
-            }
-          />
-          <p className="field-hint">
-            {ROUND_DURATION_MIN_SECONDS}–{ROUND_DURATION_MAX_SECONDS} seconds
-            per round
-          </p>
+          <div className="studio-settings-strip__timer">
+            <input
+              id="round-duration-slider"
+              type="range"
+              min={ROUND_DURATION_MIN_SECONDS}
+              max={ROUND_DURATION_MAX_SECONDS}
+              step={5}
+              value={draft.roundDurationSeconds}
+              disabled={isSaving}
+              onChange={(e) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  roundDurationSeconds: Number(e.target.value),
+                }))
+              }
+            />
+            <span className="studio-settings-strip__timer-val">
+              {draft.roundDurationSeconds}s
+            </span>
+          </div>
         </div>
 
-        <button
+        <StudioButton
           type="submit"
-          className="btn btn-primary"
+          variant="primary"
+          size="sm"
           disabled={!isDirty || isSaving}
         >
-          {isSaving ? 'Saving Settings…' : 'Save Settings'}
-        </button>
+          <SaveIcon size={14} />
+          <span>{isSaving ? 'Saving…' : 'Save Settings'}</span>
+        </StudioButton>
       </form>
     </section>
   );

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { StudioButton } from '../../components/ui';
 import type {
   AppPreferences,
   TextSizePreference,
@@ -87,7 +88,7 @@ export function SettingsModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+      className="studio-modal-backdrop"
       data-testid="settings-modal-backdrop"
       onClick={(e) => {
         if (e.target === e.currentTarget) {
@@ -99,165 +100,195 @@ export function SettingsModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="settings-modal-title"
-        className="flex w-full max-w-md flex-col gap-4 rounded-3xl border-2 border-[var(--db-border-strong,#242238)] bg-[var(--db-paper,#FFFDF7)] p-6 text-[var(--db-ink,#242238)] shadow-xl"
+        className="studio-modal"
+        style={{ maxWidth: '480px' }}
         data-testid="settings-modal"
       >
-        <div className="flex items-center justify-between gap-2">
-          <h2 id="settings-modal-title" className="text-xl font-extrabold">
+        <div className="studio-modal__header">
+          <h2 id="settings-modal-title" className="studio-modal__title">
             Preferences
           </h2>
-          <button
+          <StudioButton
             ref={closeButtonRef}
-            type="button"
-            className="btn btn-secondary btn-sm"
+            variant="neutral"
+            size="sm"
             data-testid="close-settings-btn"
             onClick={onClose}
           >
             Close
-          </button>
+          </StudioButton>
         </div>
 
-        <section className="flex flex-col gap-2">
-          <div className="flex items-center justify-between">
-            <span className="text-sm font-bold">Appearance</span>
-            <span
-              className="text-xs font-medium text-[var(--db-ink-muted,#6B7280)]"
-              data-testid="resolved-theme-label"
+        <div className="studio-modal-stack">
+          <section className="studio-modal-section">
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '8px',
+              }}
             >
-              {preferences.theme === 'system'
-                ? `Following system (${resolvedTheme})`
-                : `Forced ${resolvedTheme}`}
-            </span>
-          </div>
-          <div
-            role="radiogroup"
-            aria-label="Theme preference"
-            className="grid grid-cols-3 gap-2"
-          >
-            {THEME_OPTIONS.map((opt) => {
-              const selected = preferences.theme === opt.value;
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  role="radio"
-                  aria-checked={selected}
-                  data-testid={`theme-option-${opt.value}`}
-                  className={`rounded-xl border-2 px-3 py-2 text-sm font-bold transition-colors ${
-                    selected
-                      ? 'border-[var(--db-accent,#4F46E5)] bg-[var(--db-accent-soft,#EEF2FF)] text-[var(--db-accent,#4F46E5)]'
-                      : 'border-[var(--db-border,#E5E7EB)] bg-[var(--db-surface,#FFFFFF)] text-[var(--db-ink,#242238)]'
-                  }`}
-                  onClick={() => setTheme(opt.value)}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
-        </section>
-
-        <section className="flex flex-col gap-2 border-t border-[var(--db-border,#E5E7EB)] pt-3">
-          <span className="text-sm font-bold">Text Size</span>
-          <div
-            role="radiogroup"
-            aria-label="Text size preference"
-            className="grid grid-cols-3 gap-2"
-          >
-            {TEXT_SIZE_OPTIONS.map((opt) => {
-              const selected = preferences.textSize === opt.value;
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  role="radio"
-                  aria-checked={selected}
-                  data-testid={`text-size-option-${opt.value}`}
-                  className={`rounded-xl border-2 px-3 py-2 text-sm font-bold transition-colors ${
-                    selected
-                      ? 'border-[var(--db-accent,#4F46E5)] bg-[var(--db-accent-soft,#EEF2FF)] text-[var(--db-accent,#4F46E5)]'
-                      : 'border-[var(--db-border,#E5E7EB)] bg-[var(--db-surface,#FFFFFF)] text-[var(--db-ink,#242238)]'
-                  }`}
-                  onClick={() => setTextSize(opt.value)}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
-        </section>
-
-        <section className="flex flex-col gap-2 border-t border-[var(--db-border,#E5E7EB)] pt-3">
-          <div className="flex items-center justify-between gap-2">
-            <label htmlFor="music-volume-slider" className="text-sm font-bold">
-              Background Music
-            </label>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={!preferences.musicMuted}
-              className="btn btn-secondary btn-sm"
-              data-testid="music-mute-toggle"
-              onClick={() => setMusicMuted(!preferences.musicMuted)}
+              <span className="studio-label">Appearance</span>
+              <span
+                style={{ fontSize: '0.75rem', color: 'var(--studio-muted)' }}
+                data-testid="resolved-theme-label"
+              >
+                {preferences.theme === 'system'
+                  ? `Following system (${resolvedTheme})`
+                  : `Forced ${resolvedTheme}`}
+              </span>
+            </div>
+            <div
+              role="radiogroup"
+              aria-label="Theme preference"
+              className="studio-segmented"
             >
-              {preferences.musicMuted ? 'Unmute Music' : 'Mute Music'}
-            </button>
-          </div>
-          <div className="flex items-center gap-3">
-            <input
-              id="music-volume-slider"
-              type="range"
-              min={0}
-              max={100}
-              value={Math.round(preferences.musicVolume * 100)}
-              disabled={preferences.musicMuted}
-              data-testid="music-volume-slider"
-              className="w-full"
-              onChange={(e) => setMusicVolume(Number(e.target.value) / 100)}
-            />
-            <span className="w-10 text-right text-xs font-semibold">
-              {preferences.musicMuted
-                ? 'Muted'
-                : `${Math.round(preferences.musicVolume * 100)}%`}
-            </span>
-          </div>
-        </section>
+              {THEME_OPTIONS.map((opt) => {
+                const selected = preferences.theme === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    data-testid={`theme-option-${opt.value}`}
+                    className={`studio-segmented__btn ${selected ? 'is-selected' : ''}`}
+                    onClick={() => setTheme(opt.value)}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </section>
 
-        <section className="flex flex-col gap-2 border-t border-[var(--db-border,#E5E7EB)] pt-3">
-          <div className="flex items-center justify-between gap-2">
-            <label htmlFor="sfx-volume-slider" className="text-sm font-bold">
-              Sound Effects
-            </label>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={!preferences.sfxMuted}
-              className="btn btn-secondary btn-sm"
-              data-testid="sfx-mute-toggle"
-              onClick={() => setSfxMuted(!preferences.sfxMuted)}
+          <section className="studio-modal-section">
+            <span className="studio-label">Text Size</span>
+            <div
+              role="radiogroup"
+              aria-label="Text size preference"
+              className="studio-segmented"
             >
-              {preferences.sfxMuted ? 'Unmute SFX' : 'Mute SFX'}
-            </button>
-          </div>
-          <div className="flex items-center gap-3">
-            <input
-              id="sfx-volume-slider"
-              type="range"
-              min={0}
-              max={100}
-              value={Math.round(preferences.sfxVolume * 100)}
-              disabled={preferences.sfxMuted}
-              data-testid="sfx-volume-slider"
-              className="w-full"
-              onChange={(e) => setSfxVolume(Number(e.target.value) / 100)}
-            />
-            <span className="w-10 text-right text-xs font-semibold">
-              {preferences.sfxMuted
-                ? 'Muted'
-                : `${Math.round(preferences.sfxVolume * 100)}%`}
-            </span>
-          </div>
-        </section>
+              {TEXT_SIZE_OPTIONS.map((opt) => {
+                const selected = preferences.textSize === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    data-testid={`text-size-option-${opt.value}`}
+                    className={`studio-segmented__btn ${selected ? 'is-selected' : ''}`}
+                    onClick={() => setTextSize(opt.value)}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          <section className="studio-modal-section">
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '8px',
+              }}
+            >
+              <label htmlFor="music-volume-slider" className="studio-label">
+                Background Music
+              </label>
+              <StudioButton
+                variant={preferences.musicMuted ? 'neutral' : 'tertiary'}
+                size="sm"
+                role="switch"
+                aria-checked={!preferences.musicMuted}
+                data-testid="music-mute-toggle"
+                onClick={() => setMusicMuted(!preferences.musicMuted)}
+              >
+                {preferences.musicMuted ? 'Unmute Music' : 'Mute Music'}
+              </StudioButton>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+              <input
+                id="music-volume-slider"
+                type="range"
+                min={0}
+                max={100}
+                value={Math.round(preferences.musicVolume * 100)}
+                disabled={preferences.musicMuted}
+                data-testid="music-volume-slider"
+                style={{ width: '100%' }}
+                onChange={(e) => setMusicVolume(Number(e.target.value) / 100)}
+              />
+              <span
+                style={{
+                  minWidth: '48px',
+                  textAlign: 'right',
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: '0.75rem',
+                }}
+              >
+                {preferences.musicMuted
+                  ? 'Muted'
+                  : `${Math.round(preferences.musicVolume * 100)}%`}
+              </span>
+            </div>
+          </section>
+
+          <section className="studio-modal-section">
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '8px',
+              }}
+            >
+              <label htmlFor="sfx-volume-slider" className="studio-label">
+                Sound Effects
+              </label>
+              <StudioButton
+                variant={preferences.sfxMuted ? 'neutral' : 'tertiary'}
+                size="sm"
+                role="switch"
+                aria-checked={!preferences.sfxMuted}
+                data-testid="sfx-mute-toggle"
+                onClick={() => setSfxMuted(!preferences.sfxMuted)}
+              >
+                {preferences.sfxMuted ? 'Unmute SFX' : 'Mute SFX'}
+              </StudioButton>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+              <input
+                id="sfx-volume-slider"
+                type="range"
+                min={0}
+                max={100}
+                value={Math.round(preferences.sfxVolume * 100)}
+                disabled={preferences.sfxMuted}
+                data-testid="sfx-volume-slider"
+                style={{ width: '100%' }}
+                onChange={(e) => setSfxVolume(Number(e.target.value) / 100)}
+              />
+              <span
+                style={{
+                  minWidth: '48px',
+                  textAlign: 'right',
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: '0.75rem',
+                }}
+              >
+                {preferences.sfxMuted
+                  ? 'Muted'
+                  : `${Math.round(preferences.sfxVolume * 100)}%`}
+              </span>
+            </div>
+          </section>
+        </div>
       </div>
     </div>
   );
@@ -276,13 +307,10 @@ export function PreferencesQuickBar() {
 
   return (
     <>
-      <div
-        className="flex flex-wrap items-center justify-end gap-1.5"
-        data-testid="preferences-quick-bar"
-      >
-        <button
-          type="button"
-          className="btn btn-secondary btn-sm"
+      <div className="studio-quick-bar" data-testid="preferences-quick-bar">
+        <StudioButton
+          variant="neutral"
+          size="sm"
           aria-label={
             preferences.musicMuted
               ? 'Unmute background music'
@@ -292,10 +320,10 @@ export function PreferencesQuickBar() {
           onClick={() => setMusicMuted(!preferences.musicMuted)}
         >
           {preferences.musicMuted ? 'Music Off' : 'Music On'}
-        </button>
-        <button
-          type="button"
-          className="btn btn-secondary btn-sm"
+        </StudioButton>
+        <StudioButton
+          variant="neutral"
+          size="sm"
           aria-label={
             preferences.sfxMuted ? 'Unmute sound effects' : 'Mute sound effects'
           }
@@ -303,25 +331,25 @@ export function PreferencesQuickBar() {
           onClick={() => setSfxMuted(!preferences.sfxMuted)}
         >
           {preferences.sfxMuted ? 'SFX Off' : 'SFX On'}
-        </button>
-        <button
+        </StudioButton>
+        <StudioButton
           ref={helpBtnRef}
-          type="button"
-          className="btn btn-secondary btn-sm"
+          variant="neutral"
+          size="sm"
           data-testid="open-how-to-play-btn"
           onClick={() => setIsHelpOpen(true)}
         >
           How to Play
-        </button>
-        <button
+        </StudioButton>
+        <StudioButton
           ref={settingsBtnRef}
-          type="button"
-          className="btn btn-secondary btn-sm"
+          variant="neutral"
+          size="sm"
           data-testid="open-settings-btn"
           onClick={() => setIsSettingsOpen(true)}
         >
           Settings
-        </button>
+        </StudioButton>
       </div>
       <HowToPlayModal
         isOpen={isHelpOpen}

@@ -122,8 +122,27 @@ function parseRetryAfterMs(
   return null;
 }
 
+const MAX_LOGGED_ERROR_BODY_CHARS = 300;
 const QUOTA_EXHAUSTED_PATTERN =
   /insufficient[_\s-]?quota|quota[_\s-]?(exceeded|exhausted|limit)|out of credits|credit[s]?\s*(exhausted|depleted|balance)|billing|exceeded your current quota/i;
+
+function sanitizeErrorSnippet(rawBody: string, apiKey: string): string {
+  if (!rawBody) {
+    return '';
+  }
+  let sanitized = rawBody;
+  if (apiKey) {
+    sanitized = sanitized.split(apiKey).join('[REDACTED]');
+  }
+  sanitized = sanitized
+    .replace(/Bearer\s+[A-Za-z0-9._\-+/=]+/gi, 'Bearer [REDACTED]')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (sanitized.length > MAX_LOGGED_ERROR_BODY_CHARS) {
+    return `${sanitized.slice(0, MAX_LOGGED_ERROR_BODY_CHARS)}…`;
+  }
+  return sanitized;
+}
 
 function isQuotaExhaustedBody(errorBody: string): boolean {
   if (!errorBody) {
@@ -527,12 +546,27 @@ export class NvidiaDrawingJudgeProvider implements DrawingJudge {
           response.headers?.get?.('retry-after') ?? null,
         );
         let errorBody = '';
-        if (response.status === 429 || response.status === 402) {
+        if (
+          response.status === 429 ||
+          response.status === 402 ||
+          response.status >= 500
+        ) {
           try {
             errorBody = (await response.text()).slice(0, 2048);
           } catch {
             errorBody = '';
           }
+        }
+        if (response.status >= 500) {
+          console.warn(
+            '[nvidia-judge] provider error response',
+            JSON.stringify({
+              status: response.status,
+              modelId: this.modelId,
+              retryAfterMs,
+              bodySnippet: sanitizeErrorSnippet(errorBody, this.apiKey),
+            }),
+          );
         }
         throw mapHttpStatusToSafeError(response.status, {
           retryAfterMs,

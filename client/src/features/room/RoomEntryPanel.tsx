@@ -5,6 +5,12 @@ import {
   type RoomState,
 } from '@draw-battle/shared';
 import { useEffect, useState, type FormEvent } from 'react';
+import {
+  MascotAvatar,
+  PaperCard,
+  StickerBadge,
+  StudioButton,
+} from '../../components/ui';
 import { createRoom, requestJoinRoom } from '../../services/api';
 import { getErrorMessage } from '../../utils/errors';
 import { AVATAR_DISPLAY } from '../guest/avatarDisplay';
@@ -137,82 +143,133 @@ export function RoomEntryPanel({
   }
 
   const noticeText = notice ? describeNotice(notice) : null;
+  const avatarMeta = AVATAR_DISPLAY[guest.avatar];
 
   return (
-    <div className="room-entry-stack">
-      <div className="guest-summary" data-testid="guest-profile">
-        <div className="guest-identity-pill">
-          <span className="guest-identity-symbol" aria-hidden="true">
-            {AVATAR_DISPLAY[guest.avatar].symbol}
-          </span>
-          <div>
-            <p className="guest-identity-name">{guest.username}</p>
-            <p className="guest-identity-meta">
-              Avatar: {AVATAR_DISPLAY[guest.avatar].label}
-            </p>
+    <div className="studio-room-entry">
+      <PaperCard variant="paper" shadow="sm" data-testid="guest-profile">
+        <div
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '12px',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+            <MascotAvatar avatar={guest.avatar} size="md" ring="primary" />
+            <div>
+              <p
+                style={{
+                  margin: 0,
+                  fontFamily: 'var(--font-display)',
+                  fontSize: '1.5rem',
+                  lineHeight: 1.1,
+                }}
+              >
+                {guest.username}
+              </p>
+              <p
+                style={{
+                  margin: '2px 0 0',
+                  fontSize: '0.8125rem',
+                  color: 'var(--studio-muted)',
+                }}
+              >
+                Mascot: {avatarMeta.mascotName}
+              </p>
+            </div>
           </div>
+          <StickerBadge tone="primary">Ready for Private Room</StickerBadge>
         </div>
-      </div>
+      </PaperCard>
 
       {noticeText ? (
-        <div className="banner banner-warning" role="status">
+        <div className="studio-banner studio-banner--warning" role="status">
           <span>{noticeText}</span>
-          <button
-            type="button"
-            className="btn btn-tertiary btn-sm"
-            onClick={onClearNotice}
-          >
+          <StudioButton variant="neutral" size="sm" onClick={onClearNotice}>
             Dismiss
-          </button>
+          </StudioButton>
         </div>
       ) : null}
 
-      <div className="entry-grid">
-        <section className="panel-card" aria-labelledby="create-room-heading">
-          <h2 id="create-room-heading" className="panel-title">
-            Create Private Room
-          </h2>
-          <p className="panel-copy">
-            Start a new 1v1 room and invite a friend with your room code or
-            link.
-          </p>
-          {createError ? (
-            <p className="form-alert" role="alert">
-              {createError}
+      <div className="studio-room-entry__grid">
+        <PaperCard
+          variant="canvas"
+          shadow="md"
+          radius="xl"
+          className="studio-room-entry__card"
+          aria-labelledby="create-room-heading"
+        >
+          <div>
+            <StickerBadge tone="tertiary">Host a Match</StickerBadge>
+            <h2
+              id="create-room-heading"
+              className="studio-section-title"
+              style={{ marginTop: '12px' }}
+            >
+              Create Private Room
+            </h2>
+            <p className="studio-section-copy">
+              Start a new 1v1 room, pick difficulty and timer, and share your
+              6-character room code or invite link.
             </p>
-          ) : null}
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={isCreating || isJoining}
-            onClick={() => void handleCreateRoom()}
+          </div>
+          <div
+            style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}
           >
-            {isCreating ? 'Creating room…' : 'Create Room'}
-          </button>
-        </section>
+            {createError ? (
+              <p className="studio-alert" role="alert">
+                {createError}
+              </p>
+            ) : null}
+            <StudioButton
+              variant="primary"
+              size="lg"
+              disabled={isCreating || isJoining}
+              onClick={() => void handleCreateRoom()}
+            >
+              {isCreating ? 'Creating room…' : 'Create Room'}
+            </StudioButton>
+          </div>
+        </PaperCard>
 
-        <section className="panel-card" aria-labelledby="join-room-heading">
-          <h2 id="join-room-heading" className="panel-title">
-            Join with Code
-          </h2>
-          <p className="panel-copy">
-            Enter the 6-character code from your friend. The host must approve
-            your request.
-          </p>
+        <PaperCard
+          variant="paper"
+          shadow="md"
+          radius="xl"
+          className="studio-room-entry__card"
+          aria-labelledby="join-room-heading"
+        >
+          <div>
+            <StickerBadge tone="primary">Have a Code?</StickerBadge>
+            <h2
+              id="join-room-heading"
+              className="studio-section-title"
+              style={{ marginTop: '12px' }}
+            >
+              Join with Code
+            </h2>
+            <p className="studio-section-copy">
+              Enter the 6-character code from your friend. The host approves
+              your request to enter the lobby.
+            </p>
+          </div>
 
           <form
-            className="join-form"
+            className="studio-form"
             onSubmit={(e) => void handleJoinSubmit(e)}
           >
-            <div className="field">
-              <label className="field-label" htmlFor="room-code-input">
+            <div className="studio-field">
+              <label className="studio-label" htmlFor="room-code-input">
                 Room Code
               </label>
               <input
                 id="room-code-input"
                 name="roomCode"
                 type="text"
-                className="text-input code-input"
+                className="studio-input studio-input--code"
                 value={joinCode}
                 onChange={(e) => {
                   setJoinCode(normalizeRoomCodeInput(e.target.value));
@@ -220,7 +277,7 @@ export function RoomEntryPanel({
                     setJoinError(null);
                   }
                 }}
-                placeholder="e.g. ABC234"
+                placeholder="ABC234"
                 maxLength={6}
                 autoComplete="off"
                 spellCheck={false}
@@ -230,14 +287,14 @@ export function RoomEntryPanel({
             </div>
 
             {joinError ? (
-              <p className="form-alert" role="alert">
+              <p className="studio-alert" role="alert">
                 {joinError}
               </p>
             ) : null}
 
             {pendingRequest ? (
               <div
-                className="banner banner-info"
+                className="studio-banner studio-banner--info"
                 role="status"
                 data-testid="join-pending-status"
               >
@@ -250,7 +307,7 @@ export function RoomEntryPanel({
             ) : null}
 
             {outgoingJoinOutcome?.status === 'REJECTED' ? (
-              <p className="form-alert" role="alert">
+              <p className="studio-alert" role="alert">
                 Join request was declined by the host. Please wait until{' '}
                 {new Date(
                   outgoingJoinOutcome.cooldownUntil,
@@ -260,15 +317,16 @@ export function RoomEntryPanel({
             ) : null}
 
             {outgoingJoinOutcome?.status === 'EXPIRED' ? (
-              <p className="form-alert" role="alert">
+              <p className="studio-alert" role="alert">
                 Your join request expired after 30 seconds. You can send a new
                 request.
               </p>
             ) : null}
 
-            <button
+            <StudioButton
               type="submit"
-              className="btn btn-secondary"
+              variant="secondary"
+              size="lg"
               disabled={isJoining || isCreating || Boolean(pendingRequest)}
             >
               {isJoining
@@ -276,25 +334,37 @@ export function RoomEntryPanel({
                 : pendingRequest
                   ? 'Request Pending…'
                   : 'Request to Join'}
-            </button>
+            </StudioButton>
           </form>
-        </section>
+        </PaperCard>
       </div>
 
       {onTryDemo ? (
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--db-border,#E5E7EB)] bg-[var(--db-surface,#FFFFFF)] px-4 py-3">
-          <span className="text-xs text-[var(--db-ink-muted,#5A5672)]">
-            Try a simulated 1-round solo preview without creating a room.
-          </span>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            data-testid="try-demo-play-btn"
-            onClick={onTryDemo}
+        <PaperCard variant="warm" shadow="sm">
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '12px',
+            }}
           >
-            Try Demo
-          </button>
-        </div>
+            <span
+              style={{ fontSize: '0.875rem', color: 'var(--studio-muted)' }}
+            >
+              Want to practice solo? Try a simulated 1-round Demo Mode preview.
+            </span>
+            <StudioButton
+              variant="tertiary"
+              size="sm"
+              data-testid="try-demo-play-btn"
+              onClick={onTryDemo}
+            >
+              Try Demo
+            </StudioButton>
+          </div>
+        </PaperCard>
       ) : null}
     </div>
   );

@@ -6,7 +6,13 @@ import {
   DEFAULT_SHAPE_THICKNESS,
   type DrawingOperation,
 } from '@draw-battle/shared';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import type { DrawingEngine } from '../canvas/DrawingEngine';
 import { useDrawingEngine } from '../hooks/useDrawingEngine';
 import { useDrawingShortcuts } from '../hooks/useDrawingShortcuts';
@@ -28,6 +34,7 @@ export interface DrawingWorkspaceProps {
   allowExport?: boolean;
   initialOperations?: ReadonlyArray<DrawingOperation>;
   onEngineReady?: (engine: DrawingEngine | null) => void;
+  rightRailFooter?: ReactNode;
 }
 
 /**
@@ -39,6 +46,7 @@ export function DrawingWorkspace({
   allowExport = true,
   initialOperations,
   onEngineReady,
+  rightRailFooter,
 }: DrawingWorkspaceProps = {}) {
   const [style, setStyle] = useState<BrushStyle>({
     tool: 'brush',
@@ -129,7 +137,9 @@ export function DrawingWorkspace({
   return (
     <section
       className={
-        className ? `drawing-workspace ${className}` : 'drawing-workspace'
+        className
+          ? `drawing-workspace drawing-workspace--studio ${className}`
+          : 'drawing-workspace drawing-workspace--studio'
       }
       aria-label="Drawing workspace"
       data-testid="drawing-workspace"
@@ -150,6 +160,7 @@ export function DrawingWorkspace({
         gridVisible={gridVisible}
         onToggleGrid={toggleGrid}
         allowExport={allowExport}
+        rightRailFooter={rightRailFooter}
         onExportPng={
           allowExport
             ? () => {

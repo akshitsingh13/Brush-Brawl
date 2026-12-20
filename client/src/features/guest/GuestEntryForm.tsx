@@ -7,6 +7,7 @@ import {
   type CreateGuestRequest,
 } from '@draw-battle/shared';
 import { useState, type FormEvent } from 'react';
+import { MascotAvatar, StudioButton } from '../../components/ui';
 import { getErrorMessage } from '../../utils/errors';
 import { AVATAR_DISPLAY } from './avatarDisplay';
 
@@ -65,16 +66,16 @@ export function GuestEntryForm({
   const displayedError = validationError ?? submitError;
 
   return (
-    <form className="guest-form" onSubmit={handleSubmit} noValidate>
-      <div className="field">
-        <label className="field-label" htmlFor="guest-username">
+    <form className="studio-form" onSubmit={handleSubmit} noValidate>
+      <div className="studio-field">
+        <label className="studio-label" htmlFor="guest-username">
           Username
         </label>
         <input
           id="guest-username"
           name="username"
           type="text"
-          className="text-input"
+          className="studio-input"
           value={username}
           onChange={(event) => {
             setUsername(event.target.value);
@@ -94,14 +95,14 @@ export function GuestEntryForm({
               : 'guest-username-hint'
           }
         />
-        <p id="guest-username-hint" className="field-hint">
+        <p id="guest-username-hint" className="studio-hint">
           3–16 characters: letters, numbers, and underscores only.
         </p>
       </div>
 
-      <fieldset className="field avatar-fieldset" disabled={isSubmitting}>
-        <legend className="field-label">Choose your avatar</legend>
-        <div className="avatar-grid">
+      <fieldset className="studio-field" disabled={isSubmitting}>
+        <legend className="studio-label">Choose your mascot</legend>
+        <div className="studio-avatar-grid">
           {PRESET_AVATARS.map((presetId) => {
             const meta = AVATAR_DISPLAY[presetId];
             const isSelected = avatar === presetId;
@@ -111,15 +112,22 @@ export function GuestEntryForm({
                 key={presetId}
                 type="button"
                 className={
-                  isSelected ? 'avatar-option is-selected' : 'avatar-option'
+                  isSelected
+                    ? 'studio-avatar-option is-selected'
+                    : 'studio-avatar-option'
                 }
                 aria-pressed={isSelected}
                 onClick={() => setAvatar(presetId)}
               >
-                <span className="avatar-symbol" aria-hidden="true">
-                  {meta.symbol}
+                <MascotAvatar
+                  avatar={presetId}
+                  size="md"
+                  ring={isSelected ? 'primary' : 'outline'}
+                  alt=""
+                />
+                <span className="studio-avatar-option__name">
+                  {meta.mascotName}
                 </span>
-                <span className="avatar-name">{meta.label}</span>
               </button>
             );
           })}
@@ -127,14 +135,19 @@ export function GuestEntryForm({
       </fieldset>
 
       {displayedError ? (
-        <p id="guest-form-error" className="form-error" role="alert">
+        <p id="guest-form-error" className="studio-alert" role="alert">
           {displayedError}
         </p>
       ) : null}
 
-      <button type="submit" className="primary-button" disabled={isSubmitting}>
+      <StudioButton
+        type="submit"
+        variant="primary"
+        size="lg"
+        disabled={isSubmitting}
+      >
         {isSubmitting ? 'Creating guest session…' : 'Continue as Guest'}
-      </button>
+      </StudioButton>
     </form>
   );
 }

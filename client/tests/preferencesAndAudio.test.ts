@@ -97,13 +97,17 @@ describe('M6.5 App preferences, theme manager, audio manager, and Settings UI', 
   });
 
   it('persists preferences locally and recovers safely from invalid or unavailable storage', () => {
+    expect(DEFAULT_APP_PREFERENCES.musicMuted).toBe(true);
+    expect(DEFAULT_APP_PREFERENCES.sfxMuted).toBe(false);
+
     const storage = createMemoryStorage();
     expect(readAppPreferences(storage)).toEqual(DEFAULT_APP_PREFERENCES);
 
     const saved = writeAppPreferences(
       {
         theme: 'light',
-        musicMuted: true,
+        textSize: 'default',
+        musicMuted: false,
         musicVolume: 0.8,
         sfxMuted: false,
         sfxVolume: 0.4,
@@ -111,6 +115,7 @@ describe('M6.5 App preferences, theme manager, audio manager, and Settings UI', 
       storage,
     );
     expect(saved.theme).toBe('light');
+    expect(saved.musicMuted).toBe(false);
     expect(readAppPreferences(storage)).toEqual(saved);
 
     // Invalid JSON falls back to defaults
@@ -235,8 +240,16 @@ describe('M6.5 App preferences, theme manager, audio manager, and Settings UI', 
     expect(await manager.startMusic()).toBe(false);
     expect(await manager.playSfx('countdown', 'cd_1')).toBe(false);
 
-    // Unlocked after gesture
+    // Unlocked after gesture: music stays OFF by default for first-time users
     expect(await manager.unlockFromGesture()).toBe(true);
+    expect(manager.getState().isMusicPlaying).toBe(false);
+
+    // Manually enabling music starts playback
+    manager.setPreferences({
+      ...DEFAULT_APP_PREFERENCES,
+      musicMuted: false,
+    });
+    await vi.advanceTimersByTimeAsync(0);
     expect(manager.getState().isMusicPlaying).toBe(true);
 
     // Calling startMusic again does not restart/duplicate interval

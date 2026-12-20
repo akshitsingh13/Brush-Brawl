@@ -81,6 +81,14 @@ export const envSchema = z
       z.string().trim().min(1).optional(),
     ),
     NVIDIA_BASE_URL: httpUrlSchema('NVIDIA_BASE_URL'),
+    GEMINI_API_KEY: z.preprocess(
+      emptyToUndefined,
+      z.string().trim().min(1).optional(),
+    ),
+    GEMINI_MODEL: z.preprocess(
+      emptyToUndefined,
+      z.string().trim().min(1).optional(),
+    ),
   })
   .superRefine((data, ctx) => {
     if (data.AI_PROVIDER === 'nvidia' && !data.NVIDIA_API_KEY) {

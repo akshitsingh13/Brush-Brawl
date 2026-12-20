@@ -1168,7 +1168,9 @@ export class EvaluationService {
             modelId: pinnedModelId,
             rubricVersion: pinnedRubricVersion,
           });
-          availability.markAvailable(requestStartedAtMs);
+          if (!judgeResult.fallbackUsed) {
+            availability.markAvailable(requestStartedAtMs);
+          }
 
           if (
             judgeResult.modelId !== pinnedModelId ||

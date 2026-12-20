@@ -222,7 +222,7 @@ describe('M5.7 EvaluationStatusCoordinator & RoundRevealPanel failure/retry UI',
           providerAvailable: false,
           providerRetryAfterAt: null,
           providerMessage:
-            'AI judging quota has been reached and availability is being checked. Your drawings are saved.',
+            'AI judging quota has been reached. Your drawings are safely saved—please try again later.',
           submissions: [
             {
               submissionId: 'sub_1',
@@ -253,8 +253,65 @@ describe('M5.7 EvaluationStatusCoordinator & RoundRevealPanel failure/retry UI',
     );
 
     expect(quotaHtml).toContain('Judging Paused');
-    expect(quotaHtml).toContain('Provider availability is being checked.');
+    expect(quotaHtml).toContain(
+      'AI judging quota has been reached. Your drawings are safely saved—please try again later.',
+    );
+    expect(quotaHtml).not.toContain(
+      'Your drawings are safely saved—please try again shortly.',
+    );
+    expect(quotaHtml).not.toContain('availability is being checked');
     expect(quotaHtml).not.toContain('retry-evaluation-btn');
+
+    const fallbackHtml = renderToStaticMarkup(
+      createElement(RoundRevealPanel, {
+        state: {
+          status: 'ready',
+          reveal: REVEAL_PAYLOAD,
+          artifactsBySubmissionId: {},
+          error: null,
+        },
+        players: PLAYERS,
+        currentGuestId: 'guest_1',
+        evaluationStatus: makeEvalStatus({
+          overallStatus: 'FAILED',
+          providerAvailable: false,
+          providerRetryAfterAt: null,
+          providerMessage: null,
+          submissions: [
+            {
+              submissionId: 'sub_1',
+              guestId: 'guest_1',
+              status: 'FAILED',
+              manualRetryAvailable: false,
+              manualRetryUsed: false,
+              retryExhausted: false,
+              nextAutomaticRetryAt: null,
+              failureReason: 'PROVIDER_UNAVAILABLE',
+              message: null,
+            },
+            {
+              submissionId: 'sub_2',
+              guestId: 'guest_2',
+              status: 'SUCCEEDED',
+              manualRetryAvailable: false,
+              manualRetryUsed: false,
+              retryExhausted: false,
+              nextAutomaticRetryAt: null,
+              failureReason: null,
+              message: 'Judging complete.',
+            },
+          ],
+        }),
+        onRetrySubmission: vi.fn(),
+      }),
+    );
+
+    expect(fallbackHtml).toContain('Judging Paused');
+    expect(
+      fallbackHtml.split(
+        'AI judging is temporarily unavailable. Your drawings are safely saved—please try again shortly.',
+      ).length - 1,
+    ).toBe(1);
 
     const roundResult: RoundResultPayload = {
       roomId: 'room_1',

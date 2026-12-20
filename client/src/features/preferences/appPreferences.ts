@@ -22,7 +22,7 @@ export type AppPreferences = z.infer<typeof appPreferencesSchema>;
 export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   theme: 'system',
   textSize: 'default',
-  musicMuted: false,
+  musicMuted: true,
   musicVolume: 0.35,
   sfxMuted: false,
   sfxVolume: 0.65,

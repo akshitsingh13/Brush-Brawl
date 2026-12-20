@@ -6,13 +6,12 @@ import {
 import { z } from 'zod';
 
 /**
- * Fixed evaluation lease duration (45s) and safety buffer (25s) above the
- * 20s provider request timeout. Using a fixed request timeout shorter than the
- * lease ensures V1 calls complete or abort well before lease expiry without
- * requiring lease heartbeats.
+ * Fixed evaluation lease duration (65s) and safety buffer (45s above a single
+ * 20s provider request timeout, leaving 25s of headroom even when primary and
+ * fallback providers both run sequentially for up to 20s each = 40s total).
  */
-export const EVALUATION_LEASE_BUFFER_MS = 25_000;
-export const EVALUATION_LEASE_DURATION_MS = 45_000;
+export const EVALUATION_LEASE_BUFFER_MS = 45_000;
+export const EVALUATION_LEASE_DURATION_MS = 65_000;
 
 export const evaluationBreakdownInputSchema = z.object({
   recognizabilityScore: z.number().int().min(0).max(40),
@@ -101,6 +100,10 @@ export interface JudgeSubmissionResult {
   readonly modelId: string;
   readonly rubricVersion: string;
   readonly score: PlayerEvaluationScoreInput;
+  readonly actualProvider?: string;
+  readonly actualModelId?: string;
+  readonly fallbackUsed?: boolean;
+  readonly primaryFailureCategory?: string | null;
 }
 
 /**

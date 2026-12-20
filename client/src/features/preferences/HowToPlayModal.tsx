@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { StudioButton } from '../../components/ui';
 
 export interface HowToPlayModalProps {
   readonly isOpen: boolean;
@@ -79,7 +80,7 @@ export function HowToPlayModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+      className="studio-modal-backdrop"
       data-testid="how-to-play-backdrop"
       onClick={(e) => {
         if (e.target === e.currentTarget) {
@@ -91,34 +92,30 @@ export function HowToPlayModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="how-to-play-title"
-        className="flex max-h-[85vh] w-full max-w-lg flex-col gap-4 overflow-y-auto rounded-3xl border-2 border-[var(--db-border-strong,#242238)] bg-[var(--db-paper,#FFFDF7)] p-6 text-[var(--db-ink,#242238)] shadow-xl"
+        className="studio-modal"
+        style={{ maxWidth: '580px' }}
         data-testid="how-to-play-modal"
       >
-        <div className="flex items-center justify-between gap-2">
-          <h2 id="how-to-play-title" className="text-xl font-extrabold">
+        <div className="studio-modal__header">
+          <h2 id="how-to-play-title" className="studio-modal__title">
             How to Play
           </h2>
-          <button
+          <StudioButton
             ref={closeButtonRef}
-            type="button"
-            className="btn btn-secondary btn-sm"
+            variant="neutral"
+            size="sm"
             data-testid="close-how-to-play-btn"
             onClick={onClose}
           >
             Close
-          </button>
+          </StudioButton>
         </div>
 
-        <ol className="flex flex-col gap-3 pl-0 list-none m-0">
+        <ol className="studio-howto-list">
           {HOW_TO_PLAY_SECTIONS.map((section) => (
-            <li
-              key={section.title}
-              className="rounded-2xl border border-[var(--db-border,#E5E7EB)] bg-[var(--db-surface,#FFFFFF)] p-3"
-            >
-              <h3 className="text-sm font-extrabold">{section.title}</h3>
-              <p className="mt-1 text-sm text-[var(--db-ink-muted,#5A5672)]">
-                {section.body}
-              </p>
+            <li key={section.title} className="studio-howto-item">
+              <h3 className="studio-howto-item__title">{section.title}</h3>
+              <p className="studio-howto-item__body">{section.body}</p>
             </li>
           ))}
         </ol>
