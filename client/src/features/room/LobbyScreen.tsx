@@ -8,6 +8,7 @@ import type {
   RoomState,
 } from '@draw-battle/shared';
 import { useEffect, useState } from 'react';
+import { MascotAvatar, StickerBadge, StudioButton } from '../../components/ui';
 import {
   acceptHostTransfer,
   approveJoinRequest,
@@ -23,9 +24,20 @@ import {
   updateRoomSettings,
 } from '../../services/api';
 import { getErrorMessage } from '../../utils/errors';
-import { AVATAR_DISPLAY } from '../guest/avatarDisplay';
 import { ProfileEditor } from '../guest/ProfileEditor';
 import { LobbyChatPanel } from './LobbyChatPanel';
+import {
+  ArrowLeftIcon,
+  CheckIcon,
+  CopyIcon,
+  LockIcon,
+  LockOpenIcon,
+  LogOutIcon,
+  RefreshCwIcon,
+  UserPenIcon,
+  UserPlusIcon,
+  WifiIcon,
+} from './lobbyIcons';
 import { PlayerSlotCard } from './PlayerSlotCard';
 import { RoomSettingsForm } from './RoomSettingsForm';
 import { buildInviteLink, formatRemainingSeconds } from './roomHelpers';
@@ -108,6 +120,9 @@ export function LobbyScreen({
   const isHost = room.hostId === guest.guestId;
   const selfPlayer =
     room.players.find((p) => p.guestId === guest.guestId) ?? null;
+  const connectedCount = room.players.filter(
+    (p) => p.connectionStatus === 'connected',
+  ).length;
   const bothPlayersReady =
     room.players.length === 2 && room.players.every((p) => p.isReady);
   const isCountingDown =
@@ -220,146 +235,98 @@ export function LobbyScreen({
   const inviteLink = buildInviteLink(window.location.origin, room.code);
 
   return (
-    <div className="lobby-stack" data-testid="lobby-screen">
-      <header className="lobby-header">
-        <div>
-          <p className="shell-badge">Private Lobby · {room.status}</p>
-          <h1 className="shell-title">Draw Battle Lobby</h1>
-        </div>
-
-        <div className="lobby-header-actions">
-          <span
-            className={`status-pill ${
-              connectionState === 'connected'
-                ? 'status-pill--connected'
-                : 'status-pill--disconnected'
-            }`}
-          >
-            {connectionState === 'connected'
-              ? '● Live Sync'
-              : connectionState === 'connecting'
-                ? '○ Connecting…'
-                : '○ Reconnecting…'}
-          </span>
-
-          {room.status === 'LOBBY' ? (
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              disabled={isBusy}
-              data-testid="edit-profile-btn"
-              onClick={(event) => {
-                setProfileTriggerEl(event.currentTarget);
-                setIsProfileEditorOpen(true);
-              }}
-            >
-              Edit Profile
-            </button>
-          ) : null}
-
-          {confirmingLeave ? (
-            <div
-              className="confirm-inline"
-              role="group"
-              aria-label="Confirm leave"
-            >
-              <button
-                type="button"
-                className="btn btn-destructive btn-sm"
-                disabled={isBusy}
-                onClick={() =>
-                  void runAction(async () => {
-                    await leaveRoom(room.id);
-                    onRoomUpdated(null);
-                  })
-                }
-              >
-                Confirm Leave
-              </button>
-              <button
-                type="button"
-                className="btn btn-tertiary btn-sm"
-                disabled={isBusy}
-                onClick={() => setConfirmingLeave(false)}
-              >
-                Cancel
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              className="btn btn-tertiary btn-sm"
-              disabled={isBusy}
-              onClick={() => setConfirmingLeave(true)}
-            >
-              Leave Room
-            </button>
-          )}
-        </div>
-      </header>
-
-      {socketError ? (
-        <p className="form-alert" role="alert">
-          Realtime connection warning: {socketError}
-        </p>
-      ) : null}
-
-      {actionError ? (
-        <p className="form-alert" role="alert">
-          {actionError}
-        </p>
-      ) : null}
-
-      {noticeText ? (
-        <div className="banner banner-info" role="status">
-          <span>{noticeText}</span>
+    <div className="studio-lobby" data-testid="lobby-screen">
+      {/* Compact Unified Lobby Header */}
+      <header className="studio-lobby__header">
+        <div className="studio-lobby__header-left">
           <button
             type="button"
-            className="btn btn-tertiary btn-sm"
-            onClick={onClearNotice}
+            className="studio-icon-btn"
+            aria-label="Leave Room"
+            title="Leave Room"
+            disabled={isBusy}
+            onClick={() => setConfirmingLeave(true)}
           >
-            Dismiss
+            <ArrowLeftIcon size={18} />
           </button>
+          <div className="studio-brand">
+            <div className="studio-brand__mark" aria-hidden="true">
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <circle cx="13.5" cy="6.5" r=".5" fill="currentColor" />
+                <circle cx="17.5" cy="10.5" r=".5" fill="currentColor" />
+                <circle cx="8.5" cy="7.5" r=".5" fill="currentColor" />
+                <circle cx="6.5" cy="12.5" r=".5" fill="currentColor" />
+                <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z" />
+              </svg>
+            </div>
+            <h1 className="studio-brand__title" style={{ fontSize: '1.65rem' }}>
+              Draw Battle
+            </h1>
+          </div>
         </div>
-      ) : null}
 
-      <section className="share-bar" aria-label="Room code and invite controls">
-        <div className="share-code-block">
-          <span className="share-label">Room Code</span>
-          <strong className="share-code" data-testid="room-code">
+        {/* Grouped Room Code + Copy + Invite + Host Controls */}
+        <div
+          className="studio-lobby__code-pill"
+          aria-label="Room code and invite controls"
+        >
+          <span className="studio-lobby__code-label">Code</span>
+          <strong className="studio-lobby__code-value" data-testid="room-code">
             {room.code}
           </strong>
-          <span
-            className={`status-pill ${
-              room.joinOpen ? 'status-pill--ready' : 'status-pill--not-ready'
-            }`}
-            data-testid="join-open-badge"
-          >
-            {room.joinOpen ? 'Joining Open' : 'Joining Closed'}
-          </span>
-        </div>
-
-        <div className="share-actions">
+          <span className="studio-lobby__code-divider" aria-hidden="true" />
           <button
             type="button"
-            className="btn btn-secondary btn-sm"
+            className={`studio-icon-btn studio-icon-btn--sm ${
+              copiedTarget === 'code' ? 'is-success' : ''
+            }`}
+            aria-label={
+              copiedTarget === 'code' ? 'Room code copied' : 'Copy room code'
+            }
+            title={copiedTarget === 'code' ? 'Copied!' : 'Copy room code'}
             onClick={() => void copyToClipboard(room.code, 'code')}
           >
-            {copiedTarget === 'code' ? 'Copied Code!' : 'Copy Code'}
+            {copiedTarget === 'code' ? (
+              <CheckIcon size={15} />
+            ) : (
+              <CopyIcon size={15} />
+            )}
           </button>
           <button
             type="button"
-            className="btn btn-secondary btn-sm"
+            className={`studio-icon-btn studio-icon-btn--sm studio-icon-btn--tertiary ${
+              copiedTarget === 'link' ? 'is-success' : ''
+            }`}
+            aria-label={
+              copiedTarget === 'link'
+                ? 'Invite link copied'
+                : 'Copy invite link'
+            }
+            title={copiedTarget === 'link' ? 'Link copied!' : 'Invite friend'}
             onClick={() => void copyToClipboard(inviteLink, 'link')}
           >
-            {copiedTarget === 'link' ? 'Copied Link!' : 'Copy Invite Link'}
+            {copiedTarget === 'link' ? (
+              <CheckIcon size={15} />
+            ) : (
+              <UserPlusIcon size={15} />
+            )}
           </button>
-
           {isHost ? (
             <>
               <button
                 type="button"
-                className="btn btn-tertiary btn-sm"
+                className="studio-icon-btn studio-icon-btn--sm"
+                aria-label="Regenerate room code"
+                title="Regenerate code"
                 disabled={isBusy}
                 onClick={() =>
                   void runAction(async () => {
@@ -368,11 +335,17 @@ export function LobbyScreen({
                   })
                 }
               >
-                Regenerate Code
+                <RefreshCwIcon size={15} />
               </button>
               <button
                 type="button"
-                className="btn btn-tertiary btn-sm"
+                className={`studio-icon-btn studio-icon-btn--sm ${
+                  room.joinOpen ? '' : 'is-locked'
+                }`}
+                aria-label={
+                  room.joinOpen ? 'Close room joining' : 'Open room joining'
+                }
+                title={room.joinOpen ? 'Close joining' : 'Open joining'}
                 disabled={isBusy}
                 onClick={() =>
                   void runAction(async () => {
@@ -384,12 +357,123 @@ export function LobbyScreen({
                   })
                 }
               >
-                {room.joinOpen ? 'Close Joining' : 'Open Joining'}
+                {room.joinOpen ? (
+                  <LockOpenIcon size={15} />
+                ) : (
+                  <LockIcon size={15} />
+                )}
               </button>
             </>
           ) : null}
         </div>
-      </section>
+
+        {/* Right: Join State, Connection Status, Profile & Leave */}
+        <div className="studio-lobby__header-right">
+          <StickerBadge
+            tone={room.joinOpen ? 'primary' : 'neutral'}
+            data-testid="join-open-badge"
+          >
+            {room.joinOpen ? 'Open' : 'Closed'}
+          </StickerBadge>
+
+          <span
+            className="studio-lobby__conn-pill"
+            title={`${connectedCount} / 2 Connected`}
+            aria-label={`${connectedCount} of 2 players connected`}
+          >
+            <span
+              className={`studio-lobby__dot ${
+                connectionState === 'connected'
+                  ? 'studio-lobby__dot--connected'
+                  : 'studio-lobby__dot--disconnected'
+              }`}
+              aria-hidden="true"
+            />
+            <WifiIcon size={14} />
+            <span className="studio-lobby__conn-text">{connectedCount}/2</span>
+          </span>
+
+          {room.status === 'LOBBY' ? (
+            <button
+              type="button"
+              className="studio-icon-btn studio-icon-btn--sm"
+              aria-label="Edit Profile"
+              title="Edit Profile"
+              disabled={isBusy}
+              data-testid="edit-profile-btn"
+              onClick={(event) => {
+                setProfileTriggerEl(event.currentTarget);
+                setIsProfileEditorOpen(true);
+              }}
+            >
+              <UserPenIcon size={16} />
+            </button>
+          ) : null}
+
+          {confirmingLeave ? (
+            <div
+              className="confirm-inline"
+              role="group"
+              aria-label="Confirm leave"
+            >
+              <StudioButton
+                variant="danger"
+                size="sm"
+                disabled={isBusy}
+                onClick={() =>
+                  void runAction(async () => {
+                    await leaveRoom(room.id);
+                    onRoomUpdated(null);
+                  })
+                }
+              >
+                Confirm Leave
+              </StudioButton>
+              <StudioButton
+                variant="neutral"
+                size="sm"
+                disabled={isBusy}
+                onClick={() => setConfirmingLeave(false)}
+              >
+                Cancel
+              </StudioButton>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="studio-icon-btn studio-icon-btn--sm studio-icon-btn--danger"
+              aria-label="Leave Room"
+              title="Leave Room"
+              disabled={isBusy}
+              onClick={() => setConfirmingLeave(true)}
+            >
+              <LogOutIcon size={16} />
+            </button>
+          )}
+        </div>
+      </header>
+
+      {/* Banners & Incoming Requests */}
+      {socketError ? (
+        <p className="studio-alert" role="alert">
+          Realtime connection warning: {socketError}
+        </p>
+      ) : null}
+
+      {actionError ? (
+        <p className="studio-alert" role="alert">
+          {actionError}
+        </p>
+      ) : null}
+
+      {noticeText ? (
+        <div className="studio-banner studio-banner--info" role="status">
+          <span>{noticeText}</span>
+          <StudioButton variant="neutral" size="sm" onClick={onClearNotice}>
+            Dismiss
+          </StudioButton>
+        </div>
+      ) : null}
 
       {isHost && pendingJoinRequests.length > 0 ? (
         <section
@@ -398,21 +482,26 @@ export function LobbyScreen({
           data-testid="incoming-join-requests"
         >
           {pendingJoinRequests.map((req) => {
-            const avatar = AVATAR_DISPLAY[req.requester.avatar];
             const secondsLeft = formatRemainingSeconds(req.expiresAt, nowMs);
             return (
-              <div key={req.requestId} className="banner banner-request">
-                <div className="request-info">
-                  <span aria-hidden="true">{avatar.symbol}</span>
+              <div key={req.requestId} className="studio-request-banner">
+                <div
+                  style={{ display: 'flex', alignItems: 'center', gap: '10px' }}
+                >
+                  <MascotAvatar
+                    avatar={req.requester.avatar}
+                    size="sm"
+                    alt=""
+                  />
                   <span>
                     <strong>{req.requester.username}</strong> wants to join (
                     {secondsLeft}s)
                   </span>
                 </div>
-                <div className="request-actions">
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <StudioButton
+                    variant="primary"
+                    size="sm"
                     disabled={isBusy}
                     onClick={() =>
                       void runAction(async () => {
@@ -426,10 +515,10 @@ export function LobbyScreen({
                     }
                   >
                     Approve
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-destructive btn-sm"
+                  </StudioButton>
+                  <StudioButton
+                    variant="danger"
+                    size="sm"
                     disabled={isBusy}
                     onClick={() =>
                       void runAction(async () => {
@@ -439,7 +528,7 @@ export function LobbyScreen({
                     }
                   >
                     Reject
-                  </button>
+                  </StudioButton>
                 </div>
               </div>
             );
@@ -449,7 +538,7 @@ export function LobbyScreen({
 
       {incomingTransferForGuest ? (
         <section
-          className="banner banner-request"
+          className="studio-request-banner"
           aria-label="Host transfer confirmation"
           data-testid="incoming-host-transfer"
         >
@@ -458,10 +547,10 @@ export function LobbyScreen({
             {formatRemainingSeconds(incomingTransferForGuest.expiresAt, nowMs)}
             s).
           </span>
-          <div className="request-actions">
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
+          <div style={{ display: 'flex', gap: '8px' }}>
+            <StudioButton
+              variant="primary"
+              size="sm"
               disabled={isBusy}
               onClick={() =>
                 void runAction(async () => {
@@ -474,10 +563,10 @@ export function LobbyScreen({
               }
             >
               Accept Host
-            </button>
-            <button
-              type="button"
-              className="btn btn-destructive btn-sm"
+            </StudioButton>
+            <StudioButton
+              variant="danger"
+              size="sm"
               disabled={isBusy}
               onClick={() =>
                 void runAction(async () => {
@@ -489,17 +578,18 @@ export function LobbyScreen({
               }
             >
               Decline
-            </button>
+            </StudioButton>
           </div>
         </section>
       ) : null}
 
-      <div className="lobby-grid">
-        <section className="panel-card" aria-labelledby="players-heading">
-          <h2 id="players-heading" className="panel-title">
-            Players ({room.players.length}/2)
-          </h2>
-          <div className="player-slots-list">
+      {/* Center Arena: 8 cols (Players + VS + Settings) | 4 cols (Studio Chat) */}
+      <div className="studio-lobby__grid">
+        <div className="studio-lobby__left">
+          <div
+            className="studio-lobby__arena"
+            aria-label={`Players (${room.players.length}/2)`}
+          >
             <PlayerSlotCard
               slotNumber={1}
               player={room.players[0] ?? null}
@@ -507,6 +597,11 @@ export function LobbyScreen({
               isCurrentGuestHost={isHost}
               isBusy={isBusy}
               hasPendingTransfer={Boolean(pendingHostTransfer)}
+              onEditProfile={
+                room.status === 'LOBBY'
+                  ? () => setIsProfileEditorOpen(true)
+                  : undefined
+              }
               onKick={(targetGuestId) =>
                 runAction(async () => {
                   const res = await kickPlayer(room.id, targetGuestId);
@@ -519,6 +614,11 @@ export function LobbyScreen({
                 })
               }
             />
+
+            <div className="studio-lobby__vs" aria-hidden="true">
+              <span className="studio-lobby__vs-badge">VS</span>
+            </div>
+
             <PlayerSlotCard
               slotNumber={2}
               player={room.players[1] ?? null}
@@ -526,6 +626,11 @@ export function LobbyScreen({
               isCurrentGuestHost={isHost}
               isBusy={isBusy}
               hasPendingTransfer={Boolean(pendingHostTransfer)}
+              onEditProfile={
+                room.status === 'LOBBY'
+                  ? () => setIsProfileEditorOpen(true)
+                  : undefined
+              }
               onKick={(targetGuestId) =>
                 runAction(async () => {
                   const res = await kickPlayer(room.id, targetGuestId);
@@ -542,7 +647,7 @@ export function LobbyScreen({
 
           {isCountingDown ? (
             <div
-              className="banner banner-info"
+              className="studio-banner studio-banner--info"
               role="status"
               data-testid="lobby-countdown-banner"
             >
@@ -556,68 +661,67 @@ export function LobbyScreen({
             </div>
           ) : null}
 
-          {selfPlayer ? (
-            <div className="ready-bar" data-testid="ready-bar">
-              <span className="ready-bar-status">
-                {bothPlayersReady
-                  ? 'Both players are ready!'
-                  : selfPlayer.isReady
-                    ? 'You are ready. Waiting for opponent…'
-                    : 'Mark yourself ready when you are set.'}
-              </span>
-              <div className="ready-bar-actions">
-                <button
-                  type="button"
-                  className={`btn ${
-                    selfPlayer.isReady ? 'btn-secondary' : 'btn-primary'
-                  }`}
-                  disabled={isTogglingReady || isBusy || isStartingMatch}
-                  aria-pressed={selfPlayer.isReady}
-                  data-testid="ready-toggle-btn"
-                  onClick={() => void handleToggleReady()}
-                >
-                  {isTogglingReady
-                    ? 'Updating…'
-                    : selfPlayer.isReady
-                      ? 'Cancel Ready'
-                      : 'Ready Up'}
-                </button>
-                {isHost ? (
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={!canStartMatch}
-                    data-testid="start-match-btn"
-                    onClick={() => void handleStartMatch()}
-                  >
-                    {isStartingMatch
-                      ? 'Starting…'
-                      : isCountingDown
-                        ? 'Countdown Active…'
-                        : 'Start Match'}
-                  </button>
-                ) : null}
-              </div>
-            </div>
-          ) : null}
-        </section>
+          <RoomSettingsForm
+            settings={room.settings}
+            isHost={isHost}
+            isSaving={isSavingSettings}
+            onSaveSettings={handleSaveSettings}
+          />
+        </div>
 
-        <RoomSettingsForm
-          settings={room.settings}
-          isHost={isHost}
-          isSaving={isSavingSettings}
-          onSaveSettings={handleSaveSettings}
+        <LobbyChatPanel
+          roomId={room.id}
+          currentGuestId={guest.guestId}
+          players={room.players}
+          messages={chatMessages}
+          isLoading={isLoadingChat}
+          isConnected={connectionState === 'connected'}
         />
       </div>
 
-      <LobbyChatPanel
-        roomId={room.id}
-        currentGuestId={guest.guestId}
-        players={room.players}
-        messages={chatMessages}
-        isLoading={isLoadingChat}
-        isConnected={connectionState === 'connected'}
-      />
+      {/* Bottom Action Dock */}
+      {selfPlayer ? (
+        <footer className="studio-lobby__dock" data-testid="ready-bar">
+          <span className="studio-lobby__dock-status">
+            {bothPlayersReady
+              ? 'All players ready • Sketchpads prepped'
+              : selfPlayer.isReady
+                ? 'You are ready. Waiting for opponent…'
+                : 'Mark yourself ready when you are set.'}
+          </span>
+          <div className="studio-lobby__dock-actions">
+            <StudioButton
+              variant={selfPlayer.isReady ? 'neutral' : 'tertiary'}
+              size="lg"
+              disabled={isTogglingReady || isBusy || isStartingMatch}
+              aria-pressed={selfPlayer.isReady}
+              data-testid="ready-toggle-btn"
+              onClick={() => void handleToggleReady()}
+            >
+              {isTogglingReady
+                ? 'Updating…'
+                : selfPlayer.isReady
+                  ? 'Cancel Ready'
+                  : 'Ready Up'}
+            </StudioButton>
+            {isHost ? (
+              <StudioButton
+                variant="primary"
+                size="lg"
+                disabled={!canStartMatch}
+                data-testid="start-match-btn"
+                onClick={() => void handleStartMatch()}
+              >
+                {isStartingMatch
+                  ? 'Starting…'
+                  : isCountingDown
+                    ? 'Countdown Active…'
+                    : 'Start Match'}
+              </StudioButton>
+            ) : null}
+          </div>
+        </footer>
+      ) : null}
 
       <ProfileEditor
         isOpen={isProfileEditorOpen && room.status === 'LOBBY'}

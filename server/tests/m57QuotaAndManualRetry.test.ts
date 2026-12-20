@@ -452,7 +452,10 @@ describe('M5.7 AI Failure, Quota Handling & Manual Retry', () => {
     expect(unknownRecovery.available).toBe(false);
     expect(unknownRecovery.reason).toBe('QUOTA_EXHAUSTED');
     expect(unknownRecovery.retryAfterAt).toBeNull();
-    expect(unknownRecovery.message).toContain('availability is being checked');
+    expect(unknownRecovery.message).toContain('Your drawings are safely saved');
+    expect(unknownRecovery.message).not.toContain(
+      'availability is being checked',
+    );
 
     tracker.markAvailable();
     tracker.markUnavailable({

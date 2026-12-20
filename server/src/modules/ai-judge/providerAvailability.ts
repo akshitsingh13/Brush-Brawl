@@ -40,16 +40,16 @@ function buildProviderMessage(
   switch (reason) {
     case 'QUOTA_EXHAUSTED':
       return retryAfterAt
-        ? 'AI judging quota has been reached. Your drawings are saved—please try again after the cooldown.'
-        : 'AI judging quota has been reached and availability is being checked. Your drawings are saved.';
+        ? 'AI judging quota has been reached. Your drawings are safely saved—please try again after the cooldown.'
+        : 'AI judging quota has been reached. Your drawings are safely saved—please try again later.';
     case 'RATE_LIMITED':
       return retryAfterAt
         ? 'AI judging is temporarily rate-limited. Please try again shortly.'
-        : 'AI judging is busy right now and availability is being checked.';
+        : 'AI judging is busy right now. Your drawings are safely saved—please try again shortly.';
     case 'PROVIDER_UNAVAILABLE':
-      return 'AI judging is temporarily unavailable while availability is being checked. Your drawings are saved.';
+      return 'AI judging is temporarily unavailable. Your drawings are safely saved—please try again shortly.';
     case 'AUTH_FAILURE':
-      return 'AI judging is temporarily unavailable. Your drawings are saved.';
+      return 'AI judging is temporarily unavailable. Your drawings are safely saved.';
   }
 }
 

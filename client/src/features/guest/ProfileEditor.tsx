@@ -8,6 +8,7 @@ import {
   type UpdateGuestProfileRequest,
 } from '@draw-battle/shared';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { MascotAvatar, StudioButton } from '../../components/ui';
 import { getErrorMessage } from '../../utils/errors';
 import { AVATAR_DISPLAY } from './avatarDisplay';
 
@@ -22,7 +23,7 @@ export interface ProfileEditorProps {
 
 /**
  * Modular lobby profile editor (separate from initial GuestEntryForm) allowing
- * an authenticated guest to update their display name and preset avatar.
+ * an authenticated guest to update their display name and preset mascot avatar.
  */
 export function ProfileEditor({
   isOpen,
@@ -108,7 +109,7 @@ export function ProfileEditor({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+      className="studio-modal-backdrop"
       data-testid="profile-editor-backdrop"
       onClick={(event) => {
         if (event.target === event.currentTarget && !isSaving) {
@@ -120,27 +121,27 @@ export function ProfileEditor({
         role="dialog"
         aria-modal="true"
         aria-labelledby="profile-editor-title"
-        className="flex max-h-[85vh] w-full max-w-md flex-col gap-4 overflow-y-auto rounded-3xl border-2 border-[var(--db-border-strong,#242238)] bg-[var(--db-paper,#FFFDF7)] p-6 text-[var(--db-ink,#242238)] shadow-xl"
+        className="studio-modal"
         data-testid="profile-editor"
       >
-        <div className="flex items-center justify-between gap-2">
-          <h2 id="profile-editor-title" className="text-xl font-extrabold">
+        <div className="studio-modal__header">
+          <h2 id="profile-editor-title" className="studio-modal__title">
             Edit Profile
           </h2>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
+          <StudioButton
+            variant="neutral"
+            size="sm"
             disabled={isSaving}
             data-testid="close-profile-editor-btn"
             onClick={onClose}
           >
             Close
-          </button>
+          </StudioButton>
         </div>
 
-        <form className="guest-form" onSubmit={handleSubmit} noValidate>
-          <div className="field">
-            <label className="field-label" htmlFor="edit-profile-username">
+        <form className="studio-form" onSubmit={handleSubmit} noValidate>
+          <div className="studio-field">
+            <label className="studio-label" htmlFor="edit-profile-username">
               Display Name
             </label>
             <input
@@ -148,7 +149,7 @@ export function ProfileEditor({
               id="edit-profile-username"
               name="username"
               type="text"
-              className="text-input"
+              className="studio-input"
               value={username}
               onChange={(event) => {
                 setUsername(event.target.value);
@@ -162,17 +163,14 @@ export function ProfileEditor({
               aria-invalid={Boolean(validationError)}
               data-testid="profile-username-input"
             />
-            <p className="field-hint">
+            <p className="studio-hint">
               3–16 characters: letters, numbers, and underscores only.
             </p>
           </div>
 
-          <fieldset
-            className="field avatar-fieldset"
-            disabled={disabled || isSaving}
-          >
-            <legend className="field-label">Preset Avatar</legend>
-            <div className="avatar-grid">
+          <fieldset className="studio-field" disabled={disabled || isSaving}>
+            <legend className="studio-label">Preset Mascot</legend>
+            <div className="studio-avatar-grid">
               {PRESET_AVATARS.map((presetId) => {
                 const meta = AVATAR_DISPLAY[presetId];
                 const isSelected = avatar === presetId;
@@ -182,16 +180,23 @@ export function ProfileEditor({
                     key={presetId}
                     type="button"
                     className={
-                      isSelected ? 'avatar-option is-selected' : 'avatar-option'
+                      isSelected
+                        ? 'studio-avatar-option is-selected'
+                        : 'studio-avatar-option'
                     }
                     aria-pressed={isSelected}
                     data-testid={`profile-avatar-${presetId}`}
                     onClick={() => setAvatar(presetId)}
                   >
-                    <span className="avatar-symbol" aria-hidden="true">
-                      {meta.symbol}
+                    <MascotAvatar
+                      avatar={presetId}
+                      size="md"
+                      ring={isSelected ? 'primary' : 'outline'}
+                      alt=""
+                    />
+                    <span className="studio-avatar-option__name">
+                      {meta.mascotName}
                     </span>
-                    <span className="avatar-label">{meta.label}</span>
                   </button>
                 );
               })}
@@ -200,7 +205,7 @@ export function ProfileEditor({
 
           {displayedError ? (
             <p
-              className="form-alert"
+              className="studio-alert"
               role="alert"
               data-testid="profile-editor-error"
             >
@@ -208,24 +213,32 @@ export function ProfileEditor({
             </p>
           ) : null}
 
-          <div className="flex flex-wrap justify-end gap-2 pt-2">
-            <button
-              type="button"
-              className="btn btn-tertiary btn-sm"
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              justifyContent: 'flex-end',
+              gap: '8px',
+            }}
+          >
+            <StudioButton
+              variant="neutral"
+              size="sm"
               disabled={isSaving}
               data-testid="cancel-profile-editor-btn"
               onClick={onClose}
             >
               Cancel
-            </button>
-            <button
+            </StudioButton>
+            <StudioButton
               type="submit"
-              className="btn btn-primary btn-sm"
+              variant="primary"
+              size="sm"
               disabled={disabled || isSaving}
               data-testid="save-profile-btn"
             >
               {isSaving ? 'Saving…' : 'Save Profile'}
-            </button>
+            </StudioButton>
           </div>
         </form>
       </div>

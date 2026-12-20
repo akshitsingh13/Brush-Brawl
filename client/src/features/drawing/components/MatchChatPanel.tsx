@@ -23,6 +23,8 @@ export interface MatchChatPanelProps {
   readonly isConnected: boolean;
   readonly onSendPreset?: (presetId: PresetMessageId) => Promise<void>;
   readonly defaultExpanded?: boolean;
+  readonly embedded?: boolean;
+  readonly popover?: boolean;
 }
 
 const PRESET_ENTRIES = Object.entries(PRESET_MESSAGES) as ReadonlyArray<
@@ -45,6 +47,8 @@ export function MatchChatPanel({
   isConnected,
   onSendPreset,
   defaultExpanded = false,
+  embedded = false,
+  popover = false,
 }: MatchChatPanelProps) {
   const [isExpanded, setIsExpanded] = useState(defaultExpanded);
   const [isSendingPreset, setIsSendingPreset] = useState(false);
@@ -86,34 +90,56 @@ export function MatchChatPanel({
   return (
     <aside
       aria-label="In-match chat"
-      className="flex flex-col gap-2 rounded-2xl border-2 border-[var(--db-border-strong,#242238)] bg-[var(--db-paper,#FFFDF7)] p-3"
+      className={
+        embedded
+          ? 'studio-quick-chat studio-quick-chat--embedded'
+          : popover
+            ? 'studio-quick-chat studio-quick-chat--popover'
+            : 'studio-quick-chat'
+      }
       data-testid="match-chat-panel"
     >
-      <div className="flex items-center justify-between gap-2">
+      <div className="studio-quick-chat__head">
         <button
           type="button"
-          className="btn btn-secondary btn-sm flex w-full items-center justify-between gap-2"
+          className={
+            embedded
+              ? 'studio-quick-chat__toggle'
+              : 'studio-btn studio-btn--neutral studio-btn--sm'
+          }
           aria-expanded={isExpanded}
           data-testid="match-chat-toggle-btn"
           onClick={() => setIsExpanded((prev) => !prev)}
         >
           <span>{isPresetOnlyMode ? 'Quick Chat' : 'Match Chat'}</span>
-          <span className="rounded-full bg-[var(--db-surface,#FFFFFF)] px-2 py-0.5 text-xs font-bold">
+          <span className="studio-quick-chat__meta">
             {messageCount} {isExpanded ? '▲' : '▼'}
           </span>
         </button>
       </div>
 
       {isExpanded ? (
-        <div className="flex flex-col gap-2 pt-1" data-testid="match-chat-body">
+        <div
+          className={
+            embedded
+              ? 'studio-quick-chat__body'
+              : popover
+                ? 'studio-quick-chat__popover-body'
+                : 'flex flex-col gap-2 pt-1'
+          }
+          data-testid="match-chat-body"
+        >
           {isPresetOnlyMode ? (
-            <div className="flex flex-col gap-2" data-testid="preset-chat-mode">
-              <div className="flex flex-wrap gap-1.5">
+            <div
+              className="studio-quick-chat__preset-mode"
+              data-testid="preset-chat-mode"
+            >
+              <div className="studio-quick-chat__presets">
                 {PRESET_ENTRIES.map(([id, text]) => (
                   <button
                     key={id}
                     type="button"
-                    className="rounded-xl border border-[var(--db-border-strong,#242238)] bg-[var(--db-surface,#FFFFFF)] px-2.5 py-1 text-xs font-semibold text-[var(--db-ink,#242238)] disabled:opacity-50"
+                    className="studio-quick-chat__preset-btn"
                     disabled={!isConnected || isSendingPreset || !onSendPreset}
                     data-testid={`preset-msg-btn-${id}`}
                     onClick={() => void handlePresetClick(id)}
@@ -125,17 +151,18 @@ export function MatchChatPanel({
 
               {presetMessages.length > 0 ? (
                 <div
-                  className="flex max-h-32 flex-col gap-1 overflow-y-auto rounded-xl border border-[var(--db-border,#E5E7EB)] bg-[var(--db-surface,#FFFFFF)] p-2 text-xs"
+                  className="studio-quick-chat__feed"
                   aria-live="polite"
                   data-testid="preset-chat-feed"
                 >
-                  {presetMessages.slice(-8).map((msg, idx) => (
+                  {presetMessages.map((msg, idx) => (
                     <div
                       key={
                         msg.id ?? `${msg.senderGuestId}-${msg.sentAt}-${idx}`
                       }
+                      className="studio-quick-chat__message"
                     >
-                      <span className="font-bold">
+                      <span className="studio-quick-chat__sender">
                         {msg.senderGuestId === currentGuestId
                           ? 'You'
                           : (playerNameById.get(msg.senderGuestId) ??
@@ -151,7 +178,7 @@ export function MatchChatPanel({
 
               {presetError ? (
                 <p
-                  className="form-alert"
+                  className="form-alert studio-quick-chat__error"
                   role="alert"
                   data-testid="preset-chat-error"
                 >

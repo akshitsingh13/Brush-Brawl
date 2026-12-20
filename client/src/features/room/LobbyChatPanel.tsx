@@ -7,8 +7,8 @@ import {
   type ReportReason,
 } from '@draw-battle/shared';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { MascotAvatar, StudioButton } from '../../components/ui';
 import { sendLobbyChat, submitChatReport } from '../../services/api';
-import { AVATAR_DISPLAY } from '../guest/avatarDisplay';
 
 const REPORT_REASON_LABELS: Record<ReportReason, string> = {
   harassment: 'Harassment',
@@ -118,31 +118,38 @@ export function LobbyChatPanel({
   }
 
   return (
-    <section
-      className="panel-card chat-panel"
+    <aside
+      className="studio-lobby__chat"
       aria-labelledby="lobby-chat-heading"
       data-testid="lobby-chat-panel"
     >
-      <div className="chat-header">
-        <h2 id="lobby-chat-heading" className="panel-title">
-          Lobby Chat
-        </h2>
-        <span className="field-hint">
+      <div>
+        <div className="studio-chat__header">
+          <h2 id="lobby-chat-heading" className="studio-chat__title">
+            Studio Chat
+          </h2>
+          <span
+            className={`studio-chat__live ${isConnected ? '' : 'studio-chat__live--off'}`}
+          >
+            {isConnected ? 'LIVE' : 'OFFLINE'}
+          </span>
+        </div>
+        <p className="studio-hint" style={{ marginTop: '6px' }}>
           Max {CHAT_MESSAGE_MAX_LENGTH} chars · 1 msg / 3s
-        </span>
+        </p>
       </div>
 
       <div
         ref={listRef}
-        className="chat-messages"
+        className="studio-chat__messages"
         role="log"
         aria-live="polite"
         data-testid="lobby-chat-messages"
       >
         {isLoading ? (
-          <p className="chat-empty">Loading chat…</p>
+          <p className="studio-hint">Loading chat…</p>
         ) : messages.length === 0 ? (
-          <p className="chat-empty">No messages yet. Say hello!</p>
+          <p className="studio-hint">No messages yet. Say hello!</p>
         ) : (
           messages.map((msg) => {
             const liveSender = players.find(
@@ -150,26 +157,32 @@ export function LobbyChatPanel({
             );
             const senderUsername = liveSender?.username ?? msg.senderUsername;
             const senderAvatar = liveSender?.avatar ?? msg.senderAvatar;
-            const avatar = AVATAR_DISPLAY[senderAvatar];
             const isSelf = msg.senderGuestId === currentGuestId;
             const isReported = reportedMessageIds.has(msg.id);
             const isEditingReport = reportingMessageId === msg.id;
             return (
               <div
                 key={msg.id}
-                className={`chat-message ${isSelf ? 'chat-message--self' : ''}`}
+                className={`studio-chat__bubble ${isSelf ? 'studio-chat__bubble--self' : ''}`}
                 data-testid={`chat-message-${msg.id}`}
               >
-                <div className="chat-message-meta">
-                  <span className="chat-message-sender">
-                    <span aria-hidden="true">{avatar.symbol}</span>{' '}
+                <div className="studio-chat__bubble-meta">
+                  <span className="studio-chat__sender">
+                    <MascotAvatar avatar={senderAvatar} size="sm" alt="" />
                     <strong>{senderUsername}</strong>
-                    {isSelf ? <span className="tag tag-self">You</span> : null}
+                    {isSelf ? <span>(You)</span> : null}
                   </span>
-                  <span className="chat-message-actions">
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                    }}
+                  >
                     <time
-                      className="chat-message-time"
+                      className="studio-hint"
                       dateTime={msg.createdAt}
+                      style={{ fontFamily: 'var(--font-mono)' }}
                     >
                       {new Date(msg.createdAt).toLocaleTimeString([], {
                         hour: '2-digit',
@@ -178,11 +191,11 @@ export function LobbyChatPanel({
                     </time>
                     {!isSelf ? (
                       isReported ? (
-                        <span className="chat-reported-tag">Reported</span>
+                        <span className="studio-hint">Reported</span>
                       ) : (
                         <button
                           type="button"
-                          className="btn-link-subtle"
+                          className="studio-link-btn"
                           aria-label={`Report message from ${senderUsername}`}
                           disabled={isReporting}
                           onClick={() => {
@@ -200,10 +213,15 @@ export function LobbyChatPanel({
                     ) : null}
                   </span>
                 </div>
-                <p className="chat-message-text">{msg.text}</p>
+                <p className="studio-chat__bubble-text">{msg.text}</p>
                 {isEditingReport ? (
                   <form
-                    className="chat-report-form"
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      gap: '6px',
+                      marginTop: '8px',
+                    }}
                     onSubmit={(e) => void handleSubmitReport(e, msg.id)}
                     data-testid="chat-report-form"
                   >
@@ -215,7 +233,8 @@ export function LobbyChatPanel({
                     </label>
                     <select
                       id={`report-reason-${msg.id}`}
-                      className="text-input chat-report-select"
+                      className="studio-input"
+                      style={{ minHeight: '36px', padding: '6px 10px' }}
                       value={reportReason}
                       disabled={isReporting}
                       onChange={(e) =>
@@ -228,16 +247,17 @@ export function LobbyChatPanel({
                         </option>
                       ))}
                     </select>
-                    <button
+                    <StudioButton
                       type="submit"
-                      className="btn btn-destructive btn-sm"
+                      variant="danger"
+                      size="sm"
                       disabled={isReporting}
                     >
                       {isReporting ? 'Submitting…' : 'Submit Report'}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-tertiary btn-sm"
+                    </StudioButton>
+                    <StudioButton
+                      variant="neutral"
+                      size="sm"
                       disabled={isReporting}
                       onClick={() => {
                         setReportingMessageId(null);
@@ -245,9 +265,9 @@ export function LobbyChatPanel({
                       }}
                     >
                       Cancel
-                    </button>
+                    </StudioButton>
                     {reportError ? (
-                      <p className="form-alert chat-report-error" role="alert">
+                      <p className="studio-alert" role="alert">
                         {reportError}
                       </p>
                     ) : null}
@@ -260,29 +280,36 @@ export function LobbyChatPanel({
       </div>
 
       {reportNotice ? (
-        <p className="field-hint chat-report-status" role="status">
+        <p className="studio-hint" role="status">
           {reportNotice}
         </p>
       ) : null}
 
       {error ? (
-        <p className="form-alert" role="alert">
+        <p
+          className="studio-alert"
+          role="alert"
+          style={{ marginBottom: '8px' }}
+        >
           {error}
         </p>
       ) : null}
 
-      <form className="chat-form" onSubmit={(e) => void handleSubmit(e)}>
+      <form
+        className="studio-chat__composer"
+        onSubmit={(e) => void handleSubmit(e)}
+      >
         <label className="sr-only" htmlFor="lobby-chat-input">
           Lobby chat message
         </label>
         <input
           id="lobby-chat-input"
           type="text"
-          className="text-input"
+          className="studio-chat__input"
           value={text}
           maxLength={CHAT_MESSAGE_MAX_LENGTH}
           placeholder={
-            isConnected ? 'Type a message…' : 'Reconnect to send chat messages…'
+            isConnected ? 'Say something…' : 'Reconnect to send chat messages…'
           }
           disabled={isSending || !isConnected}
           onChange={(e) => {
@@ -292,17 +319,35 @@ export function LobbyChatPanel({
             }
           }}
         />
-        <span className="chat-char-count numeric-value">
+        <span
+          className="studio-hint"
+          style={{ fontFamily: 'var(--font-mono)', flexShrink: 0 }}
+        >
           {text.length}/{CHAT_MESSAGE_MAX_LENGTH}
         </span>
         <button
           type="submit"
-          className="btn btn-secondary"
+          className="studio-chat__send"
+          aria-label="Send message"
+          title={isSending ? 'Sending…' : 'Send'}
           disabled={isSending || !isConnected || text.trim().length === 0}
         >
-          {isSending ? 'Sending…' : 'Send'}
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="m22 2-7 20-4-9-9-4Z" />
+            <path d="M22 2 11 13" />
+          </svg>
         </button>
       </form>
-    </section>
+    </aside>
   );
 }

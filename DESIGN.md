@@ -1,93 +1,77 @@
 # DESIGN.md — Draw Battle
 
-This document defines the visual and interaction direction for Draw Battle V1. It is the source of truth for the product's visual language and UI behaviour.
-
-The design should feel like a polished indie arcade game built around drawing, creativity and friendly competition.
+This document defines the visual and interaction direction for Draw Battle V1, aligned with **Google Stitch Concept B — Creative Studio** (`assests/stitch_draw_battle_visual_identity/` and `docs/STITCH_DESIGN_INTEGRATION.md`).
 
 ## 1. Design direction
 
-**Core direction:** Playful arcade × creative sketchbook × modern multiplayer game.
+**Core direction:** Creative Studio — Warm Paper & Studio Pigments.
 
-Draw Battle should feel energetic, expressive and welcoming. It should have the personality of a small indie party game, not a generic SaaS dashboard and not a children's learning app.
+Draw Battle should feel like a sunlit sketchbook studio: warm archival paper surfaces, crisp charcoal-ink outlines, hard-offset paper shadows, bold primary pigments (Cobalt Blue, Tomato Red, Butter Yellow), and custom illustrated mascot characters. It must never look like a generic SaaS dashboard, a glowing dark-mode AI template, or a children's learning app.
 
 ### Brand personality
 
-- Playful and expressive
-- Creative and artistic
-- Competitive, but friendly
-- Energetic without being visually exhausting
-- Approachable and easy to understand
-- Polished enough to feel like a real shipped game
+- Playful, tactile, and hand-crafted
+- Expressive without visual clutter
+- Competitive, but welcoming and friendly
+- Clear, readable, and canvas-first
 
 ### Visual principles
 
-1. **Playful, not childish:** use expressive shapes, bold type and delightful details while keeping the interface mature and carefully composed.
-2. **Arcade-inspired:** use clear score displays, round indicators, timers, strong buttons and satisfying feedback.
-3. **Creative texture:** use occasional doodles, sketch marks, hand-drawn accents and sticker-like illustrations.
-4. **Colour with purpose:** use a controlled palette. Bright colours should communicate hierarchy, action or game state rather than decorate every surface.
-5. **Canvas-first:** the drawing surface is the main tool. Keep it clean, high-contrast and free from decorative clutter.
-6. **Readable at a glance:** players should quickly understand whose turn it is, how much time remains, what action is available and what happened.
-7. **Consistent interaction:** the same component should look and behave consistently throughout the product.
+1. **Warm paper & studio pigments:** Use archival `#FAF6EE` / `#F5F0E6` paper surfaces with `#1C1C17` ink outlines and restrained Cobalt (`#1D4ED8`), Tomato (`#E63946`), and Butter (`#FACC15`) accents.
+2. **Hard-offset depth, never blur/glow:** Use solid `#1C1C17` offset shadows (`.paper-shadow`, `.paper-shadow-sm`) instead of soft drop shadows, glassmorphism, or neon gradients.
+3. **Canvas-first:** Keep the drawing `<canvas>` pure `#FFFFFF` (`--studio-canvas-paper`) and unobstructed in both Light and Dark themes.
+4. **Readable at a glance:** Use tabular monospace typography for room codes, timers, and scores so changing numbers never shift layout.
+5. **Consistent interaction:** Reuse the Concept B primitives (`StudioShell`, `PaperCard`, `StudioButton`, `StickerBadge`, `MascotAvatar`, `StudioModal`) rather than inventing one-off styles.
 
-## 2. Colour system
+## 2. Colour system (Concept B — Creative Studio)
 
-The following is the proposed starting palette. Treat it as a design direction, not a final immutable token set. Validate contrast and real screen combinations before implementation.
+### Light Theme (`:root`, `:root[data-theme='light']`)
 
-| Token | Starting value | Intended use |
-|---|---|---|
-| Arcade background | `#17152B` | Main dark application background |
-| Coral | `#FF5C7A` | Primary playful accent, important actions |
-| Arcade yellow | `#FFC857` | Timer emphasis, highlights, rewards |
-| Electric cyan | `#5CE1E6` | Secondary accent, player/status information |
-| Playful violet | `#A78BFA` | Supporting accent, selected states |
-| Warm paper | `#F7F3E8` | Light surfaces and drawing-related panels |
-| Ink | `#242238` | Text on light surfaces |
-| Muted text | `#A7A3B8` | Secondary text on dark surfaces |
-| Success | `#65D69A` | Successful/ready/connected states |
-| Warning | `#FFC857` | Warnings and time pressure |
-| Error | `#FF6B6B` | Errors, destructive actions and disconnect warnings |
+| Token | Value | Intended use |
+| --- | --- | --- |
+| Primary / Cobalt | `#1D4ED8` | Primary CTAs (`Play Now`, `Submit Drawing`), Host badge, room code emphasis |
+| Primary Container | `#DCE1FF` | Active player pill, feature chips (`on-primary-container`: `#001551`) |
+| Secondary / Tomato | `#E63946` | Opponent highlight, secondary urgency (`on-secondary`: `#111111`) |
+| Secondary Container | `#FFDAD8` | Timer pill, delete hover, badge chips (`on-secondary-container`: `#410007`) |
+| Tertiary / Butter | `#FACC15` | `Try Demo`, `Ready` badge, `Draw: <word>` prompt pill (`on-tertiary`: `#231B00`) |
+| Tertiary Container | `#FFF0CA` | Callout pills, hover highlights (`on-tertiary-container`: `#3C2F00`) |
+| Surface Page (Warm Paper) | `#FAF6EE` | Global sketchbook grid background |
+| Surface Low | `#F5F0E6` | Elevated card & rail surfaces |
+| Surface | `#ECE5D5` | Secondary containers, round pills, slider tracks |
+| Surface High | `#E2D9C5` | Higher-emphasis warm paper surface |
+| Ink / Outline | `#1C1C17` | Primary text and standard `2px` ink borders |
+| Muted Text | `#605E58` | Secondary/helper copy |
+| Outline Variant | `#C9C6BF` | Subtle internal dividers |
+| Canvas Paper | `#FFFFFF` | Active drawing `<canvas>` & high-focus arena cards |
+| Success | `#15803D` | Connected indicators, positive status |
+| Error | `#BA1A1A` | Validation errors, destructive actions |
+
+### Dark Theme (`:root[data-theme='dark']`)
+
+- Deep charcoal page `#141411`, layered dark surfaces (`#1D1C18`, `#26241F`, `#312E27`), warm archival text `#F5F0E6`, muted `#B7B2A6`, borders `#6B6557`, hard shadows `#090907`, and recognizable studio pigments (`#3B82F6` Cobalt, `#EF4444` Tomato, `#FACC15` Butter).
+- `--studio-canvas-paper` remains `#FFFFFF` so drawing colors stay accurate.
 
 ### Colour rules
 
-- Use semantic tokens such as `background`, `surface`, `text`, `primary`, `secondary`, `success`, `warning` and `danger` in components.
-- Do not scatter raw hex values through application components.
-- Keep text/background combinations accessible. Do not rely on colour alone to communicate a state.
-- Use the warm-paper surface for the drawing canvas unless usability testing demonstrates a better choice.
-- The drawing canvas should remain neutral; the surrounding interface can carry the stronger arcade palette.
-- Establish light and dark theme behaviour deliberately. The arcade direction may use a dark default shell, but essential content must remain readable in either supported theme.
-- Do not introduce extra accent colours without a clear semantic or visual reason.
+- Reference CSS custom properties (`--studio-*`) rather than scattering raw hex values in components.
+- Never rely on colour alone to communicate player state, ready status, or errors.
 
 ## 3. Typography
 
-Typography should feel bold and expressive for game moments, while remaining highly readable for instructions and controls.
+| Role | Font Family | Scale / Usage |
+| --- | --- | --- |
+| Display / Headline | `Boogaloo` | `display-lg` (`56px/60px`), `display-lg-mobile` (`32px/36px`), `headline-lg` (`34px/38px`), `headline-md` (`20px/28px`) |
+| Title / Body / Label | `Capriola` | `title-md` (`16px/22px`), `body-md` (`14px/20px`), `label-sm` (`12px/16px`) |
+| Timers, Codes & Scores | `Sometype Mono` | `mono-lg` (`28px/32px`, `700`), `mono-md` (`14px/20px`, `700`, `tabular-nums`) |
 
-### Type hierarchy
-
-- **Display:** landing-page hero, match result and major game moments. Bold, expressive, short lines.
-- **Heading:** page and panel titles. Strong weight and compact spacing.
-- **Body:** instructions, descriptions, chat and explanatory text. Prioritize readability.
-- **Label:** buttons, tool names, status labels and metadata. Clear and concise.
-- **Numeric/game:** timer, scores and round counters. Use tabular numerals where possible so changing values do not shift layout.
-
-Choose a small, consistent font system during implementation. Do not load many font families or weights. Use a distinctive display face only if it remains legible; pair it with a highly readable interface font.
+Loaded via Google Fonts (`display=swap`) with system font fallbacks. Respect `:root[data-text-size='small' | 'default' | 'large']` (`14px` / `16px` / `18px`).
 
 ## 4. Shape, spacing and depth
 
-- Prefer rounded, friendly geometry for cards, buttons and panels.
-- Use a consistent radius scale rather than arbitrary rounding.
-- Use spacing tokens and a consistent layout grid.
-- Use strong borders, subtle shadows or layered surfaces to create arcade-like depth.
-- Avoid excessive glassmorphism, blur, gradients and glowing effects.
-- Use decorative outlines, sticker-like shapes and hand-drawn details sparingly.
-- Reserve the strongest visual emphasis for the primary action and important game information.
-
-Suggested starting shape language:
-- Small controls: compact rounded corners.
-- Buttons and inputs: medium rounded corners.
-- Cards and panels: larger rounded corners.
-- Dialogs and overlays: large rounded corners, clear separation from the background.
-
-Final numeric spacing, radius and shadow tokens should be set in the design implementation after the first screen prototypes.
+- **Radii:** `sm: 6px`, `default: 10px`, `md: 12px`, `lg: 16px`, `xl: 24px`, `full: 9999px` (reserved for hero CTAs, badges, and circular mascot avatars — avoid making every control a pill).
+- **Spacing:** `4px` (`xs`), `8px` (`sm`), `16px` (`md`), `24px` (`lg`), `32px` (`xl`), `48px` (`section`).
+- **Borders & Depth:** `2px solid var(--studio-outline)` (`4px` on lobby mascot avatars), `.paper-shadow` (`4px 4px 0px`), `.paper-shadow-lg` (`5px 5px 0px`), `.paper-shadow-sm` (`2px 2px 0px`), and `.sketch-grid` (`24px × 24px` subtle cobalt grid).
+- **Anti-slop rule:** No gradients, no neon glows, no glassmorphism, no decorative floating blobs.
 
 ## 5. Components and interaction states
 
@@ -235,12 +219,13 @@ Support desktop, tablet and mobile layouts.
 - If a design decision is not specified here, propose a small, consistent solution and document any consequential decision.
 - Before calling a screen complete, check desktop, tablet and mobile layouts, interaction states, keyboard focus and contrast.
 
-## 11. Open design decisions
+## 11. Concept B — Creative Studio Mascots & Primitives (D2)
 
-These should be resolved through prototypes and testing rather than guessed:
-- Final display and interface font families
-- Final numeric spacing, radius and shadow tokens
-- Whether the default application theme is dark-only or supports both dark and light
-- Final player colour assignments and how they remain distinguishable for colour-blind users
-- Exact mobile toolbar layout
-- Final animation timings and sound feedback
+Implemented on `redesign/stitch-concept-b` in `client/src/index.css`, `client/index.html`, `client/src/features/guest/mascotAssets.ts`, and `client/src/components/ui/`:
+
+- **Light Theme (`:root`, `:root[data-theme='light']`):** Warm Paper `#FAF6EE`, Surface Low `#F5F0E6`, Surface `#ECE5D5`, Surface High `#E2D9C5`, Ink/Outline `#1C1C17`, Muted `#605E58`, Outline Variant `#C9C6BF`, Cobalt Primary `#1D4ED8`, Tomato Secondary `#E63946`, Butter Tertiary `#FACC15`, Canvas Paper `#FFFFFF`, Success `#15803D`, Error `#BA1A1A`.
+- **Dark Theme (`:root[data-theme='dark']`):** Deep Studio Charcoal `#141411` page, `#1D1C18` / `#26241F` / `#312E27` layered surfaces, warm archival text `#F5F0E6`, `#6B6557` outlines, `#090907` hard shadows, Cobalt `#3B82F6`, Tomato `#EF4444`, Butter `#FACC15`, preserving `#FFFFFF` `--studio-canvas-paper` for drawing accuracy.
+- **Typography:** `Boogaloo` (display/headlines), `Capriola` (body/titles/labels), `Sometype Mono` (timers/room codes/scores) loaded via Google Fonts (`display=swap`) with system fallbacks.
+- **Sketchbook Primitives:** `.sketch-grid` (`24px 24px` subtle cobalt lines), `.paper-shadow` (`4px 4px 0px`), `.paper-shadow-lg` (`5px 5px 0px`), `.paper-shadow-sm` (`2px 2px 0px`).
+- **Reusable React Primitives:** `StudioShell`, `PaperCard`, `StudioButton`, `StickerBadge`, `MascotAvatar`, and `StudioModal` under `client/src/components/ui/`.
+- **Mascot Mapping:** The 8 original PNGs in `assests/stitch_draw_battle_visual_identity/concept_b_creative_studio_moodboard_mascots/images/` map 1-to-1 to the existing `Avatar` IDs (`pencil` Specs Cat, `palette` Bandit Pal, `brush` Beret Fox, `marker` Inky Octo, `spark` Turbo Frog, `crayon` Crayon Bear, `easel` Fold Crow, `eraser` Rub Pup).

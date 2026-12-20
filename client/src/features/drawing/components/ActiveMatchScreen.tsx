@@ -31,6 +31,7 @@ import {
 import { useRoundResult } from '../hooks/useRoundResult';
 import { useRoundReveal } from '../hooks/useRoundReveal';
 import type { DrawingSyncSocket } from '../sync/DrawingSyncController';
+import { MascotAvatar, StudioButton } from '../../../components/ui';
 import { DrawingWorkspace } from './DrawingWorkspace';
 import { MatchChatPanel } from './MatchChatPanel';
 import { MatchCompletionCard } from './MatchCompletionCard';
@@ -426,47 +427,118 @@ export function ActiveMatchScreen({
   const remainingRoundSeconds = activeRound
     ? formatRemainingSeconds(activeRound.endsAt, nowMs)
     : 0;
+  const selfPlayer =
+    room.players.find((player) => player.guestId === guest.guestId) ?? null;
+  const opponentPlayer =
+    room.players.find((player) => player.guestId !== guest.guestId) ?? null;
+  const selfStatusLabel = isLocked ? 'Submitted' : 'Drawing';
+  const opponentStatusLabel =
+    opponentPlayer?.connectionStatus === 'disconnected' ? 'Offline' : 'Drawing';
+
+  const isDrawingPhase =
+    !isMatchCompleted &&
+    !activeBetweenRoundCountdown &&
+    !isEvaluatingOrResult &&
+    (effectiveStatus === 'ROUND_ACTIVE' ||
+      effectiveStatus === 'SUDDEN_DEATH') &&
+    activeRound !== null;
+
+  const isRevealPhase =
+    !isMatchCompleted &&
+    !activeBetweenRoundCountdown &&
+    isEvaluatingOrResult &&
+    reveal.status !== 'idle';
+
+  const matchChatElement = (embedded: boolean, popover = false) => (
+    <MatchChatPanel
+      roomId={room.id}
+      roomStatus={effectiveStatus}
+      currentGuestId={guest.guestId}
+      players={room.players}
+      chatMessages={chatMessages}
+      presetMessages={presetMessages}
+      isLoadingChat={isLoadingChat}
+      isConnected={connectionState === 'connected'}
+      onSendPreset={handleSendPresetMessage}
+      embedded={embedded}
+      popover={popover}
+    />
+  );
 
   return (
-    <div className="flex flex-col gap-4" data-testid="active-match-screen">
-      <header className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-[var(--db-border-strong,#242238)] bg-[var(--db-paper,#FFFDF7)] px-4 py-3">
-        <div className="flex flex-col">
-          <span className="text-xs font-bold uppercase tracking-wider text-[var(--db-ink-muted,#6B7280)]">
+    <div className="studio-active-match" data-testid="active-match-screen">
+      <header className="studio-match-header">
+        <div className="studio-match-header__left">
+          <span className="studio-match-round-pill">
             {activeRound
               ? activeRound.isSuddenDeath
                 ? `Sudden Death · Round ${activeRound.roundNumber}`
                 : `Round ${activeRound.roundNumber} of ${activeRound.totalRegularRounds}`
               : effectiveStatus}
           </span>
-          <h1
-            className="text-xl font-extrabold text-[var(--db-ink,#242238)]"
-            data-testid="active-round-word"
-          >
-            {activeRound && !isBetweenRoundCountdown
-              ? `Draw: ${activeRound.targetWord}`
-              : 'Draw Battle'}
-          </h1>
+
+          <span className="studio-match-player-pill studio-match-player-pill--self">
+            <MascotAvatar
+              avatar={selfPlayer?.avatar ?? guest.avatar}
+              size="sm"
+              ring="primary"
+              alt=""
+            />
+            <span>You • {selfStatusLabel}</span>
+          </span>
+
+          {opponentPlayer ? (
+            <span className="studio-match-player-pill">
+              <MascotAvatar avatar={opponentPlayer.avatar} size="sm" alt="" />
+              <span>
+                {opponentPlayer.username} • {opponentStatusLabel}
+              </span>
+            </span>
+          ) : null}
         </div>
 
-        <div className="flex items-center gap-3">
+        <h1 className="studio-match-prompt" data-testid="active-round-word">
+          {activeRound && !isBetweenRoundCountdown
+            ? `Draw: ${activeRound.targetWord}`
+            : 'Draw Battle'}
+        </h1>
+
+        <div className="studio-match-header__right">
           {activeRound &&
           !isEvaluatingOrResult &&
           !isMatchCompleted &&
           !isBetweenRoundCountdown ? (
             <span
-              className="rounded-full border-2 border-[var(--db-border-strong,#242238)] bg-[var(--db-surface,#FFFFFF)] px-3 py-1 text-sm font-extrabold text-[var(--db-ink,#242238)]"
+              className="studio-match-timer"
               data-testid="round-timer-display"
             >
-              {remainingRoundSeconds}s
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.4"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <circle cx="12" cy="13" r="8" />
+                <path d="M12 9v4l2 2" />
+                <path d="M5 3 2 6" />
+                <path d="m22 6-3-3" />
+                <path d="M12 2v3" />
+              </svg>
+              <span>{remainingRoundSeconds}s</span>
             </span>
           ) : null}
 
           {!isEvaluatingOrResult &&
           !isMatchCompleted &&
           !isBetweenRoundCountdown ? (
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
+            <StudioButton
+              variant="primary"
+              size="md"
               disabled={
                 isLocked ||
                 isSubmitting ||
@@ -481,13 +553,13 @@ export function ActiveMatchScreen({
                 : isSubmitting
                   ? 'Submitting…'
                   : 'Submit Drawing'}
-            </button>
+            </StudioButton>
           ) : null}
 
           {!isMatchCompleted ? (
-            <button
-              type="button"
-              className="btn btn-tertiary btn-sm"
+            <StudioButton
+              variant="neutral"
+              size="sm"
               disabled={isLeavingRoom}
               data-testid="leave-game-btn"
               onClick={() => {
@@ -496,7 +568,7 @@ export function ActiveMatchScreen({
               }}
             >
               Leave Game
-            </button>
+            </StudioButton>
           ) : null}
         </div>
       </header>
@@ -601,15 +673,6 @@ export function ActiveMatchScreen({
               error={matchReactions.error}
               onSendReaction={matchReactions.sendReaction}
             />
-            {reveal.status !== 'idle' ? (
-              <RoundRevealPanel
-                state={reveal}
-                players={room.players}
-                currentGuestId={guest.guestId}
-                roundResult={roundResult.result}
-                evaluationStatus={evaluationStatus.status}
-              />
-            ) : null}
           </div>
         ) : (
           <p className="shell-status" data-testid="match-result-loading">
@@ -624,10 +687,11 @@ export function ActiveMatchScreen({
           totalRegularRounds={room.settings.rounds}
           nowMs={nowMs}
           players={room.players}
+          currentGuestId={guest.guestId}
         />
       ) : isEvaluatingOrResult ? (
         reveal.status !== 'idle' ? (
-          <div className="flex flex-col gap-4">
+          <div className="studio-reveal-view">
             <RoundRevealPanel
               state={reveal}
               players={room.players}
@@ -638,15 +702,18 @@ export function ActiveMatchScreen({
               isRetryingSubmissionId={retryingSubmissionId}
               retryError={retryError}
             />
-            <MatchReactionBar
-              players={room.players}
-              currentGuestId={guest.guestId}
-              reactions={matchReactions.reactions}
-              isConnected={connectionState === 'connected'}
-              isSending={matchReactions.isSending}
-              error={matchReactions.error}
-              onSendReaction={matchReactions.sendReaction}
-            />
+            <div className="studio-reveal-footer-bar">
+              <MatchReactionBar
+                players={room.players}
+                currentGuestId={guest.guestId}
+                reactions={matchReactions.reactions}
+                isConnected={connectionState === 'connected'}
+                isSending={matchReactions.isSending}
+                error={matchReactions.error}
+                onSendReaction={matchReactions.sendReaction}
+              />
+              {matchChatElement(false, true)}
+            </div>
           </div>
         ) : (
           <p className="shell-status" data-testid="reveal-pending-status">
@@ -655,11 +722,12 @@ export function ActiveMatchScreen({
               : 'Securing drawings and preparing reveal…'}
           </p>
         )
-      ) : (effectiveStatus === 'ROUND_ACTIVE' ||
-          effectiveStatus === 'SUDDEN_DEATH') &&
-        activeRound !== null ? (
+      ) : isDrawingPhase ? (
         <div data-testid="match-drawing-workspace">
-          <DrawingWorkspace onEngineReady={setEngine} />
+          <DrawingWorkspace
+            onEngineReady={setEngine}
+            rightRailFooter={matchChatElement(true)}
+          />
         </div>
       ) : (
         <div className="flex flex-col items-start gap-2">
@@ -691,17 +759,7 @@ export function ActiveMatchScreen({
         </div>
       )}
 
-      <MatchChatPanel
-        roomId={room.id}
-        roomStatus={effectiveStatus}
-        currentGuestId={guest.guestId}
-        players={room.players}
-        chatMessages={chatMessages}
-        presetMessages={presetMessages}
-        isLoadingChat={isLoadingChat}
-        isConnected={connectionState === 'connected'}
-        onSendPreset={handleSendPresetMessage}
-      />
+      {!isDrawingPhase && !isRevealPhase ? matchChatElement(false) : null}
     </div>
   );
 }

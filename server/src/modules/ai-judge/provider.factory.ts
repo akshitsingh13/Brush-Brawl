@@ -1,6 +1,8 @@
 import type { EnvConfig } from '../../config/env.js';
 import { AppError } from '../../middleware/errorHandler.js';
 import type { SubmissionArtifactStore } from '../match/submissionArtifact.store.js';
+import { FallbackDrawingJudgeProvider } from './fallback.provider.js';
+import { GeminiDrawingJudgeProvider } from './gemini.provider.js';
 import type { DrawingJudge } from './judge.contract.js';
 import { NvidiaDrawingJudgeProvider } from './nvidia.provider.js';
 
@@ -14,11 +16,20 @@ export interface CreateConfiguredDrawingJudgeDeps {
 /**
  * Selects and instantiates the configured backend `DrawingJudge` adapter
  * without exposing provider selection or credentials to game-engine modules.
+ *
+ * When `AI_PROVIDER` is `nvidia` and `GEMINI_API_KEY` is configured, wraps
+ * NVIDIA (primary) with Gemini (fallback) behind the same `DrawingJudge`
+ * boundary.
  */
 export function createConfiguredDrawingJudge(
   env: Pick<
     EnvConfig,
-    'AI_PROVIDER' | 'AI_MODEL' | 'NVIDIA_API_KEY' | 'NVIDIA_BASE_URL'
+    | 'AI_PROVIDER'
+    | 'AI_MODEL'
+    | 'NVIDIA_API_KEY'
+    | 'NVIDIA_BASE_URL'
+    | 'GEMINI_API_KEY'
+    | 'GEMINI_MODEL'
   >,
   deps: CreateConfiguredDrawingJudgeDeps = {},
 ): DrawingJudge | undefined {
@@ -35,7 +46,7 @@ export function createConfiguredDrawingJudge(
       );
     }
 
-    return new NvidiaDrawingJudgeProvider({
+    const primary = new NvidiaDrawingJudgeProvider({
       apiKey: env.NVIDIA_API_KEY,
       modelId: env.AI_MODEL,
       baseUrl: env.NVIDIA_BASE_URL,
@@ -44,6 +55,26 @@ export function createConfiguredDrawingJudge(
       artifactStore: deps.artifactStore,
       fetchImpl: deps.fetchImpl,
     });
+
+    if (env.GEMINI_API_KEY) {
+      const fallback = new GeminiDrawingJudgeProvider({
+        apiKey: env.GEMINI_API_KEY,
+        modelId: env.GEMINI_MODEL,
+        rubricVersion: deps.rubricVersion,
+        timeoutMs: deps.timeoutMs,
+        artifactStore: deps.artifactStore,
+        fetchImpl: deps.fetchImpl,
+      });
+
+      return new FallbackDrawingJudgeProvider({
+        primary,
+        fallback,
+        primaryProviderName: 'nvidia',
+        fallbackProviderName: 'gemini',
+      });
+    }
+
+    return primary;
   }
 
   throw new AppError(

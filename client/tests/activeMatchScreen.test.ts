@@ -562,6 +562,39 @@ describe('ActiveMatchScreen rendering for host and guest', () => {
     expect(resultsHtml).toContain('Great match!');
     expect(resultsHtml).toContain('Report');
     expect(resultsHtml).not.toContain('data-testid="preset-chat-mode"');
+
+    const embeddedManyMessages = Array.from({ length: 12 }, (_, idx) => ({
+      id: `pm_many_${idx}`,
+      roomId: 'room_1',
+      senderGuestId:
+        idx % 2 === 0 ? HOST_GUEST.guestId : OPPONENT_GUEST.guestId,
+      senderUsername:
+        idx % 2 === 0 ? HOST_GUEST.username : OPPONENT_GUEST.username,
+      presetId: 'good_luck' as const,
+      text: `Message ${idx + 1}`,
+      sentAt: `2026-12-06T12:00:${String(idx).padStart(2, '0')}.000Z`,
+    }));
+
+    const embeddedHtml = renderToStaticMarkup(
+      createElement(MatchChatPanel, {
+        roomId: 'room_1',
+        roomStatus: 'ROUND_ACTIVE',
+        currentGuestId: HOST_GUEST.guestId,
+        players,
+        chatMessages: [],
+        presetMessages: embeddedManyMessages,
+        isLoadingChat: false,
+        isConnected: true,
+        defaultExpanded: true,
+        embedded: true,
+      }),
+    );
+    expect(embeddedHtml).toContain('studio-quick-chat--embedded');
+    expect(embeddedHtml).toContain('studio-quick-chat__feed');
+    expect(embeddedHtml).toContain('Message 1');
+    expect(embeddedHtml).toContain('Message 12');
+    expect(embeddedHtml).toContain('You:');
+    expect(embeddedHtml).toContain(`${OPPONENT_GUEST.username}:`);
   });
 
   it('renders MatchCompletionCard Return to Lobby button and 5-minute return-window banners', () => {

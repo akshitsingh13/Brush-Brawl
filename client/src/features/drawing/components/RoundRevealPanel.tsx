@@ -1,4 +1,5 @@
 import type {
+  Avatar,
   PlayerRoundScore,
   PlayerState,
   PublicSubmissionEvaluationState,
@@ -7,6 +8,7 @@ import type {
   RoundResultPayload,
 } from '@draw-battle/shared';
 import { useEffect, useRef, useState } from 'react';
+import { MascotAvatar } from '../../../components/ui';
 import { getErrorMessage } from '../../../utils/errors';
 import { CanvasSurface } from '../canvas/CanvasSurface';
 import {
@@ -19,9 +21,14 @@ import {
 import { downloadBlobAsFile } from '../canvas/export';
 import { replayDrawingOperations } from '../canvas/replay';
 import type { RoundRevealState } from '../hooks/useRoundReveal';
+import {
+  ART_MASTER_IMAGE_ALT,
+  ART_MASTER_IMAGE_SRC,
+} from '../roundRevealAssets';
 
 interface RevealedCanvasCardProps {
   readonly playerName: string;
+  readonly playerAvatar?: Avatar;
   readonly isSelf: boolean;
   readonly isBlank: boolean;
   readonly artifact: RevealedDrawingArtifactResponse | undefined;
@@ -37,6 +44,7 @@ interface RevealedCanvasCardProps {
 
 function RevealedCanvasCard({
   playerName,
+  playerAvatar,
   isSelf,
   isBlank,
   artifact,
@@ -164,21 +172,37 @@ function RevealedCanvasCard({
 
   return (
     <article
-      className={`flex flex-col gap-3 rounded-2xl border-2 bg-[var(--db-surface,#FFFFFF)] p-4 shadow-[0_4px_0_var(--db-border-strong,#242238)] ${
-        isSelf
-          ? 'border-[var(--db-accent,#4F46E5)]'
-          : 'border-[var(--db-border-strong,#242238)]'
-      }`}
+      className={`studio-reveal-card ${isSelf ? 'studio-reveal-card--self' : ''}`}
       data-testid={isSelf ? 'reveal-card-self' : 'reveal-card-opponent'}
     >
-      <header className="flex items-center justify-between gap-2">
-        <span className="truncate font-bold text-[var(--db-ink,#242238)]">
-          {playerName}
-        </span>
-        <div className="flex items-center gap-1.5">
+      <header className="studio-reveal-card__head">
+        <div className="studio-reveal-card__player">
+          {playerAvatar ? (
+            <MascotAvatar
+              avatar={playerAvatar}
+              size="sm"
+              ring={isSelf ? 'primary' : undefined}
+              alt=""
+            />
+          ) : null}
+          <div className="studio-reveal-card__identity">
+            <span className="studio-reveal-card__name">{playerName}</span>
+            <span
+              className={`studio-reveal-role-pill ${
+                isSelf
+                  ? 'studio-reveal-role-pill--self'
+                  : 'studio-reveal-role-pill--opponent'
+              }`}
+            >
+              {isSelf ? 'You' : 'Opponent'}
+            </span>
+          </div>
+        </div>
+
+        <div className="studio-reveal-card__badges">
           {isRoundLeader ? (
             <span
-              className="rounded-full bg-[#DCFCE7] px-2.5 py-0.5 text-xs font-semibold text-[#166534]"
+              className="studio-reveal-badge studio-reveal-badge--leader"
               data-testid="round-leader-badge"
             >
               Round Leader
@@ -186,24 +210,22 @@ function RevealedCanvasCard({
           ) : null}
           {isRoundTie ? (
             <span
-              className="rounded-full bg-[#FEF3C7] px-2.5 py-0.5 text-xs font-semibold text-[#92400E]"
+              className="studio-reveal-badge studio-reveal-badge--tie"
               data-testid="round-tie-badge"
             >
               Round Tie
             </span>
           ) : null}
-          {isSelf ? (
-            <span className="rounded-full bg-[var(--db-accent-soft,#EEF2FF)] px-2.5 py-0.5 text-xs font-semibold text-[var(--db-accent,#4F46E5)]">
-              You
-            </span>
-          ) : null}
+          <span className="studio-reveal-badge studio-reveal-badge--submitted">
+            Submitted
+          </span>
         </div>
       </header>
 
-      <div className="relative aspect-[4/3] w-full overflow-hidden rounded-xl border border-[var(--db-border,#E5E7EB)] bg-[#FFFFFF]">
+      <div className="studio-reveal-canvas-frame">
         {isBlank ? (
           <div
-            className="flex h-full w-full items-center justify-center text-sm font-medium text-[var(--db-ink-muted,#6B7280)]"
+            className="studio-reveal-blank"
             data-testid="reveal-blank-drawing"
           >
             Blank canvas
@@ -219,13 +241,13 @@ function RevealedCanvasCard({
 
       {score ? (
         <div
-          className="flex items-center justify-between rounded-xl bg-[var(--db-paper,#FFFDF7)] px-3 py-2 text-sm"
+          className="studio-reveal-score-strip"
           data-testid="round-score-summary"
         >
-          <span className="font-bold text-[var(--db-ink,#242238)]">
+          <span className="studio-reveal-score-strip__round">
             Round: {score.roundScore} / 100
           </span>
-          <span className="font-semibold text-[var(--db-ink-muted,#6B7280)]">
+          <span className="studio-reveal-score-strip__total">
             Total: {score.cumulativeScore}
           </span>
         </div>
@@ -233,57 +255,53 @@ function RevealedCanvasCard({
 
       {!isDemoMode && isRevealReady ? (
         <div
-          className="flex flex-col gap-2 border-t border-[var(--db-border,#E5E7EB)] pt-2.5"
+          className="studio-reveal-actions"
           data-testid="drawing-export-actions"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              disabled={!canExport || busyAction !== null}
-              data-testid="download-drawing-btn"
-              onClick={() => void handleDownload()}
+          <div className="studio-reveal-actions__row">
+            <div
+              role="group"
+              aria-label="Share image style"
+              className="studio-reveal-segmented"
             >
-              {busyAction === 'download' ? 'Exporting…' : 'Download PNG'}
-            </button>
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              <div
-                role="group"
-                aria-label="Share image style"
-                className="inline-flex rounded-lg border border-[var(--db-border-strong,#242238)] bg-[var(--db-paper,#FFFDF7)] p-0.5 text-xs"
+              <button
+                type="button"
+                aria-pressed={shareVariant === 'branded'}
+                className={`studio-reveal-segmented__btn ${
+                  shareVariant === 'branded' ? 'is-active' : ''
+                }`}
+                data-testid="share-variant-branded-btn"
+                onClick={() => setShareVariant('branded')}
               >
-                <button
-                  type="button"
-                  aria-pressed={shareVariant === 'branded'}
-                  className={`rounded-md px-2 py-1 font-semibold ${
-                    shareVariant === 'branded'
-                      ? 'bg-[var(--db-accent,#4F46E5)] text-white'
-                      : 'text-[var(--db-ink,#242238)]'
-                  }`}
-                  data-testid="share-variant-branded-btn"
-                  onClick={() => setShareVariant('branded')}
-                >
-                  Branded
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={shareVariant === 'clean'}
-                  className={`rounded-md px-2 py-1 font-semibold ${
-                    shareVariant === 'clean'
-                      ? 'bg-[var(--db-accent,#4F46E5)] text-white'
-                      : 'text-[var(--db-ink,#242238)]'
-                  }`}
-                  data-testid="share-variant-clean-btn"
-                  onClick={() => setShareVariant('clean')}
-                >
-                  Clean
-                </button>
-              </div>
+                Branded
+              </button>
+              <button
+                type="button"
+                aria-pressed={shareVariant === 'clean'}
+                className={`studio-reveal-segmented__btn ${
+                  shareVariant === 'clean' ? 'is-active' : ''
+                }`}
+                data-testid="share-variant-clean-btn"
+                onClick={() => setShareVariant('clean')}
+              >
+                Clean
+              </button>
+            </div>
+
+            <div className="studio-reveal-actions__btns">
+              <button
+                type="button"
+                className="studio-reveal-action-btn"
+                disabled={!canExport || busyAction !== null}
+                data-testid="download-drawing-btn"
+                onClick={() => void handleDownload()}
+              >
+                {busyAction === 'download' ? 'Exporting…' : 'Download PNG'}
+              </button>
 
               <button
                 type="button"
-                className="btn btn-primary btn-sm"
+                className="studio-reveal-action-btn studio-reveal-action-btn--primary"
                 disabled={!canExport || busyAction !== null}
                 data-testid="share-drawing-btn"
                 onClick={() => void handleShare()}
@@ -293,7 +311,7 @@ function RevealedCanvasCard({
 
               <button
                 type="button"
-                className="btn btn-secondary btn-sm"
+                className="studio-reveal-action-btn"
                 disabled={busyAction !== null}
                 data-testid="copy-share-link-btn"
                 onClick={() => void handleCopyLink()}
@@ -305,7 +323,7 @@ function RevealedCanvasCard({
 
           {actionNotice ? (
             <p
-              className="text-xs font-semibold text-[#166534]"
+              className="studio-reveal-feedback studio-reveal-feedback--ok"
               role="status"
               data-testid="drawing-action-notice"
             >
@@ -315,7 +333,7 @@ function RevealedCanvasCard({
 
           {actionError ? (
             <p
-              className="text-xs font-semibold text-[#991B1B]"
+              className="studio-reveal-feedback studio-reveal-feedback--err"
               role="alert"
               data-testid="drawing-action-error"
             >
@@ -381,8 +399,9 @@ function getSelfEvaluationEntry(
 }
 
 /**
- * Simultaneous read-only reveal view for both players' secured drawings,
- * optionally displaying authoritative round and cumulative scores once evaluated.
+ * Simultaneous read-only reveal view styled after Concept B — Creative Studio,
+ * displaying both canonical drawings, export/share actions, and The Art Master's
+ * Verdict bound strictly to real runtime round and evaluation state.
  */
 export function RoundRevealPanel({
   state,
@@ -400,9 +419,7 @@ export function RoundRevealPanel({
     return null;
   }
 
-  const playerNameById = new Map(
-    players.map((player) => [player.guestId, player.username]),
-  );
+  const playerById = new Map(players.map((player) => [player.guestId, player]));
   const isRetrying = Boolean(isRetryingSubmissionId);
   const selfEvaluation = getSelfEvaluationEntry(
     evaluationStatus,
@@ -430,38 +447,148 @@ export function RoundRevealPanel({
     if (leader.guestId === currentGuestId) {
       return 'You won this round';
     }
-    return `${playerNameById.get(leader.guestId) ?? 'Opponent'} won this round`;
+    const leaderName = playerById.get(leader.guestId)?.username ?? 'Opponent';
+    return `${leaderName} won this round`;
   })();
+
+  const orderedDrawings = [...reveal.drawings].sort((a, b) => {
+    if (a.guestId === currentGuestId) return -1;
+    if (b.guestId === currentGuestId) return 1;
+    return 0;
+  });
+
+  const firstDrawing = orderedDrawings[0];
+  const secondDrawing = orderedDrawings[1];
+
+  const renderCanvasCard = (entry: (typeof reveal.drawings)[number]) => {
+    const player = playerById.get(entry.guestId);
+    const playerName = player?.username ?? entry.guestId;
+    const score = roundResult?.results.find((r) => r.guestId === entry.guestId);
+    const otherScore = roundResult?.results.find(
+      (r) => r.guestId !== entry.guestId,
+    );
+    const isRoundLeader =
+      score !== undefined &&
+      otherScore !== undefined &&
+      score.roundScore > otherScore.roundScore;
+    const isRoundTie =
+      score !== undefined &&
+      otherScore !== undefined &&
+      score.roundScore === otherScore.roundScore;
+
+    return (
+      <RevealedCanvasCard
+        key={entry.submissionId}
+        playerName={playerName}
+        playerAvatar={player?.avatar}
+        isSelf={entry.guestId === currentGuestId}
+        isBlank={entry.isBlank}
+        artifact={artifactsBySubmissionId[entry.submissionId]}
+        roundNumber={reveal.roundNumber}
+        isSuddenDeath={reveal.isSuddenDeath}
+        targetWord={reveal.targetWord}
+        isRevealReady={status === 'ready'}
+        isDemoMode={isDemoMode}
+        score={score}
+        isRoundLeader={isRoundLeader}
+        isRoundTie={isRoundTie}
+      />
+    );
+  };
+
+  const renderPlayerVerdictCard = (guestId: string, isSelf: boolean) => {
+    const player = playerById.get(guestId);
+    const playerName = player?.username ?? guestId;
+    const score = roundResult?.results.find((r) => r.guestId === guestId);
+    const otherScore = roundResult?.results.find((r) => r.guestId !== guestId);
+    if (!score) {
+      return null;
+    }
+    const isWinner =
+      otherScore !== undefined && score.roundScore > otherScore.roundScore;
+    const isTie =
+      otherScore !== undefined && score.roundScore === otherScore.roundScore;
+
+    return (
+      <div
+        key={guestId}
+        className={`studio-verdict-player ${
+          isSelf
+            ? 'studio-verdict-player--self'
+            : 'studio-verdict-player--opponent'
+        }`}
+      >
+        <div className="studio-verdict-player__head">
+          <div className="studio-verdict-player__identity">
+            {player?.avatar ? (
+              <MascotAvatar avatar={player.avatar} size="sm" alt="" />
+            ) : null}
+            <div>
+              <span className="studio-verdict-player__name">{playerName}</span>
+              <div
+                style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
+              >
+                <span
+                  className={`studio-verdict-player__tag ${
+                    isWinner ? 'is-winner' : isTie ? 'is-tie' : 'is-runner'
+                  }`}
+                >
+                  {isWinner ? 'Winner' : isTie ? 'Tied' : '2nd Place'}
+                </span>
+                <span className="studio-verdict-player__cumulative">
+                  Total: {score.cumulativeScore}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="studio-verdict-player__score">
+          <span className="studio-verdict-player__num">{score.roundScore}</span>
+          <span className="studio-verdict-player__max">/ 100</span>
+        </div>
+      </div>
+    );
+  };
 
   return (
     <section
       aria-live="polite"
-      className="flex flex-col gap-4 rounded-3xl border-2 border-[var(--db-border-strong,#242238)] bg-[var(--db-paper,#FFFDF7)] p-5"
+      className="studio-reveal-shell"
       data-testid="round-reveal-panel"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <p className="text-xs font-bold uppercase tracking-wider text-[var(--db-ink-muted,#6B7280)]">
+      {/* Top Reveal Banner */}
+      <div className="studio-reveal-topbar">
+        <div className="studio-reveal-topbar__meta">
+          <span className="studio-reveal-round-pill">
             {reveal.isSuddenDeath
               ? `Sudden Death · Round ${reveal.roundNumber}`
               : `Round ${reveal.roundNumber}`}{' '}
             · Reveal
-          </p>
-          <h2 className="text-xl font-extrabold text-[var(--db-ink,#242238)]">
-            Word: {reveal.targetWord}
+          </span>
+          <h2 className="studio-reveal-word-pill">
+            <span className="studio-reveal-word-pill__label">Word:</span>{' '}
+            <span>{reveal.targetWord}</span>
           </h2>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+
+        <div className="studio-reveal-topbar__badges">
           {roundOutcomeText ? (
             <span
-              className="rounded-full border border-[var(--db-border-strong,#242238)] bg-[var(--db-accent-soft,#EEF2FF)] px-3 py-1 text-xs font-bold text-[var(--db-accent,#4F46E5)]"
+              className="studio-reveal-outcome-pill"
               data-testid="round-result-summary"
             >
               {roundOutcomeText}
             </span>
           ) : null}
           <span
-            className="rounded-full border border-[var(--db-border-strong,#242238)] bg-[var(--db-surface,#FFFFFF)] px-3 py-1 text-xs font-semibold text-[var(--db-ink,#242238)]"
+            className={`studio-reveal-status-pill ${
+              roundResult
+                ? 'is-complete'
+                : hasFailureState
+                  ? 'is-paused'
+                  : 'is-judging'
+            }`}
             data-testid="reveal-status-badge"
           >
             {getHeaderBadgeText(roundResult, evaluationStatus, isRetrying)}
@@ -469,75 +596,18 @@ export function RoundRevealPanel({
         </div>
       </div>
 
-      {!roundResult && hasFailureState && evaluationStatus ? (
-        <div
-          role="status"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-[#D97706] bg-[#FFFBEB] px-4 py-3 text-sm text-[#92400E]"
-          data-testid="evaluation-failure-banner"
-        >
-          <div className="flex flex-col gap-1">
-            <span className="font-bold">
-              {evaluationStatus.providerMessage ??
-                selfEvaluation?.message ??
-                'AI judging is temporarily unavailable. Both drawings are safely preserved.'}
-            </span>
-            {evaluationStatus.providerRetryAfterAt ? (
-              <span className="text-xs font-medium">
-                Retry available after{' '}
-                {new Date(
-                  evaluationStatus.providerRetryAfterAt,
-                ).toLocaleTimeString([], {
-                  hour: '2-digit',
-                  minute: '2-digit',
-                  second: '2-digit',
-                })}
-                .
-              </span>
-            ) : !evaluationStatus.providerAvailable ? (
-              <span className="text-xs font-medium">
-                Provider availability is being checked.
-              </span>
-            ) : selfEvaluation?.retryExhausted ? (
-              <span className="text-xs font-medium">
-                Manual retry limit reached for this round.
-              </span>
-            ) : null}
-          </div>
-
-          {selfEvaluation?.status === 'FAILED' &&
-          selfEvaluation.manualRetryAvailable &&
-          onRetrySubmission ? (
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              disabled={isRetrying || !evaluationStatus.providerAvailable}
-              data-testid="retry-evaluation-btn"
-              onClick={() =>
-                void onRetrySubmission(selfEvaluation.submissionId)
-              }
-            >
-              {isRetrying ? 'Retrying…' : 'Retry Judging'}
-            </button>
-          ) : null}
-        </div>
-      ) : null}
-
-      {retryError ? (
-        <p className="form-alert" role="alert" data-testid="retry-error-alert">
-          {retryError}
-        </p>
-      ) : null}
-
+      {/* Main Drawing Comparison Area */}
       {status === 'loading' ? (
-        <div
-          className="grid grid-cols-1 gap-4 md:grid-cols-2"
-          data-testid="reveal-loading"
-        >
-          {reveal.drawings.map((entry) => (
-            <div
-              key={entry.submissionId}
-              className="aspect-[4/3] animate-pulse rounded-2xl border-2 border-[var(--db-border,#E5E7EB)] bg-[var(--db-surface-muted,#F3F4F6)]"
-            />
+        <div className="studio-reveal-grid" data-testid="reveal-loading">
+          {orderedDrawings.map((entry, idx) => (
+            <div key={entry.submissionId} className="contents">
+              {idx === 1 ? (
+                <div className="studio-reveal-vs" aria-hidden="true">
+                  VS
+                </div>
+              ) : null}
+              <div className="studio-reveal-skeleton" />
+            </div>
           ))}
         </div>
       ) : null}
@@ -545,7 +615,7 @@ export function RoundRevealPanel({
       {status === 'error' ? (
         <div
           role="alert"
-          className="rounded-2xl border-2 border-[#DC2626] bg-[#FEF2F2] p-4 text-sm font-medium text-[#991B1B]"
+          className="studio-reveal-error"
           data-testid="reveal-error"
         >
           {error ?? 'Unable to load revealed drawings. Please retry.'}
@@ -553,47 +623,196 @@ export function RoundRevealPanel({
       ) : null}
 
       {status === 'ready' ? (
-        <div
-          className="grid grid-cols-1 gap-4 md:grid-cols-2"
-          data-testid="reveal-drawings-grid"
-        >
-          {reveal.drawings.map((entry) => {
-            const playerName =
-              playerNameById.get(entry.guestId) ?? entry.guestId;
-            const score = roundResult?.results.find(
-              (r) => r.guestId === entry.guestId,
-            );
-            const otherScore = roundResult?.results.find(
-              (r) => r.guestId !== entry.guestId,
-            );
-            const isRoundLeader =
-              score !== undefined &&
-              otherScore !== undefined &&
-              score.roundScore > otherScore.roundScore;
-            const isRoundTie =
-              score !== undefined &&
-              otherScore !== undefined &&
-              score.roundScore === otherScore.roundScore;
-            return (
-              <RevealedCanvasCard
-                key={entry.submissionId}
-                playerName={playerName}
-                isSelf={entry.guestId === currentGuestId}
-                isBlank={entry.isBlank}
-                artifact={artifactsBySubmissionId[entry.submissionId]}
-                roundNumber={reveal.roundNumber}
-                isSuddenDeath={reveal.isSuddenDeath}
-                targetWord={reveal.targetWord}
-                isRevealReady={status === 'ready'}
-                isDemoMode={isDemoMode}
-                score={score}
-                isRoundLeader={isRoundLeader}
-                isRoundTie={isRoundTie}
-              />
-            );
-          })}
+        <div className="studio-reveal-grid" data-testid="reveal-drawings-grid">
+          {firstDrawing ? renderCanvasCard(firstDrawing) : null}
+          {secondDrawing ? (
+            <>
+              <div className="studio-reveal-vs" aria-hidden="true">
+                VS
+              </div>
+              {renderCanvasCard(secondDrawing)}
+            </>
+          ) : null}
         </div>
       ) : null}
+
+      {/* The Art Master's Verdict Card */}
+      <section
+        className="studio-verdict-card"
+        aria-label="The Art Master's Verdict"
+      >
+        <header className="studio-verdict-card__head">
+          <div className="studio-verdict-card__title-group">
+            <img
+              src={ART_MASTER_IMAGE_SRC}
+              alt={ART_MASTER_IMAGE_ALT}
+              className="studio-verdict-mascot"
+            />
+            <div>
+              <h3 className="studio-verdict-card__title">
+                The Art Master&apos;s Verdict
+              </h3>
+              <p className="studio-verdict-card__subtitle">
+                Evaluated on 4 sketchbook criteria (100 pts max)
+              </p>
+            </div>
+          </div>
+
+          {roundOutcomeText ? (
+            <span className="studio-reveal-outcome-pill">
+              {roundOutcomeText}
+            </span>
+          ) : null}
+        </header>
+
+        {retryError ? (
+          <p
+            className="form-alert studio-verdict-alert"
+            role="alert"
+            data-testid="retry-error-alert"
+          >
+            {retryError}
+          </p>
+        ) : null}
+
+        {!roundResult && hasFailureState && evaluationStatus ? (
+          <div
+            role="status"
+            className="studio-verdict-paused"
+            data-testid="evaluation-failure-banner"
+          >
+            <div className="studio-verdict-paused__content">
+              <img
+                src={ART_MASTER_IMAGE_SRC}
+                alt=""
+                className="studio-verdict-paused__mascot"
+              />
+              <div className="studio-verdict-paused__copy">
+                <p className="studio-verdict-paused__msg">
+                  {evaluationStatus.providerMessage ??
+                    selfEvaluation?.message ??
+                    'AI judging is temporarily unavailable. Your drawings are safely saved—please try again shortly.'}
+                </p>
+                {evaluationStatus.providerRetryAfterAt ? (
+                  <p className="studio-verdict-paused__meta">
+                    Retry available after{' '}
+                    {new Date(
+                      evaluationStatus.providerRetryAfterAt,
+                    ).toLocaleTimeString([], {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                      second: '2-digit',
+                    })}
+                    .
+                  </p>
+                ) : selfEvaluation?.retryExhausted ? (
+                  <p className="studio-verdict-paused__meta">
+                    Manual retry limit reached for this round.
+                  </p>
+                ) : null}
+              </div>
+            </div>
+
+            {selfEvaluation?.status === 'FAILED' &&
+            selfEvaluation.manualRetryAvailable &&
+            onRetrySubmission ? (
+              <button
+                type="button"
+                className="studio-btn studio-btn--tertiary studio-btn--sm"
+                disabled={isRetrying || !evaluationStatus.providerAvailable}
+                data-testid="retry-evaluation-btn"
+                onClick={() =>
+                  void onRetrySubmission(selfEvaluation.submissionId)
+                }
+              >
+                {isRetrying ? 'Retrying…' : 'Retry Judging'}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
+        {!roundResult && !hasFailureState ? (
+          <div className="studio-verdict-judging">
+            <img
+              src={ART_MASTER_IMAGE_SRC}
+              alt=""
+              className="studio-verdict-judging__mascot"
+            />
+            <div className="studio-verdict-judging__copy">
+              <div className="studio-verdict-judging__heading">
+                <span>
+                  {isRetrying
+                    ? 'Retrying evaluation…'
+                    : 'The Art Master is judging…'}
+                </span>
+                <span className="studio-verdict-dots" aria-hidden="true">
+                  <span className="studio-verdict-dot studio-verdict-dot--1" />
+                  <span className="studio-verdict-dot studio-verdict-dot--2" />
+                  <span className="studio-verdict-dot studio-verdict-dot--3" />
+                </span>
+              </div>
+              <p className="studio-verdict-judging__desc">
+                Both drawings are safely submitted! Scoring recognizability, key
+                visual features, relevance, and completeness…
+              </p>
+            </div>
+          </div>
+        ) : null}
+
+        {roundResult ? (
+          <div className="studio-verdict-grid">
+            {firstDrawing
+              ? renderPlayerVerdictCard(
+                  firstDrawing.guestId,
+                  firstDrawing.guestId === currentGuestId,
+                )
+              : null}
+
+            <div className="studio-verdict-center">
+              {firstDrawing && secondDrawing
+                ? (() => {
+                    const s1 = roundResult.results.find(
+                      (r) => r.guestId === firstDrawing.guestId,
+                    );
+                    const s2 = roundResult.results.find(
+                      (r) => r.guestId === secondDrawing.guestId,
+                    );
+                    if (!s1 || !s2) {
+                      return null;
+                    }
+                    const diff = Math.abs(s1.roundScore - s2.roundScore);
+                    return (
+                      <>
+                        <span className="studio-verdict-center__label">
+                          {reveal.isSuddenDeath
+                            ? 'Sudden Death'
+                            : `Round ${reveal.roundNumber} Result`}
+                        </span>
+                        <div className="studio-verdict-center__scores">
+                          <span>{s1.roundScore}</span>
+                          <span className="studio-verdict-center__dash">—</span>
+                          <span>{s2.roundScore}</span>
+                        </div>
+                        <span className="studio-verdict-center__delta">
+                          {diff === 0
+                            ? 'Scores are tied!'
+                            : `+${diff} pt margin`}
+                        </span>
+                      </>
+                    );
+                  })()
+                : null}
+            </div>
+
+            {secondDrawing
+              ? renderPlayerVerdictCard(
+                  secondDrawing.guestId,
+                  secondDrawing.guestId === currentGuestId,
+                )
+              : null}
+          </div>
+        ) : null}
+      </section>
     </section>
   );
 }

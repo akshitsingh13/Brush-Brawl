@@ -659,4 +659,71 @@ describe('M5.3B Stage B & C — NvidiaDrawingJudgeProvider & Provider Selection'
 
     expect(mockFetch).not.toHaveBeenCalled();
   });
+
+  it('logs sanitized structured details for HTTP 503 responses without exposing credentials', async () => {
+    const store = new InMemorySubmissionArtifactStore();
+    const p1Path = await seedArtifact(store);
+    const apiKey = 'nvapi-super-secret-503-test-key';
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const verboseBody = JSON.stringify({
+      error: `Service overloaded for key ${apiKey} Authorization Bearer eyJhbGciOiJIUzI1NiJ9.secret`,
+      detail: 'x'.repeat(500),
+    });
+
+    const mockFetch = vi.fn().mockResolvedValue(
+      new Response(verboseBody, {
+        status: 503,
+        headers: {
+          'content-type': 'application/json',
+          'retry-after': '12',
+        },
+      }),
+    );
+
+    const provider = new NvidiaDrawingJudgeProvider({
+      apiKey,
+      artifactStore: store,
+      fetchImpl: mockFetch as unknown as typeof fetch,
+    });
+
+    await expect(
+      provider.evaluateSubmission({
+        roomId: 'room_1',
+        matchId: 'match_1',
+        roundId: 'round_1',
+        targetWord: 'house',
+        difficulty: 'medium',
+        modelId: DEFAULT_NVIDIA_MODEL,
+        rubricVersion: DEFAULT_RUBRIC_VERSION,
+        submission: {
+          submissionId: 'sub_1',
+          guestId: 'guest_1',
+          isBlank: false,
+          imagePath: p1Path,
+        },
+      }),
+    ).rejects.toMatchObject({
+      failureCategory: 'PROVIDER_UNAVAILABLE',
+      retryAfterMs: 12_000,
+    });
+
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    const [prefix, payloadJson] = warnSpy.mock.calls[0] ?? [];
+    expect(prefix).toBe('[nvidia-judge] provider error response');
+    const payload = JSON.parse(String(payloadJson)) as {
+      status: number;
+      modelId: string;
+      retryAfterMs: number | null;
+      bodySnippet: string;
+    };
+    expect(payload.status).toBe(503);
+    expect(payload.modelId).toBe(DEFAULT_NVIDIA_MODEL);
+    expect(payload.retryAfterMs).toBe(12_000);
+    expect(payload.bodySnippet).not.toContain(apiKey);
+    expect(payload.bodySnippet).not.toContain('eyJhbGciOiJIUzI1NiJ9.secret');
+    expect(payload.bodySnippet).toContain('[REDACTED]');
+    expect(payload.bodySnippet.length).toBeLessThanOrEqual(301);
+
+    warnSpy.mockRestore();
+  });
 });
