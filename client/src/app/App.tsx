@@ -22,6 +22,7 @@ import { PreferencesQuickBar } from '../features/preferences/SettingsModal';
 import { AppPreferencesProvider } from '../features/preferences/useAppPreferences';
 import { ActiveMatchScreen } from '../features/drawing/components/ActiveMatchScreen';
 import { DemoMatchScreen } from '../features/demo/DemoMatchScreen';
+import { LoadingGameScreen } from '../features/loading/LoadingGameScreen';
 import { LobbyScreen } from '../features/room/LobbyScreen';
 import { RoomEntryPanel } from '../features/room/RoomEntryPanel';
 import { extractInviteCode } from '../features/room/roomHelpers';
@@ -282,24 +283,7 @@ export default function App() {
               />
             </>
           ) : screen === 'RESTORING' ? (
-            <div style={{ maxWidth: '520px', margin: '48px auto' }}>
-              <PaperCard variant="paper" shadow="md" radius="xl">
-                <StickerBadge tone="primary">Session Check</StickerBadge>
-                <h1
-                  className="studio-section-title"
-                  style={{ marginTop: '12px' }}
-                >
-                  Draw Battle
-                </h1>
-                <p
-                  className="studio-section-copy"
-                  aria-busy="true"
-                  style={{ marginTop: '8px' }}
-                >
-                  Checking your session…
-                </p>
-              </PaperCard>
-            </div>
+            <LoadingGameScreen />
           ) : screen === 'ROOM_ENTRY' && guest ? (
             <RoomEntryPanel
               guest={guest}
