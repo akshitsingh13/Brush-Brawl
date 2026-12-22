@@ -158,12 +158,12 @@ export default function App() {
   });
 
   const isD3StudioScreen =
-    !isDemoMode &&
-    (screen === 'RESTORING' ||
-      screen === 'ROOM_ENTRY' ||
-      screen === 'HOME' ||
-      screen === 'LOBBY' ||
-      screen === 'ACTIVE_MATCH');
+    isDemoMode ||
+    screen === 'RESTORING' ||
+    screen === 'ROOM_ENTRY' ||
+    screen === 'HOME' ||
+    screen === 'LOBBY' ||
+    screen === 'ACTIVE_MATCH';
 
   const studioHeader = (
     <>
@@ -210,12 +210,25 @@ export default function App() {
       {isD3StudioScreen ? (
         <StudioShell
           header={
-            screen === 'LOBBY' || screen === 'ACTIVE_MATCH'
+            isDemoMode || screen === 'LOBBY' || screen === 'ACTIVE_MATCH'
               ? undefined
               : studioHeader
           }
         >
-          {screen === 'ACTIVE_MATCH' && guest && room ? (
+          {isDemoMode ? (
+            <>
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'flex-end',
+                  marginBottom: '8px',
+                }}
+              >
+                <PreferencesQuickBar />
+              </div>
+              <DemoMatchScreen onExit={() => setIsDemoMode(false)} />
+            </>
+          ) : screen === 'ACTIVE_MATCH' && guest && room ? (
             <>
               <div
                 style={{

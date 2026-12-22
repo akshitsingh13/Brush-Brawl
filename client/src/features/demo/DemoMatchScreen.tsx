@@ -4,11 +4,16 @@ import {
   type DrawingOperation,
 } from '@draw-battle/shared';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { formatRemainingSeconds } from '../room/roomHelpers';
+import { MascotAvatar, StudioButton } from '../../components/ui';
 import { CanvasSurface } from '../drawing/canvas/CanvasSurface';
 import type { DrawingEngine } from '../drawing/canvas/DrawingEngine';
 import { replayDrawingOperations } from '../drawing/canvas/replay';
 import { DrawingWorkspace } from '../drawing/components/DrawingWorkspace';
+import {
+  ART_MASTER_IMAGE_ALT,
+  ART_MASTER_IMAGE_SRC,
+} from '../drawing/roundRevealAssets';
+import { formatRemainingSeconds } from '../room/roomHelpers';
 import type { DemoEvaluationResult } from './demoEvaluator';
 import {
   completeDemoRoundSession,
@@ -28,14 +33,48 @@ const DIFFICULTY_LABELS: Record<Difficulty, string> = {
 
 interface DemoCanvasPreviewProps {
   readonly title: string;
+  readonly isPlayer: boolean;
+  readonly isWinner: boolean;
+  readonly isTie: boolean;
   readonly operations: ReadonlyArray<DrawingOperation>;
   readonly isBlank: boolean;
   readonly evaluation: DemoEvaluationResult;
   readonly testId: string;
 }
 
+function DemoBrandMark() {
+  return (
+    <div className="studio-brand">
+      <div className="studio-brand__mark" aria-hidden="true">
+        <svg
+          width="18"
+          height="18"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <circle cx="13.5" cy="6.5" r=".5" fill="currentColor" />
+          <circle cx="17.5" cy="10.5" r=".5" fill="currentColor" />
+          <circle cx="8.5" cy="7.5" r=".5" fill="currentColor" />
+          <circle cx="6.5" cy="12.5" r=".5" fill="currentColor" />
+          <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z" />
+        </svg>
+      </div>
+      <span className="studio-brand__title" style={{ fontSize: '1.5rem' }}>
+        Brush-Brawl
+      </span>
+    </div>
+  );
+}
+
 function DemoCanvasPreview({
   title,
+  isPlayer,
+  isWinner,
+  isTie,
   operations,
   isBlank,
   evaluation,
@@ -63,63 +102,87 @@ function DemoCanvasPreview({
   }, [isBlank, operations]);
 
   return (
-    <article
-      className="flex min-w-0 flex-col gap-3 rounded-2xl border-2 border-[var(--db-border-strong,#242238)] bg-[var(--db-surface,#FFFFFF)] p-4"
-      data-testid={testId}
-    >
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="text-base font-extrabold text-[var(--db-ink,#242238)]">
-          {title}
-        </h3>
-        <span className="rounded-full border border-[var(--db-border-strong,#242238)] bg-[var(--db-accent-soft,#EEF2FF)] px-3 py-1 text-sm font-black text-[var(--db-accent,#4F46E5)]">
-          {evaluation.totalScore} / 100
-        </span>
+    <article className="studio-demo-result-card" data-testid={testId}>
+      <div className="studio-demo-result-card__head">
+        <div className="studio-demo-result-card__identity">
+          {isPlayer ? (
+            <MascotAvatar avatar="brush" size="sm" ring="primary" alt="" />
+          ) : (
+            <img
+              src={ART_MASTER_IMAGE_SRC}
+              alt={ART_MASTER_IMAGE_ALT}
+              className="studio-demo-bot-avatar"
+            />
+          )}
+          <div className="studio-demo-result-card__titles">
+            <h2 className="studio-demo-result-card__title">{title}</h2>
+            {!isPlayer ? (
+              <span className="studio-demo-pill studio-demo-pill--neutral">
+                Local Bot
+              </span>
+            ) : null}
+            {isWinner ? (
+              <span className="studio-demo-pill studio-demo-pill--winner">
+                Winner
+              </span>
+            ) : isTie ? (
+              <span className="studio-demo-pill studio-demo-pill--tie">
+                Tied
+              </span>
+            ) : null}
+          </div>
+        </div>
+
+        <div className="studio-demo-result-card__score">
+          <span
+            className={`studio-demo-result-card__num ${
+              isPlayer ? 'is-primary' : ''
+            }`}
+          >
+            {evaluation.totalScore}
+          </span>
+          <span className="studio-demo-result-card__max">/ 100</span>
+        </div>
       </div>
 
-      <div className="drawing-canvas-frame">
-        <canvas
-          ref={canvasRef}
-          className="drawing-canvas"
-          aria-label={`${title} drawing preview`}
-        />
+      <div className="studio-demo-result-canvas">
+        {isBlank ? (
+          <div className="studio-reveal-blank">Blank canvas</div>
+        ) : (
+          <canvas
+            ref={canvasRef}
+            className="pointer-events-none block h-full w-full select-none"
+            aria-label={`${title} drawing preview`}
+          />
+        )}
       </div>
 
-      <dl className="grid grid-cols-2 gap-2 text-xs text-[var(--db-ink-muted,#5A5672)]">
-        <div className="flex justify-between rounded-lg bg-[var(--db-paper,#FFFDF7)] px-2.5 py-1.5">
+      <dl className="studio-demo-breakdown">
+        <div className="studio-demo-breakdown__cell">
           <dt>Recognizability</dt>
-          <dd className="font-bold text-[var(--db-ink,#242238)]">
-            {evaluation.breakdown.recognizability}/40
-          </dd>
+          <dd>{evaluation.breakdown.recognizability}/40</dd>
         </div>
-        <div className="flex justify-between rounded-lg bg-[var(--db-paper,#FFFDF7)] px-2.5 py-1.5">
+        <div className="studio-demo-breakdown__cell">
           <dt>Key Features</dt>
-          <dd className="font-bold text-[var(--db-ink,#242238)]">
-            {evaluation.breakdown.keyVisualFeatures}/30
-          </dd>
+          <dd>{evaluation.breakdown.keyVisualFeatures}/30</dd>
         </div>
-        <div className="flex justify-between rounded-lg bg-[var(--db-paper,#FFFDF7)] px-2.5 py-1.5">
+        <div className="studio-demo-breakdown__cell">
           <dt>Relevance</dt>
-          <dd className="font-bold text-[var(--db-ink,#242238)]">
-            {evaluation.breakdown.relevance}/15
-          </dd>
+          <dd>{evaluation.breakdown.relevance}/15</dd>
         </div>
-        <div className="flex justify-between rounded-lg bg-[var(--db-paper,#FFFDF7)] px-2.5 py-1.5">
+        <div className="studio-demo-breakdown__cell">
           <dt>Completeness</dt>
-          <dd className="font-bold text-[var(--db-ink,#242238)]">
-            {evaluation.breakdown.completeness}/15
-          </dd>
+          <dd>{evaluation.breakdown.completeness}/15</dd>
         </div>
       </dl>
 
-      <p className="text-xs text-[var(--db-ink-muted,#5A5672)]">
-        {evaluation.feedback}
-      </p>
+      <p className="studio-demo-result-card__feedback">{evaluation.feedback}</p>
     </article>
   );
 }
 
 /**
- * Isolated client-side Demo Mode experience:
+ * Isolated client-side Demo Mode experience styled with Concept B:
  * - Reuses DrawingWorkspace and canonical CanvasSurface replay.
  * - Simulates opponent drawing and rubric scoring locally without AI APIs,
  *   Socket.IO rooms, guest sessions, or database persistence.
@@ -183,141 +246,237 @@ export function DemoMatchScreen({ onExit }: DemoMatchScreenProps) {
       ? formatRemainingSeconds(new Date(session.endsAtMs).toISOString(), nowMs)
       : 0;
 
+  const playerScore = session?.playerEvaluation?.totalScore ?? 0;
+  const opponentScore = session?.opponentEvaluation?.totalScore ?? 0;
+  const isTie = playerScore === opponentScore;
+
   return (
-    <div className="flex flex-col gap-4" data-testid="demo-match-screen">
-      <header className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-[var(--db-border-strong,#242238)] bg-[var(--db-paper,#FFFDF7)] px-4 py-3">
-        <div className="flex flex-col gap-1">
-          <div className="flex items-center gap-2">
-            <span
-              className="rounded-full border border-[var(--db-border-strong,#242238)] bg-[var(--db-accent-soft,#EEF2FF)] px-2.5 py-0.5 text-xs font-black uppercase tracking-wider text-[var(--db-accent,#4F46E5)]"
-              data-testid="demo-mode-badge"
-            >
-              DEMO MODE
-            </span>
-            <span className="text-xs font-bold uppercase tracking-wider text-[var(--db-ink-muted,#5A5672)]">
-              {session
-                ? `${DIFFICULTY_LABELS[session.difficulty]} · One-Round Preview`
-                : 'Simulated Solo Preview'}
-            </span>
-          </div>
-          <h1
-            className="text-xl font-extrabold text-[var(--db-ink,#242238)]"
-            data-testid="demo-round-word"
-          >
-            {session ? `Draw: ${session.targetWord}` : 'Draw Battle Demo'}
-          </h1>
+    <div className="studio-demo" data-testid="demo-match-screen">
+      {/* Shared Concept B Demo Header */}
+      <header className="studio-demo-header">
+        <div className="studio-demo-header__left">
+          <DemoBrandMark />
+          <span className="studio-demo-badge" data-testid="demo-mode-badge">
+            DEMO MODE
+          </span>
+          <span className="studio-demo-subtitle">
+            {session
+              ? `${DIFFICULTY_LABELS[session.difficulty]} · One-Round Preview`
+              : 'Simulated Solo Preview'}
+          </span>
         </div>
 
-        <div className="flex items-center gap-2">
-          {session?.stage === 'drawing' ? (
-            <>
+        {session ? (
+          <h1 className="studio-match-prompt" data-testid="demo-round-word">
+            Draw: {session.targetWord}
+          </h1>
+        ) : (
+          <h1 className="sr-only" data-testid="demo-round-word">
+            Draw Battle Demo
+          </h1>
+        )}
+
+        {session?.stage === 'drawing' ? (
+          <div className="studio-demo-header__right">
+            <StudioButton
+              variant="neutral"
+              size="sm"
+              data-testid="demo-exit-btn"
+              onClick={handleExit}
+            >
+              Exit Demo
+            </StudioButton>
+          </div>
+        ) : null}
+      </header>
+
+      {/* Screen A: Demo Introduction & Setup */}
+      {!session ? (
+        <div className="studio-demo-setup-wrap">
+          <section
+            className="studio-demo-setup-card"
+            data-testid="demo-disclosure-card"
+          >
+            <div className="studio-demo-setup-card__head">
+              <div>
+                <div className="studio-demo-setup-card__eyebrow">
+                  <span className="studio-demo-pill studio-demo-pill--primary">
+                    Demo Mode
+                  </span>
+                  <span className="studio-demo-subtitle">
+                    Simulated Solo Preview
+                  </span>
+                </div>
+                <h2 className="studio-demo-setup-card__title">
+                  Draw Battle Demo
+                </h2>
+              </div>
+
+              <div className="studio-demo-bot-chip">
+                <img
+                  src={ART_MASTER_IMAGE_SRC}
+                  alt={ART_MASTER_IMAGE_ALT}
+                  className="studio-demo-bot-chip__img"
+                />
+                <div className="studio-demo-bot-chip__text">
+                  <strong>Local AI Bot</strong>
+                  <span>Offline Practice</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="studio-demo-info-box">
+              <div className="studio-demo-info-box__head">
+                <span className="studio-demo-info-icon" aria-hidden="true">
+                  <svg
+                    width="15"
+                    height="15"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.4"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <circle cx="12" cy="12" r="10" />
+                    <path d="M12 16v-4" />
+                    <path d="M12 8h.01" />
+                  </svg>
+                </span>
+                <h3 className="studio-demo-info-box__title">
+                  Before you start Demo Mode
+                </h3>
+              </div>
+
+              <ul className="studio-demo-info-list">
+                <li>
+                  The opponent is <strong>simulated</strong> locally and hidden
+                  until reveal.
+                </li>
+                <li>
+                  AI judging is <strong>simulated</strong> locally (no real AI
+                  API calls are made).
+                </li>
+                <li>
+                  Demo results are <strong>temporary and not saved</strong>;
+                  downloads and sharing are disabled.
+                </li>
+                <li>
+                  This is <strong>not a live multiplayer match</strong> and does
+                  not create a guest session or room.
+                </li>
+              </ul>
+            </div>
+
+            <div className="studio-demo-setup-card__footer">
+              <div className="studio-demo-difficulty">
+                <span className="studio-demo-difficulty__label">
+                  Choose Word Difficulty
+                </span>
+                <div
+                  role="radiogroup"
+                  aria-label="Demo difficulty"
+                  className="studio-demo-difficulty__pills"
+                >
+                  {DIFFICULTIES.map((level) => {
+                    const selected = difficulty === level;
+                    return (
+                      <button
+                        key={level}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        data-testid={`demo-difficulty-${level}`}
+                        className={`studio-demo-difficulty__btn ${
+                          selected ? 'is-active' : ''
+                        }`}
+                        onClick={() => setDifficulty(level)}
+                      >
+                        {DIFFICULTY_LABELS[level]}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="studio-demo-setup-card__actions">
+                <StudioButton
+                  variant="neutral"
+                  size="md"
+                  data-testid="demo-exit-btn"
+                  onClick={handleExit}
+                >
+                  Exit Demo
+                </StudioButton>
+                <StudioButton
+                  variant="primary"
+                  size="md"
+                  data-testid="demo-start-btn"
+                  onClick={() => handleStartDemo(difficulty, null)}
+                >
+                  Start Demo Round
+                </StudioButton>
+              </div>
+            </div>
+          </section>
+
+          <p className="studio-demo-footnote">
+            Brush-Brawl • Local Solo Demo Mode
+          </p>
+        </div>
+      ) : session.stage === 'drawing' ? (
+        /* Screen B: Demo Draw Round */
+        <div
+          className="studio-demo-draw-stage"
+          data-testid="demo-drawing-stage"
+        >
+          <div className="studio-demo-subbar">
+            <div className="studio-demo-subbar__copy">
+              <img
+                src={ART_MASTER_IMAGE_SRC}
+                alt=""
+                className="studio-demo-bot-avatar"
+              />
+              <span>
+                Simulated opponent is drawing independently in the background —
+                revealed together when you submit or when the{' '}
+                {session.durationSeconds}s timer ends.
+              </span>
+            </div>
+
+            <div className="studio-demo-subbar__actions">
               <span
-                className="rounded-full border-2 border-[var(--db-border-strong,#242238)] bg-[var(--db-surface,#FFFFFF)] px-3 py-1 text-sm font-extrabold text-[var(--db-ink,#242238)]"
+                className="studio-match-timer"
                 data-testid="demo-timer-display"
               >
-                {remainingSeconds}s
+                <svg
+                  width="15"
+                  height="15"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.4"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <circle cx="12" cy="13" r="8" />
+                  <path d="M12 9v4l2 2" />
+                  <path d="M12 2v3" />
+                </svg>
+                <span>{remainingSeconds}s</span>
               </span>
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
+              <StudioButton
+                variant="primary"
+                size="sm"
                 data-testid="demo-submit-btn"
                 onClick={() => finalizeDemoRound(engine)}
               >
                 Submit Drawing
-              </button>
-            </>
-          ) : null}
-
-          <button
-            type="button"
-            className="btn btn-tertiary btn-sm"
-            data-testid="demo-exit-btn"
-            onClick={handleExit}
-          >
-            Exit Demo
-          </button>
-        </div>
-      </header>
-
-      {!session ? (
-        <section
-          className="flex flex-col gap-4 rounded-3xl border-2 border-[var(--db-border-strong,#242238)] bg-[var(--db-paper,#FFFDF7)] p-6"
-          data-testid="demo-disclosure-card"
-        >
-          <div className="flex flex-col gap-2">
-            <h2 className="text-lg font-extrabold text-[var(--db-ink,#242238)]">
-              Before you start Demo Mode
-            </h2>
-            <ul className="m-0 flex list-disc flex-col gap-1.5 pl-5 text-sm text-[var(--db-ink-muted,#5A5672)]">
-              <li>
-                The opponent is <strong>simulated</strong> locally and hidden
-                until reveal.
-              </li>
-              <li>
-                AI judging is <strong>simulated</strong> locally (no real AI API
-                calls are made).
-              </li>
-              <li>
-                Demo results are <strong>temporary and not saved</strong>;
-                downloads and sharing are disabled.
-              </li>
-              <li>
-                This is <strong>not a live multiplayer match</strong> and does
-                not create a guest session or room.
-              </li>
-            </ul>
-          </div>
-
-          <div className="flex flex-col gap-2">
-            <span className="text-sm font-bold text-[var(--db-ink,#242238)]">
-              Choose Word Difficulty
-            </span>
-            <div
-              role="radiogroup"
-              aria-label="Demo difficulty"
-              className="grid grid-cols-3 gap-2"
-            >
-              {DIFFICULTIES.map((level) => {
-                const selected = difficulty === level;
-                return (
-                  <button
-                    key={level}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    data-testid={`demo-difficulty-${level}`}
-                    className={`rounded-xl border-2 px-3 py-2 text-sm font-bold transition-colors ${
-                      selected
-                        ? 'border-[var(--db-accent,#4F46E5)] bg-[var(--db-accent-soft,#EEF2FF)] text-[var(--db-accent,#4F46E5)]'
-                        : 'border-[var(--db-border,#E5E7EB)] bg-[var(--db-surface,#FFFFFF)] text-[var(--db-ink,#242238)]'
-                    }`}
-                    onClick={() => setDifficulty(level)}
-                  >
-                    {DIFFICULTY_LABELS[level]}
-                  </button>
-                );
-              })}
+              </StudioButton>
             </div>
           </div>
 
-          <div className="flex flex-wrap justify-end gap-2 pt-2">
-            <button
-              type="button"
-              className="btn btn-primary"
-              data-testid="demo-start-btn"
-              onClick={() => handleStartDemo(difficulty, null)}
-            >
-              Start Demo Round
-            </button>
-          </div>
-        </section>
-      ) : session.stage === 'drawing' ? (
-        <div className="flex flex-col gap-3" data-testid="demo-drawing-stage">
-          <p className="text-xs font-medium text-[var(--db-ink-muted,#5A5672)]">
-            Simulated opponent is drawing independently in the background —
-            revealed together when you submit or when the{' '}
-            {session.durationSeconds}s timer ends.
-          </p>
           <DrawingWorkspace
             key={session.roundId}
             allowExport={false}
@@ -327,25 +486,45 @@ export function DemoMatchScreen({ onExit }: DemoMatchScreenProps) {
       ) : session.opponentOperations &&
         session.playerEvaluation &&
         session.opponentEvaluation ? (
+        /* Screen C: Demo Result */
         <section
-          className="flex min-w-0 flex-col gap-4"
+          className="studio-demo-results"
           data-testid="demo-results-card"
         >
           <div
-            className="banner banner-info"
+            className="studio-demo-disclosure-banner"
             role="status"
             data-testid="demo-score-disclosure"
           >
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+              style={{ flexShrink: 0 }}
+            >
+              <circle cx="12" cy="12" r="10" />
+              <path d="M12 16v-4" />
+              <path d="M12 8h.01" />
+            </svg>
             <span>
-              Simulated Demo Results — scores and opponent artwork are locally
-              simulated (not real AI judging, not saved, and downloads/sharing
-              are disabled).
+              <strong>Simulated Demo Results</strong> — scores and opponent
+              artwork are locally simulated (not real AI judging, not saved, and
+              downloads/sharing are disabled).
             </span>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <div className="studio-demo-results-grid">
             <DemoCanvasPreview
               title="Your Drawing"
+              isPlayer={true}
+              isWinner={!isTie && playerScore > opponentScore}
+              isTie={isTie}
               operations={session.playerOperations}
               isBlank={session.playerIsBlank}
               evaluation={session.playerEvaluation}
@@ -353,6 +532,9 @@ export function DemoMatchScreen({ onExit }: DemoMatchScreenProps) {
             />
             <DemoCanvasPreview
               title="Simulated Opponent"
+              isPlayer={false}
+              isWinner={!isTie && opponentScore > playerScore}
+              isTie={isTie}
               operations={session.opponentOperations}
               isBlank={false}
               evaluation={session.opponentEvaluation}
@@ -360,26 +542,31 @@ export function DemoMatchScreen({ onExit }: DemoMatchScreenProps) {
             />
           </div>
 
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            <button
-              type="button"
-              className="btn btn-secondary"
-              data-testid="demo-exit-results-btn"
-              onClick={handleExit}
-            >
-              Exit Demo
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary"
-              data-testid="demo-play-again-btn"
-              onClick={() =>
-                handleStartDemo(session.difficulty, session.targetWord)
-              }
-            >
-              Play Demo Again
-            </button>
-          </div>
+          <footer className="studio-demo-results-footer">
+            <span className="studio-demo-subtitle">
+              Demo Mode • Results are temporary and not saved
+            </span>
+            <div className="studio-demo-results-footer__actions">
+              <StudioButton
+                variant="neutral"
+                size="md"
+                data-testid="demo-exit-results-btn"
+                onClick={handleExit}
+              >
+                Exit Demo
+              </StudioButton>
+              <StudioButton
+                variant="primary"
+                size="md"
+                data-testid="demo-play-again-btn"
+                onClick={() =>
+                  handleStartDemo(session.difficulty, session.targetWord)
+                }
+              >
+                Play Demo Again
+              </StudioButton>
+            </div>
+          </footer>
         </section>
       ) : null}
     </div>
