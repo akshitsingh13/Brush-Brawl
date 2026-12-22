@@ -4,16 +4,21 @@ import {
   type PendingJoinRequest,
   type RoomState,
 } from '@draw-battle/shared';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   MascotAvatar,
   PaperCard,
   StickerBadge,
   StudioButton,
 } from '../../components/ui';
-import { createRoom, requestJoinRoom } from '../../services/api';
+import {
+  createRoom,
+  requestJoinRoom,
+  updateGuestProfile,
+} from '../../services/api';
 import { getErrorMessage } from '../../utils/errors';
 import { AVATAR_DISPLAY } from '../guest/avatarDisplay';
+import { ProfileEditor } from '../guest/ProfileEditor';
 import { formatRemainingSeconds, normalizeRoomCodeInput } from './roomHelpers';
 import type { OutgoingJoinOutcome, RoomTransientNotice } from './useRoomSocket';
 
@@ -25,6 +30,7 @@ export interface RoomEntryPanelProps {
   notice: RoomTransientNotice | null;
   onClearNotice: () => void;
   onRoomCreated: (room: RoomState) => void;
+  onGuestUpdated?: (guest: GuestIdentity) => void;
   onTryDemo?: () => void;
 }
 
@@ -51,6 +57,7 @@ export function RoomEntryPanel({
   notice,
   onClearNotice,
   onRoomCreated,
+  onGuestUpdated,
   onTryDemo,
 }: RoomEntryPanelProps) {
   const [joinCode, setJoinCode] = useState(() =>
@@ -63,6 +70,11 @@ export function RoomEntryPanel({
   const [pendingRequest, setPendingRequest] =
     useState<PendingJoinRequest | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [isProfileEditorOpen, setIsProfileEditorOpen] = useState(false);
+  const [profileSuccessMessage, setProfileSuccessMessage] = useState<
+    string | null
+  >(null);
+  const editProfileBtnRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     if (initialInviteCode) {
@@ -181,9 +193,62 @@ export function RoomEntryPanel({
               </p>
             </div>
           </div>
-          <StickerBadge tone="primary">Ready for Private Room</StickerBadge>
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              gap: '8px',
+            }}
+          >
+            <StickerBadge tone="primary">Ready for Private Room</StickerBadge>
+            <StudioButton
+              ref={editProfileBtnRef}
+              variant="neutral"
+              size="sm"
+              aria-label="Edit Profile"
+              data-testid="home-edit-profile-btn"
+              onClick={() => {
+                setProfileSuccessMessage(null);
+                setIsProfileEditorOpen(true);
+              }}
+            >
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.4"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M12 20h9" />
+                <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z" />
+              </svg>
+              <span>Edit Profile</span>
+            </StudioButton>
+          </div>
         </div>
       </PaperCard>
+
+      {profileSuccessMessage ? (
+        <div
+          className="studio-banner studio-banner--success"
+          role="status"
+          data-testid="home-profile-saved-banner"
+        >
+          <span>{profileSuccessMessage}</span>
+          <StudioButton
+            variant="neutral"
+            size="sm"
+            onClick={() => setProfileSuccessMessage(null)}
+          >
+            Dismiss
+          </StudioButton>
+        </div>
+      ) : null}
 
       {noticeText ? (
         <div className="studio-banner studio-banner--warning" role="status">
@@ -366,6 +431,19 @@ export function RoomEntryPanel({
           </div>
         </PaperCard>
       ) : null}
+
+      <ProfileEditor
+        isOpen={isProfileEditorOpen}
+        guest={guest}
+        disabled={isCreating || isJoining}
+        returnFocusTo={editProfileBtnRef.current}
+        onClose={() => setIsProfileEditorOpen(false)}
+        onSave={async (input) => {
+          const result = await updateGuestProfile(input);
+          onGuestUpdated?.(result.guest);
+          setProfileSuccessMessage('Profile updated.');
+        }}
+      />
     </div>
   );
 }

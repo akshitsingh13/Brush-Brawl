@@ -293,6 +293,7 @@ export default function App() {
               notice={notice}
               onClearNotice={clearNotice}
               onRoomCreated={setRoom}
+              onGuestUpdated={handleGuestUpdated}
               onTryDemo={() => setIsDemoMode(true)}
             />
           ) : (

@@ -38,8 +38,11 @@ export function ProfileEditor({
   const [validationError, setValidationError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const wasOpenRef = useRef(false);
+
+  const isDirty = username !== guest.username || avatar !== guest.avatar;
 
   useEffect(() => {
     if (isOpen) {
@@ -47,10 +50,12 @@ export function ProfileEditor({
       setAvatar(guest.avatar);
       setValidationError(null);
       setSubmitError(null);
+      setShowDiscardConfirm(false);
       wasOpenRef.current = true;
       inputRef.current?.focus();
     } else if (wasOpenRef.current) {
       wasOpenRef.current = false;
+      setShowDiscardConfirm(false);
       returnFocusTo?.focus();
     }
   }, [guest.avatar, guest.username, isOpen, returnFocusTo]);
@@ -61,12 +66,27 @@ export function ProfileEditor({
     }
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !isSaving) {
-        onClose();
+        if (isDirty) {
+          setShowDiscardConfirm(true);
+        } else {
+          onClose();
+        }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, isSaving, onClose]);
+  }, [isDirty, isOpen, isSaving, onClose]);
+
+  function handleAccidentalCloseAttempt() {
+    if (isSaving) {
+      return;
+    }
+    if (isDirty) {
+      setShowDiscardConfirm(true);
+      return;
+    }
+    onClose();
+  }
 
   if (!isOpen) {
     return null;
@@ -112,8 +132,8 @@ export function ProfileEditor({
       className="studio-modal-backdrop"
       data-testid="profile-editor-backdrop"
       onClick={(event) => {
-        if (event.target === event.currentTarget && !isSaving) {
-          onClose();
+        if (event.target === event.currentTarget) {
+          handleAccidentalCloseAttempt();
         }
       }}
     >
@@ -211,6 +231,35 @@ export function ProfileEditor({
             >
               {displayedError}
             </p>
+          ) : null}
+
+          {showDiscardConfirm && isDirty ? (
+            <div
+              className="studio-banner studio-banner--warning"
+              role="alertdialog"
+              aria-label="Discard unsaved profile changes"
+              data-testid="profile-discard-confirm"
+            >
+              <span>Discard unsaved profile changes?</span>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <StudioButton
+                  variant="neutral"
+                  size="sm"
+                  data-testid="keep-editing-profile-btn"
+                  onClick={() => setShowDiscardConfirm(false)}
+                >
+                  Keep Editing
+                </StudioButton>
+                <StudioButton
+                  variant="secondary"
+                  size="sm"
+                  data-testid="discard-profile-changes-btn"
+                  onClick={onClose}
+                >
+                  Discard
+                </StudioButton>
+              </div>
+            </div>
           ) : null}
 
           <div
