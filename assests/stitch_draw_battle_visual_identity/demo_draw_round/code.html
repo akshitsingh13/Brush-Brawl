@@ -1,0 +1,417 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Brush-Brawl — Demo Drawing Round (Concept B: Creative Studio)</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'primary': '#1D4ED8',
+        'on-primary': '#FFFFFF',
+        'primary-container': '#DCE1FF',
+        'on-primary-container': '#001551',
+        'secondary': '#E63946',
+        'on-secondary': '#111111',
+        'secondary-container': '#FFDAD8',
+        'on-secondary-container': '#410007',
+        'tertiary': '#FACC15',
+        'on-tertiary': '#231B00',
+        'tertiary-container': '#FFF0CA',
+        'on-tertiary-container': '#3C2F00',
+        'surface': '#FAF6EE',
+        'surface-container-low': '#F5F0E6',
+        'surface-container': '#ECE5D5',
+        'surface-container-high': '#E2D9C5',
+        'on-surface': '#1C1C17',
+        'on-surface-variant': '#605E58',
+        'outline': '#1C1C17',
+        'outline-variant': '#C9C6BF',
+        'canvas-paper': '#FFFFFF',
+        'on-canvas-paper': '#1C1C17',
+        'success': '#15803D',
+        'on-success': '#FFFFFF',
+        'error': '#BA1A1A',
+        'on-error': '#FFFFFF',
+      },
+      borderRadius: {
+        'sm': '6px',
+        'DEFAULT': '10px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '48px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Boogaloo"', 'sans-serif'],
+        'headline': ['"Boogaloo"', 'sans-serif'],
+        'title': ['"Capriola"', 'sans-serif'],
+        'body': ['"Capriola"', 'sans-serif'],
+        'label': ['"Capriola"', 'sans-serif'],
+        'mono': ['"Sometype Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['56px', { lineHeight: '60px', letterSpacing: '-0.5px', fontWeight: '400' }],
+        'display-lg-mobile': ['32px', { lineHeight: '36px', letterSpacing: '-0.25px', fontWeight: '400' }],
+        'headline-lg': ['34px', { lineHeight: '38px', letterSpacing: '0px', fontWeight: '400' }],
+        'headline-md': ['20px', { lineHeight: '28px', letterSpacing: '0px', fontWeight: '400' }],
+        'title-md': ['16px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.3px', fontWeight: '400' }],
+        'mono-lg': ['28px', { lineHeight: '32px', letterSpacing: '2px', fontWeight: '700' }],
+        'mono-md': ['14px', { lineHeight: '20px', letterSpacing: '0.4px', fontWeight: '700' }],
+      },
+      transitionDuration: {
+        'state-change': '100ms',
+        'surface-enter': '240ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Boogaloo&amp;family=Capriola&amp;family=Sometype+Mono:wght@500;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }
+    [hidden] { display: none !important; }
+    .paper-shadow { box-shadow: 4px 5px 0px #1C1C17; }
+    .paper-shadow-sm { box-shadow: 2px 3px 0px #1C1C17; }
+    .sketch-grid { background-image: linear-gradient(to right, rgba(29,78,216,0.06) 1px, transparent 1px), linear-gradient(to bottom, rgba(29,78,216,0.06) 1px, transparent 1px); background-size: 24px 24px; }
+  </style>
+</head>
+<body class="bg-surface text-on-surface font-body sketch-grid min-h-[1024px] flex flex-col justify-between p-3 lg:p-4 gap-3" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+  <!-- 1. Top Demo Match Header -->
+  <header class="w-full max-w-[1400px] mx-auto bg-canvas-paper rounded-xl border-2 border-outline px-4 py-2.5 paper-shadow flex flex-wrap items-center justify-between gap-3 shrink-0">
+    <!-- Left: Branding + Demo Mode Badge + Difficulty -->
+    <div class="flex flex-wrap items-center gap-2.5">
+      <div class="w-9 h-9 rounded-md bg-tertiary text-on-tertiary border-2 border-outline flex items-center justify-center shrink-0">
+        <span class="material-symbols-outlined text-[20px]" style="font-variation-settings:&#39;FILL&#39; 1;">palette</span>
+      </div>
+      <span class="font-headline text-headline-md text-on-surface">Brush-Brawl</span>
+      <span class="px-2.5 py-0.5 rounded-full bg-primary-container border-2 border-outline font-mono text-[11px] font-bold text-on-primary-container whitespace-nowrap">
+        DEMO MODE
+      </span>
+      <span class="font-mono text-label-sm text-on-surface-variant whitespace-nowrap">Medium · One-Round Preview</span>
+    </div>
+
+    <!-- Center: Draw Prompt Pill -->
+    <div class="flex items-center gap-2 bg-tertiary px-5 py-1.5 rounded-full border-2 border-outline paper-shadow-sm">
+      <span class="font-label text-label-sm uppercase text-on-tertiary">Draw:</span>
+      <span class="font-headline text-[24px] leading-none text-on-tertiary">lighthouse</span>
+    </div>
+
+    <!-- Right: Audio/Utility Controls + Exit Demo -->
+    <div class="flex flex-wrap items-center gap-1.5">
+      <button id="btn-music" onclick="toggleAudio(&#39;music&#39;)" title="Music" class="px-2.5 py-1.5 rounded-full bg-surface-container-low border-2 border-outline font-label text-[11px] text-on-surface hover:bg-tertiary-container flex items-center gap-1 whitespace-nowrap">
+        <span class="material-symbols-outlined text-[15px]">music_off</span>
+        <span id="label-music">Music Off</span>
+      </button>
+      <button id="btn-sfx" onclick="toggleAudio(&#39;sfx&#39;)" title="SFX" class="px-2.5 py-1.5 rounded-full bg-surface-container-low border-2 border-outline font-label text-[11px] text-on-surface hover:bg-tertiary-container flex items-center gap-1 whitespace-nowrap">
+        <span class="material-symbols-outlined text-[15px]">volume_up</span>
+        <span id="label-sfx">SFX On</span>
+      </button>
+      <button title="How to Play" class="w-8 h-8 rounded-full bg-surface-container-low border-2 border-outline text-on-surface hover:bg-tertiary-container flex items-center justify-center">
+        <span class="material-symbols-outlined text-[16px]">help</span>
+      </button>
+      <button title="Settings" class="w-8 h-8 rounded-full bg-surface-container-low border-2 border-outline text-on-surface hover:bg-tertiary-container flex items-center justify-center">
+        <span class="material-symbols-outlined text-[16px]">settings</span>
+      </button>
+      <button class="ml-1 px-3 py-1.5 rounded-full bg-surface-container-low border-2 border-outline font-label text-[11px] text-on-surface hover:bg-secondary-container flex items-center gap-1 whitespace-nowrap">
+        <span class="material-symbols-outlined text-[14px]">logout</span>
+        <span>Exit Demo</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- 2. Sub-header: Simulated Opponent Notice + Timer + Submit -->
+  <div class="w-full max-w-[1400px] mx-auto bg-surface-container-low rounded-xl border-2 border-outline px-4 py-2 paper-shadow-sm flex flex-wrap items-center justify-between gap-3 shrink-0">
+    <div class="flex items-center gap-2 text-body-md text-on-surface-variant">
+      <img src="images/image_1.png" alt="Simulated Opponent" class="w-7 h-7 rounded-full object-cover border border-outline shrink-0">
+      <span class="text-[13px]">Simulated opponent is drawing independently in the background — revealed together when you submit or when the 60s timer ends.</span>
+    </div>
+
+    <div class="flex items-center gap-2.5 shrink-0">
+      <div class="px-3.5 py-1.5 rounded-full bg-secondary-container border-2 border-outline text-on-secondary-container font-mono text-label-sm font-bold flex items-center gap-1.5">
+        <span class="material-symbols-outlined text-[16px] text-error">timer</span>
+        <span class="tabular-nums">54s</span>
+      </div>
+      <button class="px-5 py-2 rounded-full bg-primary text-on-primary border-2 border-outline paper-shadow-sm font-label text-label-sm hover:opacity-95 flex items-center gap-1.5 whitespace-nowrap">
+        <span class="material-symbols-outlined text-[16px]" style="font-variation-settings:&#39;FILL&#39; 1;">check</span>
+        <span>Submit Drawing</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- 3. Main Drawing Workspace (Left Tool Rail + Center Canvas + Right Properties Rail) -->
+  <main class="w-full max-w-[1400px] mx-auto flex-1 grid grid-cols-1 lg:grid-cols-12 gap-3 items-center">
+
+    <!-- Left Tool Rail -->
+    <aside aria-label="Drawing Tools" class="lg:col-span-1 flex lg:flex-col flex-wrap items-center justify-center gap-2 bg-canvas-paper rounded-xl border-2 border-outline p-2 paper-shadow-sm">
+      <button data-tool="brush" onclick="selectTool(&#39;brush&#39;)" title="Brush" class="w-10 h-10 rounded-lg bg-primary text-on-primary border-2 border-outline flex items-center justify-center">
+        <span class="material-symbols-outlined text-[20px]">brush</span>
+      </button>
+      <button data-tool="eraser" onclick="selectTool(&#39;eraser&#39;)" title="Eraser" class="w-10 h-10 rounded-lg bg-surface-container-low text-on-surface border-2 border-outline flex items-center justify-center hover:bg-tertiary-container">
+        <span class="material-symbols-outlined text-[20px]">ink_eraser</span>
+      </button>
+      <button data-tool="line" onclick="selectTool(&#39;line&#39;)" title="Line" class="w-10 h-10 rounded-lg bg-surface-container-low text-on-surface border-2 border-outline flex items-center justify-center hover:bg-tertiary-container">
+        <span class="material-symbols-outlined text-[20px]">pen_size_2</span>
+      </button>
+      <button data-tool="rect" onclick="selectTool(&#39;rect&#39;)" title="Rectangle" class="w-10 h-10 rounded-lg bg-surface-container-low text-on-surface border-2 border-outline flex items-center justify-center hover:bg-tertiary-container">
+        <span class="material-symbols-outlined text-[20px]">rectangle</span>
+      </button>
+      <button data-tool="circle" onclick="selectTool(&#39;circle&#39;)" title="Circle" class="w-10 h-10 rounded-lg bg-surface-container-low text-on-surface border-2 border-outline flex items-center justify-center hover:bg-tertiary-container">
+        <span class="material-symbols-outlined text-[20px]">circle</span>
+      </button>
+
+      <div class="w-px h-6 lg:w-7 lg:h-[2px] bg-outline-variant my-0.5"></div>
+
+      <button title="Outline Shape" class="w-10 h-10 rounded-lg bg-tertiary text-on-tertiary border-2 border-outline flex items-center justify-center">
+        <span class="material-symbols-outlined text-[18px]">check_box_outline_blank</span>
+      </button>
+      <button title="Filled Shape" class="w-10 h-10 rounded-lg bg-surface-container-low text-on-surface border-2 border-outline flex items-center justify-center hover:bg-tertiary-container">
+        <span class="material-symbols-outlined text-[18px]" style="font-variation-settings:&#39;FILL&#39; 1;">square</span>
+      </button>
+      <button title="Fill &amp; Outline" class="w-10 h-10 rounded-lg bg-surface-container-low text-on-surface border-2 border-outline flex items-center justify-center hover:bg-tertiary-container">
+        <span class="material-symbols-outlined text-[18px]">select_all</span>
+      </button>
+    </aside>
+
+    <!-- Center Large 4:3 White Sketchbook Canvas -->
+    <section aria-label="Drawing Canvas" class="lg:col-span-8 flex items-center justify-center">
+      <div id="canvas-frame" class="w-full max-w-[780px] aspect-[4/3] bg-canvas-paper rounded-xl border-4 border-outline paper-shadow relative overflow-hidden flex items-center justify-center">
+        <canvas id="draw-canvas" width="780" height="585" class="w-full h-full cursor-crosshair block"></canvas>
+        <div id="canvas-hint" class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1 text-on-surface-variant">
+          <span class="material-symbols-outlined text-[32px]">draw</span>
+          <span class="font-label text-label-sm">Sketch your lighthouse here!</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right Properties Rail -->
+    <aside aria-label="Brush &amp; Canvas Properties" class="lg:col-span-3 flex flex-col gap-3 bg-canvas-paper rounded-xl border-2 border-outline p-4 paper-shadow-sm">
+      <!-- Pigments -->
+      <div class="flex flex-col gap-2">
+        <span class="font-label text-[11px] uppercase tracking-wider text-on-surface-variant">Pigments</span>
+        <div class="grid grid-cols-3 gap-2">
+          <button data-color="#1C1C17" data-bg="bg-on-surface" onclick="pickColor(&#39;#1C1C17&#39;, this)" aria-label="Ink Black" class="h-8 rounded-lg bg-on-surface border-2 border-primary ring-2 ring-primary-container"></button>
+          <button data-color="#E63946" data-bg="bg-secondary" onclick="pickColor(&#39;#E63946&#39;, this)" aria-label="Tomato Red" class="h-8 rounded-lg bg-secondary border-2 border-outline"></button>
+          <button data-color="#FACC15" data-bg="bg-tertiary" onclick="pickColor(&#39;#FACC15&#39;, this)" aria-label="Butter Yellow" class="h-8 rounded-lg bg-tertiary border-2 border-outline"></button>
+          <button data-color="#15803D" data-bg="bg-success" onclick="pickColor(&#39;#15803D&#39;, this)" aria-label="Studio Green" class="h-8 rounded-lg bg-success border-2 border-outline"></button>
+          <button data-color="#1D4ED8" data-bg="bg-primary" onclick="pickColor(&#39;#1D4ED8&#39;, this)" aria-label="Cobalt Blue" class="h-8 rounded-lg bg-primary border-2 border-outline"></button>
+          <button data-color="#BA1A1A" data-bg="bg-error" onclick="pickColor(&#39;#BA1A1A&#39;, this)" aria-label="Crimson Ink" class="h-8 rounded-lg bg-error border-2 border-outline"></button>
+        </div>
+
+        <div class="flex items-center justify-between pt-1">
+          <span class="font-body text-[12px] text-on-surface-variant">Custom pigment</span>
+          <input type="color" value="#1C1C17" onchange="pickColor(this.value)" aria-label="Custom pigment picker" class="w-8 h-7 rounded-md border-2 border-outline bg-canvas-paper cursor-pointer p-0.5">
+        </div>
+      </div>
+
+      <div class="border-t-2 border-outline-variant"></div>
+
+      <!-- Sliders: Size, Shape, Opacity -->
+      <div class="flex flex-col gap-2.5">
+        <div class="flex flex-col gap-1">
+          <div class="flex justify-between font-label text-[12px]">
+            <span class="text-on-surface-variant">Size</span>
+            <span id="size-val" class="font-mono text-primary font-bold">6px</span>
+          </div>
+          <input id="size-slider" type="range" min="2" max="28" value="6" oninput="updateSize(this.value)" class="w-full accent-primary cursor-pointer">
+        </div>
+
+        <div class="flex flex-col gap-1">
+          <div class="flex justify-between font-label text-[12px]">
+            <span class="text-on-surface-variant">Shape</span>
+            <span id="shape-val" class="font-mono text-primary font-bold">4px</span>
+          </div>
+          <input type="range" min="1" max="16" value="4" oninput="document.getElementById(&#39;shape-val&#39;).textContent=this.value+&#39;px&#39;" class="w-full accent-primary cursor-pointer">
+        </div>
+
+        <div class="flex flex-col gap-1">
+          <div class="flex justify-between font-label text-[12px]">
+            <span class="text-on-surface-variant">Opacity</span>
+            <span id="opacity-val" class="font-mono text-primary font-bold">100%</span>
+          </div>
+          <input id="opacity-slider" type="range" min="10" max="100" value="100" oninput="updateOpacity(this.value)" class="w-full accent-primary cursor-pointer">
+        </div>
+      </div>
+
+      <div class="border-t-2 border-outline-variant"></div>
+
+      <!-- Undo / Redo / Clear -->
+      <div class="grid grid-cols-3 gap-2">
+        <button title="Undo" class="h-9 rounded-lg bg-surface-container-low border-2 border-outline text-on-surface hover:bg-tertiary-container flex items-center justify-center">
+          <span class="material-symbols-outlined text-[18px]">undo</span>
+        </button>
+        <button title="Redo" class="h-9 rounded-lg bg-surface-container-low border-2 border-outline text-on-surface hover:bg-tertiary-container flex items-center justify-center">
+          <span class="material-symbols-outlined text-[18px]">redo</span>
+        </button>
+        <button onclick="clearCanvas()" title="Clear Canvas" class="h-9 rounded-lg bg-secondary-container border-2 border-outline text-on-secondary-container hover:opacity-90 flex items-center justify-center">
+          <span class="material-symbols-outlined text-[18px]">delete</span>
+        </button>
+      </div>
+
+      <!-- Zoom & Grid Controls -->
+      <div class="flex items-center justify-between gap-2">
+        <div class="inline-flex items-center bg-surface-container-low rounded-full border-2 border-outline px-2 py-1 gap-2">
+          <button onclick="adjustZoom(-10)" class="font-mono text-label-sm font-bold text-on-surface px-1">-</button>
+          <span id="zoom-val" class="font-mono text-[12px] font-bold text-on-surface tabular-nums">100%</span>
+          <button onclick="adjustZoom(10)" class="font-mono text-label-sm font-bold text-on-surface px-1">+</button>
+        </div>
+        <button onclick="resetZoom()" class="px-3 py-1 rounded-full bg-surface-container-low border border-outline font-label text-[11px] text-on-surface-variant hover:bg-tertiary-container">
+          Reset View
+        </button>
+      </div>
+
+      <button id="grid-btn" onclick="toggleGrid()" class="w-full py-1.5 rounded-lg bg-surface-container-low border-2 border-outline font-label text-[12px] text-on-surface hover:bg-tertiary-container flex items-center justify-center gap-1.5">
+        <span class="material-symbols-outlined text-[16px]">grid_on</span>
+        <span>Grid</span>
+      </button>
+    </aside>
+
+  </main>
+
+  <script>
+    const canvas = document.getElementById('draw-canvas');
+    const ctx = canvas.getContext('2d');
+    const hint = document.getElementById('canvas-hint');
+    let drawing = false;
+    let currentTool = 'brush';
+    let currentColor = '#1C1C17';
+    let brushSize = 6;
+    let brushOpacity = 1;
+    let zoomPct = 100;
+    let gridOn = false;
+    const audioState = { music: false, sfx: true };
+
+    function getPos(e) {
+      const rect = canvas.getBoundingClientRect();
+      const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+      const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+      return {
+        x: ((clientX - rect.left) / rect.width) * canvas.width,
+        y: ((clientY - rect.top) / rect.height) * canvas.height
+      };
+    }
+
+    function startDraw(e) {
+      drawing = true;
+      hint.hidden = true;
+      const pos = getPos(e);
+      ctx.beginPath();
+      ctx.moveTo(pos.x, pos.y);
+    }
+
+    function moveDraw(e) {
+      if (!drawing) return;
+      const pos = getPos(e);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = brushSize;
+      ctx.globalAlpha = currentTool === 'eraser' ? 1 : brushOpacity;
+      ctx.strokeStyle = currentTool === 'eraser' ? '#FFFFFF' : currentColor;
+      ctx.lineTo(pos.x, pos.y);
+      ctx.stroke();
+    }
+
+    function stopDraw() {
+      drawing = false;
+      ctx.closePath();
+    }
+
+    canvas.addEventListener('mousedown', startDraw);
+    canvas.addEventListener('mousemove', moveDraw);
+    window.addEventListener('mouseup', stopDraw);
+
+    function selectTool(tool) {
+      currentTool = tool;
+      document.querySelectorAll('[data-tool]').forEach(btn => {
+        const active = btn.dataset.tool === tool;
+        btn.className = active
+          ? 'w-10 h-10 rounded-lg bg-primary text-on-primary border-2 border-outline flex items-center justify-center'
+          : 'w-10 h-10 rounded-lg bg-surface-container-low text-on-surface border-2 border-outline flex items-center justify-center hover:bg-tertiary-container';
+      });
+    }
+
+    function pickColor(hex, el) {
+      currentColor = hex;
+      if (el) {
+        document.querySelectorAll('[data-color]').forEach(b => {
+          b.className = `h-8 rounded-lg ${b.dataset.bg} border-2 border-outline`;
+        });
+        el.className = `h-8 rounded-lg ${el.dataset.bg} border-2 border-primary ring-2 ring-primary-container`;
+      }
+    }
+
+    function updateSize(val) {
+      brushSize = Number(val);
+      document.getElementById('size-val').textContent = val + 'px';
+    }
+
+    function updateOpacity(val) {
+      brushOpacity = Number(val) / 100;
+      document.getElementById('opacity-val').textContent = val + '%';
+    }
+
+    function clearCanvas() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      hint.hidden = false;
+    }
+
+    function adjustZoom(delta) {
+      zoomPct = Math.min(150, Math.max(70, zoomPct + delta));
+      document.getElementById('zoom-val').textContent = zoomPct + '%';
+    }
+
+    function resetZoom() {
+      zoomPct = 100;
+      document.getElementById('zoom-val').textContent = '100%';
+    }
+
+    function toggleGrid() {
+      gridOn = !gridOn;
+      document.getElementById('canvas-frame').classList.toggle('sketch-grid', gridOn);
+      document.getElementById('grid-btn').className = gridOn
+        ? 'w-full py-1.5 rounded-lg bg-primary-container border-2 border-outline font-label text-[12px] text-on-primary-container flex items-center justify-center gap-1.5'
+        : 'w-full py-1.5 rounded-lg bg-surface-container-low border-2 border-outline font-label text-[12px] text-on-surface hover:bg-tertiary-container flex items-center justify-center gap-1.5';
+    }
+
+    function toggleAudio(type) {
+      audioState[type] = !audioState[type];
+      const btn = document.getElementById(`btn-${type}`);
+      const label = document.getElementById(`label-${type}`);
+      const icon = btn.querySelector('.material-symbols-outlined');
+      if (type === 'music') {
+        label.textContent = audioState.music ? 'Music On' : 'Music Off';
+        icon.textContent = audioState.music ? 'music_note' : 'music_off';
+      } else {
+        label.textContent = audioState.sfx ? 'SFX On' : 'SFX Off';
+        icon.textContent = audioState.sfx ? 'volume_up' : 'volume_off';
+      }
+    }
+  </script>
+
+
+</body></html>

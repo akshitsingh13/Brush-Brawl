@@ -1,0 +1,311 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Brush-Brawl — Demo Round Result (Concept B: Creative Studio)</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'primary': '#1D4ED8',
+        'on-primary': '#FFFFFF',
+        'primary-container': '#DCE1FF',
+        'on-primary-container': '#001551',
+        'secondary': '#E63946',
+        'on-secondary': '#111111',
+        'secondary-container': '#FFDAD8',
+        'on-secondary-container': '#410007',
+        'tertiary': '#FACC15',
+        'on-tertiary': '#231B00',
+        'tertiary-container': '#FFF0CA',
+        'on-tertiary-container': '#3C2F00',
+        'surface': '#FAF6EE',
+        'surface-container-low': '#F5F0E6',
+        'surface-container': '#ECE5D5',
+        'surface-container-high': '#E2D9C5',
+        'on-surface': '#1C1C17',
+        'on-surface-variant': '#605E58',
+        'outline': '#1C1C17',
+        'outline-variant': '#C9C6BF',
+        'canvas-paper': '#FFFFFF',
+        'on-canvas-paper': '#1C1C17',
+        'success': '#15803D',
+        'on-success': '#FFFFFF',
+        'error': '#BA1A1A',
+        'on-error': '#FFFFFF',
+      },
+      borderRadius: {
+        'sm': '6px',
+        'DEFAULT': '10px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '48px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Boogaloo"', 'sans-serif'],
+        'headline': ['"Boogaloo"', 'sans-serif'],
+        'title': ['"Capriola"', 'sans-serif'],
+        'body': ['"Capriola"', 'sans-serif'],
+        'label': ['"Capriola"', 'sans-serif'],
+        'mono': ['"Sometype Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['56px', { lineHeight: '60px', letterSpacing: '-0.5px', fontWeight: '400' }],
+        'display-lg-mobile': ['32px', { lineHeight: '36px', letterSpacing: '-0.25px', fontWeight: '400' }],
+        'headline-lg': ['34px', { lineHeight: '38px', letterSpacing: '0px', fontWeight: '400' }],
+        'headline-md': ['20px', { lineHeight: '28px', letterSpacing: '0px', fontWeight: '400' }],
+        'title-md': ['16px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.3px', fontWeight: '400' }],
+        'mono-lg': ['28px', { lineHeight: '32px', letterSpacing: '2px', fontWeight: '700' }],
+        'mono-md': ['14px', { lineHeight: '20px', letterSpacing: '0.4px', fontWeight: '700' }],
+      },
+      transitionDuration: {
+        'state-change': '100ms',
+        'surface-enter': '240ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Boogaloo&amp;family=Capriola&amp;family=Sometype+Mono:wght@500;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }
+    [hidden] { display: none !important; }
+    .paper-shadow { box-shadow: 4px 5px 0px #1C1C17; }
+    .paper-shadow-sm { box-shadow: 2px 3px 0px #1C1C17; }
+    .sketch-grid { background-image: linear-gradient(to right, rgba(29,78,216,0.06) 1px, transparent 1px), linear-gradient(to bottom, rgba(29,78,216,0.06) 1px, transparent 1px); background-size: 24px 24px; }
+  </style>
+</head>
+<body class="bg-surface text-on-surface font-body sketch-grid min-h-[1024px] flex flex-col justify-between p-3 lg:p-4 gap-3" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+  <!-- 1. Top Demo Header -->
+  <header class="w-full max-w-[1400px] mx-auto bg-canvas-paper rounded-xl border-2 border-outline px-4 py-2 paper-shadow flex flex-wrap items-center justify-between gap-3 shrink-0">
+    <!-- Left: Branding + Demo Mode + Difficulty -->
+    <div class="flex flex-wrap items-center gap-2.5">
+      <div class="w-9 h-9 rounded-md bg-tertiary text-on-tertiary border-2 border-outline flex items-center justify-center shrink-0">
+        <span class="material-symbols-outlined text-[20px]" style="font-variation-settings:&#39;FILL&#39; 1;">palette</span>
+      </div>
+      <span class="font-headline text-headline-md text-on-surface">Brush-Brawl</span>
+      <span class="px-2.5 py-0.5 rounded-full bg-primary-container border-2 border-outline font-mono text-[11px] font-bold text-on-primary-container whitespace-nowrap">
+        DEMO MODE
+      </span>
+      <span class="font-mono text-label-sm text-on-surface-variant whitespace-nowrap">Medium · One-Round Preview</span>
+    </div>
+
+    <!-- Center: Prompt Pill -->
+    <div class="flex items-center gap-2 bg-tertiary px-4 py-1 rounded-full border-2 border-outline paper-shadow-sm">
+      <span class="font-label text-[11px] uppercase text-on-tertiary">Draw:</span>
+      <span class="font-headline text-[22px] leading-none text-on-tertiary">lighthouse</span>
+    </div>
+
+    <!-- Right: Audio/Utility Controls -->
+    <div class="flex flex-wrap items-center gap-1.5">
+      <button id="btn-music" onclick="toggleAudio(&#39;music&#39;)" class="px-2.5 py-1.5 rounded-full bg-surface-container-low border-2 border-outline font-label text-[11px] text-on-surface hover:bg-tertiary-container flex items-center gap-1 whitespace-nowrap">
+        <span class="material-symbols-outlined text-[15px]">music_off</span>
+        <span id="label-music">Music Off</span>
+      </button>
+      <button id="btn-sfx" onclick="toggleAudio(&#39;sfx&#39;)" class="px-2.5 py-1.5 rounded-full bg-surface-container-low border-2 border-outline font-label text-[11px] text-on-surface hover:bg-tertiary-container flex items-center gap-1 whitespace-nowrap">
+        <span class="material-symbols-outlined text-[15px]">volume_up</span>
+        <span id="label-sfx">SFX On</span>
+      </button>
+      <button title="How to Play" class="w-8 h-8 rounded-full bg-surface-container-low border-2 border-outline text-on-surface hover:bg-tertiary-container flex items-center justify-center">
+        <span class="material-symbols-outlined text-[16px]">help</span>
+      </button>
+      <button title="Settings" class="w-8 h-8 rounded-full bg-surface-container-low border-2 border-outline text-on-surface hover:bg-tertiary-container flex items-center justify-center">
+        <span class="material-symbols-outlined text-[16px]">settings</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- 2. Main Single-Screen Demo Result Composition -->
+  <main class="w-full max-w-[1400px] mx-auto flex-1 flex flex-col justify-center gap-3 py-1">
+
+    <!-- Compact Simulated Results Banner -->
+    <div class="bg-primary-container rounded-xl border-2 border-outline px-4 py-2 flex items-center gap-2.5 text-on-primary-container">
+      <span class="material-symbols-outlined text-[18px] shrink-0">info</span>
+      <p class="font-body text-[12px] sm:text-[13px] leading-snug">
+        <strong>Simulated Demo Results</strong> — scores and opponent artwork are locally simulated (not real AI judging, not saved, and downloads/sharing are disabled).
+      </p>
+    </div>
+
+    <!-- Side-by-Side Comparison (Fits without scrolling on desktop) -->
+    <section aria-label="Demo Round Results Comparison" class="grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch">
+
+      <!-- Left Card: Your Drawing (94 / 100) -->
+      <article class="bg-surface-container-low rounded-2xl border-2 border-outline p-4 paper-shadow flex flex-col gap-3">
+        <!-- Header + Score -->
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <img src="images/image_1.png" alt="Your Avatar" class="w-9 h-9 rounded-full object-cover border-2 border-outline bg-canvas-paper shrink-0">
+            <div class="flex flex-wrap items-center gap-2 min-w-0">
+              <h2 class="font-headline text-[24px] leading-none text-on-surface">Your Drawing</h2>
+              <span class="px-2.5 py-0.5 rounded-full bg-tertiary border border-outline font-label text-[10px] font-bold text-on-tertiary uppercase">Winner</span>
+            </div>
+          </div>
+          <div class="flex items-baseline gap-1 shrink-0">
+            <span class="font-headline text-[36px] leading-none text-primary">94</span>
+            <span class="font-mono text-label-sm text-on-surface-variant">/ 100</span>
+          </div>
+        </div>
+
+        <!-- Sketchbook Canvas -->
+        <div class="bg-canvas-paper rounded-xl border-2 border-outline p-2.5 aspect-[16/10] w-full flex items-center justify-center">
+          <svg viewBox="0 0 360 220" class="w-full h-full" aria-label="Your lighthouse drawing">
+            <!-- Ground line -->
+            <line x1="65" y1="196" x2="295" y2="196" stroke="#1C1C17" stroke-width="5" stroke-linecap="round"></line>
+            <!-- Lighthouse tower -->
+            <path d="M138 196 L146 66 Q168 54 190 66 L198 196" fill="none" stroke="#1C1C17" stroke-width="5" stroke-linejoin="round"></path>
+            <!-- Red roof & stripes -->
+            <path d="M150 64 L156 42 L180 42 L186 64" fill="none" stroke="#E63946" stroke-width="4.5" stroke-linejoin="round"></path>
+            <ellipse cx="168" cy="36" rx="22" ry="11" fill="none" stroke="#E63946" stroke-width="4.5"></ellipse>
+            <line x1="136" y1="118" x2="202" y2="118" stroke="#E63946" stroke-width="4.5" stroke-linecap="round"></line>
+            <line x1="140" y1="148" x2="198" y2="148" stroke="#E63946" stroke-width="4.5" stroke-linecap="round"></line>
+            <line x1="144" y1="174" x2="194" y2="174" stroke="#E63946" stroke-width="4.5" stroke-linecap="round"></line>
+            <!-- Yellow light beam -->
+            <circle cx="168" cy="92" r="14" fill="none" stroke="#FACC15" stroke-width="4.5"></circle>
+            <path d="M180 86 L278 64 L286 122 L176 104 Z" fill="none" stroke="#FACC15" stroke-width="4.5" stroke-linejoin="round"></path>
+          </svg>
+        </div>
+
+        <!-- 4-Category Compact Breakdown -->
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <div class="bg-canvas-paper rounded-lg border border-outline-variant px-2.5 py-1.5 flex flex-col">
+            <span class="font-label text-[10px] text-on-surface-variant truncate">Recognizability</span>
+            <span class="font-mono text-label-sm font-bold text-on-surface">38/40</span>
+          </div>
+          <div class="bg-canvas-paper rounded-lg border border-outline-variant px-2.5 py-1.5 flex flex-col">
+            <span class="font-label text-[10px] text-on-surface-variant truncate">Key Features</span>
+            <span class="font-mono text-label-sm font-bold text-on-surface">27/30</span>
+          </div>
+          <div class="bg-canvas-paper rounded-lg border border-outline-variant px-2.5 py-1.5 flex flex-col">
+            <span class="font-label text-[10px] text-on-surface-variant truncate">Relevance</span>
+            <span class="font-mono text-label-sm font-bold text-on-surface">14/15</span>
+          </div>
+          <div class="bg-canvas-paper rounded-lg border border-outline-variant px-2.5 py-1.5 flex flex-col">
+            <span class="font-label text-[10px] text-on-surface-variant truncate">Completeness</span>
+            <span class="font-mono text-label-sm font-bold text-on-surface">15/15</span>
+          </div>
+        </div>
+
+        <p class="font-body text-[12px] text-on-surface-variant leading-snug">
+          Simulated demo feedback for “lighthouse”: 12 strokes/shapes with 3 colors.
+        </p>
+      </article>
+
+      <!-- Right Card: Simulated Opponent (81 / 100) -->
+      <article class="bg-surface-container-low rounded-2xl border-2 border-outline p-4 paper-shadow flex flex-col gap-3">
+        <!-- Header + Score -->
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <img src="images/image_2.png" alt="Simulated Opponent" class="w-9 h-9 rounded-full object-cover border-2 border-outline bg-canvas-paper shrink-0">
+            <div class="flex flex-wrap items-center gap-2 min-w-0">
+              <h2 class="font-headline text-[24px] leading-none text-on-surface">Simulated Opponent</h2>
+              <span class="px-2.5 py-0.5 rounded-full bg-surface-container border border-outline font-label text-[10px] font-bold text-on-surface uppercase">Local Bot</span>
+            </div>
+          </div>
+          <div class="flex items-baseline gap-1 shrink-0">
+            <span class="font-headline text-[36px] leading-none text-on-surface">81</span>
+            <span class="font-mono text-label-sm text-on-surface-variant">/ 100</span>
+          </div>
+        </div>
+
+        <!-- Sketchbook Canvas -->
+        <div class="bg-canvas-paper rounded-xl border-2 border-outline p-2.5 aspect-[16/10] w-full flex items-center justify-center">
+          <svg viewBox="0 0 360 220" class="w-full h-full" aria-label="Simulated opponent lighthouse sketch">
+            <rect x="132" y="64" width="96" height="106" fill="none" stroke="#FACC15" stroke-width="5"></rect>
+            <circle cx="154" cy="108" r="68" fill="#E63946"></circle>
+            <path d="M138 118 Q180 96 222 118" fill="none" stroke="#FACC15" stroke-width="4" stroke-linecap="round"></path>
+            <line x1="90" y1="186" x2="270" y2="186" stroke="#1C1C17" stroke-width="5" stroke-linecap="round"></line>
+          </svg>
+        </div>
+
+        <!-- 4-Category Compact Breakdown -->
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <div class="bg-canvas-paper rounded-lg border border-outline-variant px-2.5 py-1.5 flex flex-col">
+            <span class="font-label text-[10px] text-on-surface-variant truncate">Recognizability</span>
+            <span class="font-mono text-label-sm font-bold text-on-surface">32/40</span>
+          </div>
+          <div class="bg-canvas-paper rounded-lg border border-outline-variant px-2.5 py-1.5 flex flex-col">
+            <span class="font-label text-[10px] text-on-surface-variant truncate">Key Features</span>
+            <span class="font-mono text-label-sm font-bold text-on-surface">24/30</span>
+          </div>
+          <div class="bg-canvas-paper rounded-lg border border-outline-variant px-2.5 py-1.5 flex flex-col">
+            <span class="font-label text-[10px] text-on-surface-variant truncate">Relevance</span>
+            <span class="font-mono text-label-sm font-bold text-on-surface">12/15</span>
+          </div>
+          <div class="bg-canvas-paper rounded-lg border border-outline-variant px-2.5 py-1.5 flex flex-col">
+            <span class="font-label text-[10px] text-on-surface-variant truncate">Completeness</span>
+            <span class="font-mono text-label-sm font-bold text-on-surface">13/15</span>
+          </div>
+        </div>
+
+        <p class="font-body text-[12px] text-on-surface-variant leading-snug">
+          Simulated opponent sketch for “lighthouse” (medium) — demo scores only.
+        </p>
+      </article>
+
+    </section>
+  </main>
+
+  <!-- 3. Bottom Action Bar -->
+  <footer class="w-full max-w-[1400px] mx-auto bg-canvas-paper rounded-xl border-2 border-outline px-4 py-2.5 paper-shadow flex flex-wrap items-center justify-between gap-3 shrink-0">
+    <span class="font-mono text-[11px] text-on-surface-variant">
+      Demo Mode • Results are temporary and not saved
+    </span>
+
+    <div class="flex flex-wrap items-center gap-2.5">
+      <button class="px-4 py-2 rounded-full bg-surface-container-low border-2 border-outline font-label text-label-sm text-on-surface paper-shadow-sm hover:bg-secondary-container flex items-center gap-1.5 whitespace-nowrap">
+        <span class="material-symbols-outlined text-[16px]">logout</span>
+        <span>Exit Demo</span>
+      </button>
+
+      <button class="px-5 py-2 rounded-full bg-primary text-on-primary border-2 border-outline font-label text-label-sm paper-shadow-sm hover:opacity-95 flex items-center gap-1.5 whitespace-nowrap">
+        <span class="material-symbols-outlined text-[17px]">replay</span>
+        <span>Play Demo Again</span>
+      </button>
+    </div>
+  </footer>
+
+  <script>
+    const audioState = { music: false, sfx: true };
+    function toggleAudio(type) {
+      audioState[type] = !audioState[type];
+      const btn = document.getElementById(`btn-${type}`);
+      const label = document.getElementById(`label-${type}`);
+      const icon = btn.querySelector('.material-symbols-outlined');
+      if (type === 'music') {
+        label.textContent = audioState.music ? 'Music On' : 'Music Off';
+        icon.textContent = audioState.music ? 'music_note' : 'music_off';
+      } else {
+        label.textContent = audioState.sfx ? 'SFX On' : 'SFX Off';
+        icon.textContent = audioState.sfx ? 'volume_up' : 'volume_off';
+      }
+    }
+  </script>
+
+
+</body></html>
