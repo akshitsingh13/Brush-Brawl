@@ -1748,6 +1748,16 @@ body {
   color: var(--studio-on-tertiary-container);
 }
 
+.studio-banner--success {
+  background-color: color-mix(
+    in srgb,
+    var(--studio-success) 14%,
+    var(--studio-paper)
+  );
+  color: var(--studio-ink);
+  border-color: var(--studio-success);
+}
+
 .studio-avatar-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
