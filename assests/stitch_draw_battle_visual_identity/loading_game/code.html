@@ -1,0 +1,330 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Draw Battle — Loading Game (Concept B: Creative Studio)</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'primary': '#1D4ED8',
+        'on-primary': '#FFFFFF',
+        'primary-container': '#DCE1FF',
+        'on-primary-container': '#001551',
+        'secondary': '#E63946',
+        'on-secondary': '#111111',
+        'secondary-container': '#FFDAD8',
+        'on-secondary-container': '#410007',
+        'tertiary': '#FACC15',
+        'on-tertiary': '#231B00',
+        'tertiary-container': '#FFF0CA',
+        'on-tertiary-container': '#3C2F00',
+        'surface': '#FAF6EE',
+        'surface-container-low': '#F5F0E6',
+        'surface-container': '#ECE5D5',
+        'surface-container-high': '#E2D9C5',
+        'on-surface': '#1C1C17',
+        'on-surface-variant': '#605E58',
+        'outline': '#1C1C17',
+        'outline-variant': '#C9C6BF',
+        'canvas-paper': '#FFFFFF',
+        'on-canvas-paper': '#1C1C17',
+        'success': '#15803D',
+        'on-success': '#FFFFFF',
+        'error': '#BA1A1A',
+        'on-error': '#FFFFFF',
+      },
+      borderRadius: {
+        'sm': '6px',
+        'DEFAULT': '10px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '48px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Boogaloo"', 'sans-serif'],
+        'headline': ['"Boogaloo"', 'sans-serif'],
+        'title': ['"Capriola"', 'sans-serif'],
+        'body': ['"Capriola"', 'sans-serif'],
+        'label': ['"Capriola"', 'sans-serif'],
+        'mono': ['"Sometype Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['56px', { lineHeight: '60px', letterSpacing: '-0.5px', fontWeight: '400' }],
+        'display-lg-mobile': ['32px', { lineHeight: '36px', letterSpacing: '-0.25px', fontWeight: '400' }],
+        'headline-lg': ['34px', { lineHeight: '38px', letterSpacing: '0px', fontWeight: '400' }],
+        'headline-md': ['20px', { lineHeight: '28px', letterSpacing: '0px', fontWeight: '400' }],
+        'title-md': ['16px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.3px', fontWeight: '400' }],
+        'mono-lg': ['28px', { lineHeight: '32px', letterSpacing: '2px', fontWeight: '700' }],
+        'mono-md': ['14px', { lineHeight: '20px', letterSpacing: '0.4px', fontWeight: '700' }],
+      },
+      transitionDuration: {
+        'state-change': '100ms',
+        'surface-enter': '240ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Boogaloo&amp;family=Capriola&amp;family=Sometype+Mono:wght@500;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }
+    [hidden] { display: none !important; }
+    .paper-shadow { box-shadow: 4px 5px 0px #1C1C17; }
+    .paper-shadow-sm { box-shadow: 2px 3px 0px #1C1C17; }
+    .sketch-grid { background-image: linear-gradient(to right, rgba(29,78,216,0.06) 1px, transparent 1px), linear-gradient(to bottom, rgba(29,78,216,0.06) 1px, transparent 1px); background-size: 24px 24px; }
+
+    /* Sketchbook Loading Animations */
+    @keyframes masterBob {
+      0%, 100% { transform: translateY(0px) rotate(-1deg); }
+      50% { transform: translateY(-5px) rotate(1.5deg); }
+    }
+    @keyframes supplyFloatA {
+      0%, 100% { transform: translate(0px, 0px) rotate(-14deg); }
+      50% { transform: translate(4px, -7px) rotate(-6deg); }
+    }
+    @keyframes supplyFloatB {
+      0%, 100% { transform: translate(0px, 0px) rotate(16deg); }
+      50% { transform: translate(-4px, -6px) rotate(24deg); }
+    }
+    @keyframes supplyFloatC {
+      0%, 100% { transform: translate(0px, 0px) rotate(8deg); }
+      50% { transform: translate(3px, 6px) rotate(-4deg); }
+    }
+    @keyframes sketchBarSweep {
+      0% { width: 22%; }
+      50% { width: 78%; }
+      100% { width: 92%; }
+    }
+
+    .anim-master { animation: masterBob 3.2s ease-in-out infinite; }
+    .anim-float-a { animation: supplyFloatA 2.8s ease-in-out infinite; }
+    .anim-float-b { animation: supplyFloatB 3.1s ease-in-out infinite 0.3s; }
+    .anim-float-c { animation: supplyFloatC 2.6s ease-in-out infinite 0.5s; }
+    .anim-progress { animation: sketchBarSweep 3.6s ease-in-out infinite alternate; }
+
+    @media (prefers-reduced-motion: reduce) {
+      .anim-master,
+      .anim-float-a,
+      .anim-float-b,
+      .anim-float-c,
+      .anim-progress {
+        animation: none !important;
+        transform: none !important;
+      }
+      .anim-progress { width: 68% !important; }
+    }
+  </style>
+</head>
+<body class="bg-surface text-on-surface font-body sketch-grid min-h-[1024px] flex flex-col justify-between p-3 lg:p-4 gap-3" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+  <!-- 1. Top Identity Bar + State Preview Switcher -->
+  <header class="w-full max-w-[1400px] mx-auto bg-canvas-paper rounded-xl border-2 border-outline px-4 py-2.5 paper-shadow flex flex-wrap items-center justify-between gap-3 shrink-0">
+    <!-- Draw Battle Logo / Identity -->
+    <div class="flex items-center gap-2.5">
+      <div class="w-9 h-9 rounded-md bg-tertiary text-on-tertiary border-2 border-outline flex items-center justify-center shrink-0">
+        <span class="material-symbols-outlined text-[20px]" style="font-variation-settings:&#39;FILL&#39; 1;">palette</span>
+      </div>
+      <span class="font-headline text-headline-md text-on-surface">Draw Battle</span>
+      <span class="px-2.5 py-0.5 rounded-full bg-surface-container border-2 border-outline font-mono text-[11px] font-bold text-on-surface whitespace-nowrap">
+        STUDIO PREP
+      </span>
+    </div>
+
+    <!-- Interactive State Preview Switcher -->
+    <div class="inline-flex flex-wrap items-center gap-1 bg-surface-container-low rounded-full border-2 border-outline p-0.5">
+      <button data-load-btn="initial" onclick="setLoadingState(&#39;initial&#39;)" class="px-3 py-1 rounded-full bg-primary text-on-primary font-label text-[11px] whitespace-nowrap">Initial Loading</button>
+      <button data-load-btn="extended" onclick="setLoadingState(&#39;extended&#39;)" class="px-3 py-1 rounded-full text-on-surface font-label text-[11px] hover:bg-tertiary-container whitespace-nowrap">Extended Loading</button>
+      <button data-load-btn="error" onclick="setLoadingState(&#39;error&#39;)" class="px-3 py-1 rounded-full text-on-surface font-label text-[11px] hover:bg-tertiary-container whitespace-nowrap">Retry / Error</button>
+    </div>
+  </header>
+
+  <!-- 2. Central Illustrated Loading Scene -->
+  <main class="w-full max-w-[1400px] mx-auto flex-1 flex items-center justify-center py-2">
+    <section aria-label="Loading Game" class="w-full max-w-[660px] bg-surface-container-low rounded-2xl border-2 border-outline p-6 sm:p-8 paper-shadow flex flex-col items-center text-center gap-5">
+
+      <!-- Illustrated Art Master + Orbiting Art Supplies Stage -->
+      <div class="relative w-full max-w-[340px] h-44 flex items-center justify-center">
+        <!-- Top-Left Floating Pencil -->
+        <svg viewBox="0 0 40 40" class="w-9 h-9 absolute top-2 left-4 anim-float-a" aria-hidden="true">
+          <rect x="14" y="6" width="10" height="22" rx="2" fill="#FACC15" stroke="#1C1C17" stroke-width="2.5"></rect>
+          <polygon points="14,28 24,28 19,36" fill="#FAF6EE" stroke="#1C1C17" stroke-width="2.5" stroke-linejoin="round"></polygon>
+          <rect x="14" y="4" width="10" height="5" rx="1" fill="#E63946" stroke="#1C1C17" stroke-width="2"></rect>
+        </svg>
+
+        <!-- Top-Right Floating Paintbrush -->
+        <svg viewBox="0 0 40 40" class="w-9 h-9 absolute top-1 right-4 anim-float-b" aria-hidden="true">
+          <rect x="16" y="14" width="8" height="20" rx="3" fill="#1D4ED8" stroke="#1C1C17" stroke-width="2.5"></rect>
+          <path d="M14 14 Q20 2 26 14 Z" fill="#FACC15" stroke="#1C1C17" stroke-width="2.5" stroke-linejoin="round"></path>
+        </svg>
+
+        <!-- Bottom-Left Floating Crayon -->
+        <svg viewBox="0 0 36 36" class="w-8 h-8 absolute bottom-3 left-6 anim-float-c" aria-hidden="true">
+          <rect x="13" y="10" width="10" height="20" rx="2" fill="#E63946" stroke="#1C1C17" stroke-width="2.5"></rect>
+          <polygon points="14,10 22,10 18,3" fill="#E63946" stroke="#1C1C17" stroke-width="2.5" stroke-linejoin="round"></polygon>
+        </svg>
+
+        <!-- Bottom-Right Floating Star & Mini Paper Sheet -->
+        <svg viewBox="0 0 40 40" class="w-9 h-9 absolute bottom-2 right-6 anim-float-a" aria-hidden="true">
+          <rect x="6" y="8" width="22" height="26" rx="3" fill="#FFFFFF" stroke="#1C1C17" stroke-width="2.5"></rect>
+          <line x1="11" y1="15" x2="23" y2="15" stroke="#1D4ED8" stroke-width="2.2" stroke-linecap="round"></line>
+          <line x1="11" y1="21" x2="21" y2="21" stroke="#C9C6BF" stroke-width="2.2" stroke-linecap="round"></line>
+          <path d="M29 4 L31.5 10 L38 10 L33 14 L35 20 L29 16 L23 20 L25 14 L20 10 L26.5 10 Z" fill="#FACC15" stroke="#1C1C17" stroke-width="2" stroke-linejoin="round"></path>
+        </svg>
+
+        <!-- Central Art Master Mascot -->
+        <div class="relative z-10 flex flex-col items-center gap-1.5 anim-master">
+          <div class="w-28 h-28 sm:w-32 sm:h-32 rounded-2xl bg-canvas-paper border-2 border-outline p-1.5 paper-shadow overflow-hidden">
+            <img src="images/image_1.png" alt="The Art Master preparing your game" class="w-full h-full object-cover rounded-xl">
+          </div>
+          <span class="px-2.5 py-0.5 rounded-full bg-primary-container border border-outline font-label text-[11px] text-on-primary-container">
+            The Art Master
+          </span>
+        </div>
+      </div>
+
+      <!-- Heading & Supporting Copy -->
+      <div class="flex flex-col items-center gap-1.5">
+        <h1 id="loading-heading" class="font-headline text-[38px] sm:text-[44px] leading-none text-on-surface">
+          Getting Your Game Ready!
+        </h1>
+        <p id="loading-subtext" class="font-body text-body-md text-on-surface-variant max-w-[46ch]">
+          Preparing your sketchbook duel…
+        </p>
+      </div>
+
+      <!-- STATE 1 & 2: Sketchbook Progress Indicator + Rotating Status Messages -->
+      <div id="loading-progress-block" class="w-full max-w-[440px] flex flex-col items-center gap-3">
+        <!-- Hand-drawn Sketchbook Progress Bar -->
+        <div class="w-full bg-canvas-paper rounded-full border-2 border-outline p-1 paper-shadow-sm">
+          <div class="w-full h-4 rounded-full bg-surface-container overflow-hidden relative flex items-center">
+            <div class="h-full rounded-full bg-primary border-r-2 border-outline anim-progress flex items-center justify-end pr-1">
+              <span class="w-2 h-2 rounded-full bg-tertiary border border-outline"></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Rotating Status Message Pill -->
+        <div class="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-canvas-paper border border-outline">
+          <span class="w-2 h-2 rounded-full bg-primary"></span>
+          <span id="status-message" class="font-mono text-label-sm text-on-surface">Checking your session...</span>
+        </div>
+
+        <!-- Extended Loading Extra Hint + Refresh Action -->
+        <div id="extended-hint" hidden class="w-full bg-tertiary-container rounded-xl border-2 border-outline p-3 flex flex-col sm:flex-row items-center justify-between gap-3 text-left mt-1">
+          <span class="font-body text-[12px] text-on-tertiary-container">
+            Taking a bit longer than usual—hang tight, or refresh your session.
+          </span>
+          <button onclick="setLoadingState(&#39;initial&#39;)" class="px-3.5 py-1.5 rounded-full bg-canvas-paper border-2 border-outline font-label text-[11px] text-on-surface paper-shadow-sm hover:bg-tertiary shrink-0 whitespace-nowrap">
+            Refresh Session
+          </button>
+        </div>
+      </div>
+
+      <!-- STATE 3: Loading Failure / Retry State -->
+      <div id="loading-error-block" hidden class="w-full max-w-[460px] bg-secondary-container rounded-xl border-2 border-outline p-4 flex flex-col items-center gap-3">
+        <div class="flex items-center gap-2 text-on-secondary-container">
+          <span class="material-symbols-outlined text-[20px]">error</span>
+          <span class="font-title text-body-md font-bold">Session prep timed out</span>
+        </div>
+        <p class="font-body text-[13px] text-on-secondary-container">
+          We couldn’t finish setting up your sketchbook right now. Check your connection and try again.
+        </p>
+        <div class="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+          <button class="px-4 py-2 rounded-full bg-canvas-paper border-2 border-outline font-label text-label-sm text-on-surface paper-shadow-sm hover:bg-tertiary-container">
+            Back to Home
+          </button>
+          <button onclick="setLoadingState(&#39;initial&#39;)" class="px-5 py-2 rounded-full bg-primary text-on-primary border-2 border-outline font-label text-label-sm paper-shadow-sm hover:opacity-95 flex items-center gap-1.5">
+            <span class="material-symbols-outlined text-[16px]">refresh</span>
+            <span>Try Again</span>
+          </button>
+        </div>
+      </div>
+
+    </section>
+  </main>
+
+  <!-- 3. Subtle Footer -->
+  <footer class="w-full max-w-[1400px] mx-auto text-center font-mono text-[11px] text-on-surface-variant py-1">
+    Draw Battle • Preparing your sketchbook studio
+  </footer>
+
+  <script>
+    const statusMessages = [
+      'Checking your session...',
+      'Setting up your sketchbook...',
+      'Getting everything ready...',
+      'Almost there!'
+    ];
+    let msgIndex = 0;
+
+    setInterval(() => {
+      const el = document.getElementById('status-message');
+      if (!el || document.getElementById('loading-progress-block').hidden) return;
+      msgIndex = (msgIndex + 1) % statusMessages.length;
+      el.textContent = statusMessages[msgIndex];
+    }, 1800);
+
+    function setLoadingState(state) {
+      document.querySelectorAll('[data-load-btn]').forEach(btn => {
+        const active = btn.dataset.loadBtn === state;
+        btn.className = active
+          ? 'px-3 py-1 rounded-full bg-primary text-on-primary font-label text-[11px] whitespace-nowrap'
+          : 'px-3 py-1 rounded-full text-on-surface font-label text-[11px] hover:bg-tertiary-container whitespace-nowrap';
+      });
+
+      const heading = document.getElementById('loading-heading');
+      const subtext = document.getElementById('loading-subtext');
+      const progressBlock = document.getElementById('loading-progress-block');
+      const extendedHint = document.getElementById('extended-hint');
+      const errorBlock = document.getElementById('loading-error-block');
+
+      if (state === 'initial') {
+        heading.textContent = 'Getting Your Game Ready!';
+        subtext.textContent = 'Preparing your sketchbook duel…';
+        progressBlock.hidden = false;
+        extendedHint.hidden = true;
+        errorBlock.hidden = true;
+      } else if (state === 'extended') {
+        heading.textContent = 'Still Sharpening Pencils…';
+        subtext.textContent = 'Preparing your sketchbook duel is taking a moment longer than usual.';
+        progressBlock.hidden = false;
+        extendedHint.hidden = false;
+        errorBlock.hidden = true;
+      } else {
+        heading.textContent = 'Couldn’t Open Your Sketchbook';
+        subtext.textContent = 'We hit a quick snag while preparing your game.';
+        progressBlock.hidden = true;
+        extendedHint.hidden = true;
+        errorBlock.hidden = false;
+      }
+    }
+  </script>
+
+
+</body></html>
