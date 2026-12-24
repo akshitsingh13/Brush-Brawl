@@ -23,6 +23,7 @@ import { AppPreferencesProvider } from '../features/preferences/useAppPreference
 import { ActiveMatchScreen } from '../features/drawing/components/ActiveMatchScreen';
 import { DemoMatchScreen } from '../features/demo/DemoMatchScreen';
 import { LoadingGameScreen } from '../features/loading/LoadingGameScreen';
+import { MobileOrientationPrompt } from '../features/mobile/MobileOrientationPrompt';
 import { LobbyScreen } from '../features/room/LobbyScreen';
 import { RoomEntryPanel } from '../features/room/RoomEntryPanel';
 import { extractInviteCode } from '../features/room/roomHelpers';
@@ -485,6 +486,7 @@ export default function App() {
           </section>
         </main>
       )}
+      <MobileOrientationPrompt />
     </AppPreferencesProvider>
   );
 }
