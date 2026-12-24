@@ -65,6 +65,8 @@ export function DrawingToolbar({
   rightRailFooter,
 }: DrawingToolbarProps) {
   const [confirmingClear, setConfirmingClear] = useState(false);
+  const [isToolsCollapsedMobile, setIsToolsCollapsedMobile] = useState(true);
+  const [isPropsCollapsedMobile, setIsPropsCollapsedMobile] = useState(true);
 
   return (
     <div
@@ -73,8 +75,27 @@ export function DrawingToolbar({
       aria-label="Drawing tools"
       data-testid="drawing-toolbar"
     >
+      {/* Mobile-only floating toggle for Left Tool Rail */}
+      <button
+        type="button"
+        className="studio-mobile-rail-toggle studio-mobile-rail-toggle--tools"
+        aria-expanded={!isToolsCollapsedMobile}
+        aria-label={
+          isToolsCollapsedMobile
+            ? 'Expand drawing tools'
+            : 'Collapse drawing tools'
+        }
+        data-testid="mobile-toggle-tools-btn"
+        onClick={() => setIsToolsCollapsedMobile((prev) => !prev)}
+      >
+        <span>{isToolsCollapsedMobile ? 'Tools' : 'Hide Tools'}</span>
+      </button>
+
       {/* Left Floating Tool Rail */}
-      <aside className="studio-tool-rail" aria-label="Tool rail">
+      <aside
+        className={`studio-tool-rail ${isToolsCollapsedMobile ? 'is-mobile-collapsed' : 'is-mobile-expanded'}`}
+        aria-label="Tool rail"
+      >
         <div
           className="studio-tool-rail__group"
           role="group"
@@ -266,8 +287,32 @@ export function DrawingToolbar({
         </div>
       </aside>
 
+      {/* Mobile-only floating toggle for Right Pigments & Settings Rail */}
+      <button
+        type="button"
+        className="studio-mobile-rail-toggle studio-mobile-rail-toggle--props"
+        aria-expanded={!isPropsCollapsedMobile}
+        aria-label={
+          isPropsCollapsedMobile
+            ? 'Expand brush and color settings'
+            : 'Collapse brush and color settings'
+        }
+        data-testid="mobile-toggle-props-btn"
+        onClick={() => setIsPropsCollapsedMobile((prev) => !prev)}
+      >
+        <span
+          className="studio-mobile-rail-toggle__swatch"
+          style={{ backgroundColor: style.color }}
+          aria-hidden="true"
+        />
+        <span>{isPropsCollapsedMobile ? 'Brush & Colors' : 'Hide'}</span>
+      </button>
+
       {/* Right Floating Pigments, Settings & Quick Chat Rail */}
-      <aside className="studio-props-rail" aria-label="Pigments and settings">
+      <aside
+        className={`studio-props-rail ${isPropsCollapsedMobile ? 'is-mobile-collapsed' : 'is-mobile-expanded'}`}
+        aria-label="Pigments and settings"
+      >
         <div className="studio-props-rail__pigments">
           <div role="group" aria-label="Brush color">
             <span className="studio-props-rail__label">Pigments</span>
@@ -604,6 +649,46 @@ export function DrawingToolbar({
           </>
         ) : null}
       </aside>
+
+      {/* Mobile-only Bottom-Right Floating Zoom Dock */}
+      <div
+        className="studio-mobile-zoom-dock"
+        role="group"
+        aria-label="Mobile zoom controls"
+        data-testid="mobile-zoom-dock"
+      >
+        <button
+          type="button"
+          className="studio-zoom-btn"
+          disabled={zoom <= MIN_CANVAS_ZOOM}
+          aria-label="Zoom out"
+          onClick={() => onZoomOut?.()}
+        >
+          −
+        </button>
+        <span className="studio-zoom-val" aria-live="polite">
+          {Math.round(zoom * 100)}%
+        </span>
+        <button
+          type="button"
+          className="studio-zoom-btn"
+          disabled={zoom >= MAX_CANVAS_ZOOM}
+          aria-label="Zoom in"
+          onClick={() => onZoomIn?.()}
+        >
+          +
+        </button>
+        {!isDefaultViewport ? (
+          <button
+            type="button"
+            className="studio-zoom-btn studio-zoom-btn--reset"
+            aria-label="Reset zoom"
+            onClick={() => onResetViewport?.()}
+          >
+            1:1
+          </button>
+        ) : null}
+      </div>
     </div>
   );
 }
