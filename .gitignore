@@ -35,5 +35,6 @@ docs/EXTERNAL_USER_TESTING.md
 docs/IMPLEMENTATION_PLAN.md
 
 # Design tool exports the app doesn't import
+assests
 assests/**/code.html
 assests/**/screen.png
