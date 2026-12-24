@@ -1,12 +1,12 @@
 # Dependencies
 node_modules/
 
-# Environment variables and secrets
+# Secrets
 .env
 .env.*
 !.env.example
 
-# Build output
+# Build and test output
 dist/
 build/
 coverage/
@@ -14,17 +14,26 @@ server/src/generated/
 playwright-report/
 test-results/
 
-# Logs
+# Logs, local databases, editor and OS files
 *.log
-npm-debug.log*
-
-# OS and editor files
+*.db
+*.sqlite
 .DS_Store
 .vscode/
 .idea/
-
-# Local databases
-*.db
-*.sqlite
 .vercel
-.env*
+
+# AI agent instructions
+AGENTS.md
+SKILLS.md
+skills/
+.agents/
+
+# Internal planning notes
+docs/DEMO_VIDEO_PLAN.md
+docs/EXTERNAL_USER_TESTING.md
+docs/IMPLEMENTATION_PLAN.md
+
+# Design tool exports the app doesn't import
+assests/**/code.html
+assests/**/screen.png
